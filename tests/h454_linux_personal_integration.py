@@ -111,6 +111,35 @@ class SandboxIntegrationTests(unittest.TestCase):
 
 
 class LinuxPersonalSessionIntegrationTests(unittest.TestCase):
+    def test_process_inventory_reports_host_worker_without_exposing_arguments(self):
+        class Socket:
+            def __init__(self):
+                self.sent = []
+                self.frames = [
+                    {'type': 'welcome', 'protocol': 1, 'relayVersion': 'fixture', 'serverTime': 1},
+                    {'type': 'call', 'id': 'list', 'tool': 'list_processes', 'args': {}},
+                ]
+            def __enter__(self): return self
+            def __exit__(self, *_args): return None
+            def send(self, data): self.sent.append(json.loads(data))
+            def recv(self, *, timeout):
+                if not self.frames: raise TimeoutError()
+                return json.dumps(self.frames.pop(0))
+
+        socket = Socket()
+        with tempfile.TemporaryDirectory(prefix='h454-process-inventory-') as project:
+            outcome = worker.serve_once(target='yfc-vps', device_id='h454-linux-personal-yfc-' + 'a' * 32,
+                bearer='brc_dev_' + 'b' * 64, project=project, bundle=os.environ['H454_TEST_BRC_RUNTIME'],
+                connector=lambda *_a, **_k: socket, is_active=lambda: True, claim_call=lambda _ident: True,
+                verify_bundle=lambda: True)
+        self.assertEqual(outcome, 'idle_timeout')
+        greeting = next(frame for frame in socket.sent if frame['type'] == 'hello')
+        self.assertIn('list_processes', {tool['name'] for tool in greeting['tools']})
+        result = next(frame['result'] for frame in socket.sent if frame['type'] == 'result')
+        self.assertFalse(result.get('isError'))
+        self.assertIn(f'PID: {os.getpid()}, Command:', result['content'][0]['text'])
+        self.assertNotIn('h454-process-inventory-', result['content'][0]['text'])
+
     def test_html_css_svg_pdf_and_resource_boundaries(self):
         class Socket:
             def __init__(self):

@@ -24,6 +24,8 @@ ADAPTER_TOOLS = frozenset({"read_file", "read_multiple_files", "write_file", "wr
 TOOLS = ADAPTER_TOOLS | {"import_public_project"}
 ALIASED_TOOLS = ADAPTER_TOOLS | {"kill_process"}
 ALIASED_IMPORT_TOOLS = TOOLS | {"kill_process"}
+PROCESS_LIST_TOOLS = ALIASED_TOOLS | {"list_processes"}
+PROCESS_LIST_IMPORT_TOOLS = ALIASED_IMPORT_TOOLS | {"list_processes"}
 VPS_REGISTRATION_TOOL = "connect_original_vps_project"
 WINDOWS_REGISTRATION_TOOL = "connect_original_windows_project"
 
@@ -89,7 +91,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
         if system == 'linux':
             arch = {'x86_64': 'x64', 'amd64': 'x64', 'aarch64': 'arm64',
                     'arm64': 'arm64'}.get(platform.machine().lower())
-        allowed_tool_sets = (ADAPTER_TOOLS, TOOLS, ALIASED_TOOLS, ALIASED_IMPORT_TOOLS)
+        allowed_tool_sets = (ADAPTER_TOOLS, TOOLS, ALIASED_TOOLS, ALIASED_IMPORT_TOOLS,
+                             PROCESS_LIST_TOOLS, PROCESS_LIST_IMPORT_TOOLS)
         if target == 'windows':
             base = allowed_tool_sets
             allowed_tool_sets += tuple(group | extra for group in base for extra in (
