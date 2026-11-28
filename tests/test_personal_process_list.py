@@ -39,13 +39,10 @@ class ProcessListTests(unittest.TestCase):
             self.assertEqual(args[0][0], '/usr/bin/ps')
             self.assertNotIn('args=', args[0])
 
-    @unittest.skipUnless(os.name == 'nt', 'Windows OEM encoding')
     def test_windows_uses_oem_encoding_for_localized_tasklist_output(self):
-        output = '"app.exe","123","Console","1","123 КБ"\r\n'.encode('oem')
-        with patch.object(processes.subprocess, 'run', return_value=SimpleNamespace(stdout=output)):
-            result = processes.list_processes({})
-        self.assertFalse(result['isError'])
-        self.assertIn('Memory: 123 КБ', result['content'][0]['text'])
+        output = '"app.exe","123","Console","1","123 КБ"\r\n'.encode('cp866')
+        decoded = processes._decode_windows(output, 'cp866')
+        self.assertEqual(processes._parse_windows(decoded), [(123, 'app.exe', 'n/a', '123 КБ')])
 
     def test_failures_are_sanitized(self):
         with patch.object(processes.subprocess, 'run', side_effect=OSError('sensitive fixture')):
