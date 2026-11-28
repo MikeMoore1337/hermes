@@ -111,6 +111,61 @@ class SandboxIntegrationTests(unittest.TestCase):
 
 
 class LinuxPersonalSessionIntegrationTests(unittest.TestCase):
+    def test_html_css_svg_pdf_and_resource_boundaries(self):
+        class Socket:
+            def __init__(self):
+                self.sent = []
+                self.frames = [
+                    {'type': 'welcome', 'protocol': 1, 'relayVersion': 'fixture', 'serverTime': 1},
+                    {'type': 'call', 'id': 'create', 'tool': 'write_pdf', 'args': {
+                        'path': '/workspace/html.pdf', 'content': '<link rel="stylesheet" href="style.css">'
+                        '<h1>Привет CSS</h1><svg width="80" height="50"><rect x="4" y="4" width="60" '
+                        'height="30" fill="blue"/></svg><img src="image.png"><div class="page">Вторая страница</div>'}},
+                    {'type': 'call', 'id': 'read', 'tool': 'read_file', 'args': {'path': '/workspace/html.pdf'}},
+                    {'type': 'call', 'id': 'outside', 'tool': 'write_pdf', 'args': {
+                        'path': '/workspace/outside.pdf', 'content': '<img src="../private.png">'}},
+                    {'type': 'call', 'id': 'remote', 'tool': 'write_pdf', 'args': {
+                        'path': '/workspace/remote.pdf', 'content': '<img src="https://example.com/x.png">'}},
+                    {'type': 'call', 'id': 'file', 'tool': 'write_pdf', 'args': {
+                        'path': '/workspace/file.pdf', 'content': '<img src="file:///etc/passwd">'}},
+                    {'type': 'call', 'id': 'protected', 'tool': 'write_pdf', 'args': {
+                        'path': '/workspace/protected.pdf', 'content': '<img src="secret.png">'}},
+                    {'type': 'call', 'id': 'svg', 'tool': 'write_pdf', 'args': {
+                        'path': '/workspace/svg.pdf', 'content': '<svg><image href="file:///etc/passwd" width="20" height="20"/></svg>'}},
+                ]
+            def __enter__(self): return self
+            def __exit__(self, *_args): return None
+            def send(self, data): self.sent.append(json.loads(data))
+            def recv(self, *, timeout):
+                if not self.frames: raise TimeoutError()
+                return json.dumps(self.frames.pop(0))
+
+        def chunk(kind, data):
+            return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', binascii.crc32(kind + data) & 0xffffffff)
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) +
+               chunk(b'IDAT', zlib.compress(b'\x00\xff\x00\x00')) + chunk(b'IEND', b''))
+        socket = Socket()
+        with tempfile.TemporaryDirectory(prefix='h454-html-pdf-') as project:
+            (Path(project) / 'image.png').write_bytes(png)
+            (Path(project) / 'secret.png').write_bytes(png)
+            (Path(project) / 'style.css').write_text('h1{color:red}.page{break-before:page}', encoding='utf-8')
+            outcome = worker.serve_once(target='yfc-vps', device_id='h454-linux-personal-yfc-' + 'a' * 32,
+                bearer='brc_dev_' + 'b' * 64, project=project, bundle=os.environ['H454_TEST_BRC_RUNTIME'],
+                connector=lambda *_a, **_k: socket, is_active=lambda: True, claim_call=lambda _ident: True,
+                verify_bundle=lambda: True)
+            self.assertEqual(outcome, 'idle_timeout')
+            self.assertTrue((Path(project) / 'html.pdf').read_bytes().startswith(b'%PDF-'))
+            for name in ('outside.pdf', 'remote.pdf', 'file.pdf', 'protected.pdf', 'svg.pdf'):
+                self.assertFalse((Path(project) / name).exists())
+        results = {f['id']: f['result'] for f in socket.sent if f['type'] == 'result'}
+        self.assertIsNot(results['create'].get('isError'), True)
+        self.assertIsNot(results['read'].get('isError'), True)
+        extracted = json.dumps(results['read'], ensure_ascii=False)
+        self.assertIn('Привет CSS', extracted)
+        self.assertIn('Вторая страница', extracted)
+        for name in ('outside', 'remote', 'file', 'protected', 'svg'):
+            self.assertIs(results[name].get('isError'), True, name)
+
     def test_pdf_page_operations_and_local_image(self):
         class Socket:
             def __init__(self):

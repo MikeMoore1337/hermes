@@ -158,7 +158,7 @@ async function main() {
       await configManager.setValue('telemetryEnabled', false);
       await configManager.setValue('allowedDirectories', roots);
       const tools = listTools().filter(tool => allowed.has(tool.name)).map(tool => tool.name === 'write_pdf'
-        ? { ...tool, description: 'Create or modify a PDF from basic Markdown and local PNG/JPEG images without a browser. Page insertion and deletion require a new output file. Supports page format, dimensions, margins and landscape; HTML/CSS and other options are not supported.' }
+        ? { ...tool, description: 'Create or modify a PDF from Markdown, HTML, CSS, inline SVG and approved local resources. Page insertion and deletion require a new output file. Supports page format, dimensions, margins and landscape. Scripts and external network resources are unavailable.' }
         : tool);
       if (tools.length !== allowed.size || new Set(tools.map(tool => tool.name)).size !== tools.length) throw new Error('TOOLS_DENIED');
       send({ type: 'ready', tools });
@@ -169,7 +169,7 @@ async function main() {
     try {
       const args = await authorize(frame.name, frame.args, roots);
       const result = frame.name === 'write_pdf'
-        ? await (await import('./h454_personal_pdf.mjs')).createPersonalPdf(args)
+        ? await (await import('./h454_personal_pdf.mjs')).createPersonalPdf(args, value => checkPath(value, roots))
         : await callTool(frame.name, args);
       send({ type: 'result', id: frame.id, result });
     } catch (error) {

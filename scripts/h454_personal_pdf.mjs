@@ -16,6 +16,10 @@ function markdownTokens(value) {
   return new MarkdownIt({ html: false, linkify: false }).parse(value, {});
 }
 
+function usesMarkup(value) {
+  return /<\/?[a-z][a-z0-9-]*(?:\s|\/?>)/i.test(value);
+}
+
 function imageSource(raw, base) {
   if (typeof raw !== 'string' || !raw || raw.length > 2048) throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED');
   try { raw = decodeURIComponent(raw); } catch { throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED'); }
@@ -114,7 +118,8 @@ function validateArgs(args) {
     throw new Error('H454_PDF_ARGUMENT_UNSUPPORTED');
   const paths = [args.path, target];
   if (typeof args.content === 'string') {
-    for (const item of blocks(args.content, args.path)) if (item.type === 'image') paths.push(item.source);
+    if (args.content.length > MAX_CHARS || args.content.includes('\0')) throw new Error('H454_PDF_ARGUMENT_UNSUPPORTED');
+    if (!usesMarkup(args.content)) for (const item of blocks(args.content, args.path)) if (item.type === 'image') paths.push(item.source);
   } else if (Array.isArray(args.content) && args.content.length > 0 && args.content.length <= 32) {
     if (!args.outputPath || path.resolve(args.path).toLowerCase() === path.resolve(target).toLowerCase())
       throw new Error('H454_PDF_OUTPUT_REQUIRED');
@@ -133,7 +138,8 @@ function validateArgs(args) {
           paths.push(op.sourcePdfPath);
         } else {
           layout(op.pdfOptions);
-          for (const item of blocks(op.markdown, args.path)) if (item.type === 'image') paths.push(item.source);
+          if (op.markdown.length > MAX_CHARS || op.markdown.includes('\0')) throw new Error('H454_PDF_ARGUMENT_UNSUPPORTED');
+          if (!usesMarkup(op.markdown)) for (const item of blocks(op.markdown, args.path)) if (item.type === 'image') paths.push(item.source);
         }
       } else throw new Error('H454_PDF_ARGUMENT_UNSUPPORTED');
     }
@@ -214,13 +220,16 @@ async function render(value, base, PDFDocument, fontkit, fontBytes, pageLayout) 
   return doc;
 }
 
-export async function createPersonalPdf(args) {
+export async function createPersonalPdf(args, authorize) {
   validateArgs(args);
   const { PDFDocument } = requireBundle('pdf-lib');
   const fontkit = requireAssets('../third_party/h454-fontkit.cjs');
   const fontBytes = await readFile(new URL('../third_party/h454-DejaVuSans.ttf', import.meta.url));
+  const make = async (value, options) => usesMarkup(value)
+    ? (await import('./h454_personal_html_pdf.mjs')).renderHtmlPdf(value, args.path, layout(options), authorize, boundedRead, PDFDocument)
+    : render(value, args.path, PDFDocument, fontkit, fontBytes, layout(options));
   let doc;
-  if (typeof args.content === 'string') doc = await render(args.content, args.path, PDFDocument, fontkit, fontBytes, layout(args.options?.pdf_options));
+  if (typeof args.content === 'string') doc = await make(args.content, args.options?.pdf_options);
   else {
     doc = await PDFDocument.load(await boundedRead(args.path));
     if (doc.getPageCount() > MAX_PAGES) throw new Error('H454_PDF_TOO_LARGE');
@@ -235,7 +244,7 @@ export async function createPersonalPdf(args) {
         if (index < 0 || index > count) throw new Error('H454_PDF_INVALID_PAGE');
         const source = typeof op.sourcePdfPath === 'string'
           ? await PDFDocument.load(await boundedRead(op.sourcePdfPath))
-          : await render(op.markdown, args.path, PDFDocument, fontkit, fontBytes, layout(op.pdfOptions));
+          : await make(op.markdown, op.pdfOptions);
         if (count + source.getPageCount() > MAX_PAGES) throw new Error('H454_PDF_TOO_LARGE');
         const pages = await doc.copyPages(source, source.getPageIndices());
         for (let i = 0; i < pages.length; i++) doc.insertPage(index + i, pages[i]);
