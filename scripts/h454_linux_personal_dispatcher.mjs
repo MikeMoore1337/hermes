@@ -46,6 +46,19 @@ async function checkPath(value) {
   }
 }
 
+async function checkPdfResource(value) {
+  const blocked = new Set(['.git', '.hg', '.svn', '.ssh', '.aws', '.gnupg', '.kube', '.artifacts',
+    '.terraform', '.next', '.cache', 'node_modules', '__pycache__', 'vault', '.vault',
+    'private-vault', 'secrets', '.secrets', 'credentials', '.env', '.env.local', '.env.production']);
+  if (typeof value !== 'string' || value.split('/').some(part => {
+    const lower = part.toLowerCase();
+    return blocked.has(lower) || lower.startsWith('.env.') ||
+      /^\.?(?:secrets?|credentials?|tokens?|passwords?|api[-_]?keys?|service[-_]?accounts?|private[-_]?keys?|config[._-]local)(?:[._-]|$)/i.test(part) ||
+      ['.pem', '.key', '.pfx', '.p12', '.kdbx'].some(suffix => lower.endsWith(suffix));
+  })) throw Error('PATH_DENIED');
+  await checkPath(value);
+}
+
 async function authorize(name, args) {
   if (!allowed.has(name) || !args || typeof args !== 'object' || Array.isArray(args))
     throw Error('CALL_DENIED');
@@ -87,7 +100,7 @@ async function main() {
       await configManager.setValue('telemetryEnabled', false);
       await configManager.setValue('allowedDirectories', roots);
       const tools = listTools().filter(tool => allowed.has(tool.name)).map(tool => tool.name === 'write_pdf'
-        ? { ...tool, description: 'Create or modify a PDF from basic Markdown and local PNG/JPEG images without a browser. Page insertion and deletion require a new output file. Supports page format, dimensions, margins and landscape; HTML/CSS and other options are not supported.' }
+        ? { ...tool, description: 'Create or modify a PDF from Markdown, HTML, CSS, inline SVG and approved local resources. Page insertion and deletion require a new output file. Supports page format, dimensions, margins and landscape. Scripts and external network resources are unavailable.' }
         : tool);
       if (tools.length !== allowed.size || new Set(tools.map(tool => tool.name)).size !== tools.length)
         throw Error('TOOLS_DENIED');
@@ -101,7 +114,7 @@ async function main() {
     try {
       const args = await authorize(frame.name, frame.args);
       const result = frame.name === 'write_pdf'
-        ? await (await import('./scripts/h454_personal_pdf.mjs')).createPersonalPdf(args)
+        ? await (await import('./scripts/h454_personal_pdf.mjs')).createPersonalPdf(args, checkPdfResource)
         : await callTool(frame.name, args);
       send({ type: 'result', id: frame.id, result });
     } catch (error) {

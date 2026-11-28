@@ -11,6 +11,22 @@ from device_fabric import windows_personal_commander_bundle as bundle
 
 
 class PersonalBundleTests(unittest.TestCase):
+    def test_larger_limit_only_applies_to_the_two_browser_executables(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve() / 'bundle'; root.mkdir()
+            browser = root / 'browser/chrome-headless-shell-win64/chrome-headless-shell.exe'
+            browser.parent.mkdir(parents=True)
+            browser.write_bytes(b'12345')
+            with patch.object(bundle, 'MAX_FILE', 4), patch.object(bundle, 'MAX_BROWSER_FILE', 6):
+                self.assertIn(b'chrome-headless-shell.exe', bundle.manifest(root))
+                other = root / 'oversized.bin'; other.write_bytes(b'12345')
+                with self.assertRaises(bundle.PersonalBundleDenied):
+                    bundle.manifest(root)
+                other.unlink()
+                browser.write_bytes(b'1234567')
+                with self.assertRaises(bundle.PersonalBundleDenied):
+                    bundle.manifest(root)
+
     def test_external_hardlink_is_denied_before_opening_the_file(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary).resolve()

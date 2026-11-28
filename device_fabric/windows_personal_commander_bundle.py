@@ -16,6 +16,11 @@ SCHEMA = "h454-personal-commander-bundle-v1"
 MAX_ENTRIES = 200_000
 MAX_BYTES = 2 * 1024 * 1024 * 1024
 MAX_FILE = 128 * 1024 * 1024
+MAX_BROWSER_FILE = 256 * 1024 * 1024
+LARGE_BROWSER_EXECUTABLES = frozenset((
+    'browser/chrome-headless-shell-linux64/chrome-headless-shell',
+    'browser/chrome-headless-shell-win64/chrome-headless-shell.exe',
+))
 MAX_MANIFEST = 32 * 1024 * 1024
 REPARSE = 0x400
 
@@ -104,7 +109,8 @@ def manifest(root: Path) -> bytes:
                 elif stat.S_ISDIR(entry.st_mode):
                     entries.append({"path": relative, "kind": "directory"})
                     stack.append(path)
-                elif stat.S_ISREG(entry.st_mode) and 0 <= entry.st_size <= MAX_FILE:
+                elif (stat.S_ISREG(entry.st_mode) and 0 <= entry.st_size <=
+                      (MAX_BROWSER_FILE if relative in LARGE_BROWSER_EXECUTABLES else MAX_FILE)):
                     # A hard link may refer to an object outside this bundle;
                     # propagating an ACL to it can change that external object.
                     if entry.st_nlink != 1:
