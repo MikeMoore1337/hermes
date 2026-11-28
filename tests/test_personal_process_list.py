@@ -39,6 +39,11 @@ class ProcessListTests(unittest.TestCase):
             self.assertEqual(args[0][0], '/usr/bin/ps')
             self.assertNotIn('args=', args[0])
 
+    def test_windows_uses_oem_encoding_for_localized_tasklist_output(self):
+        output = '"app.exe","123","Console","1","123 КБ"\r\n'.encode('cp866')
+        decoded = processes._decode_windows(output, 'cp866')
+        self.assertEqual(processes._parse_windows(decoded), [(123, 'app.exe', 'n/a', '123 КБ')])
+
     def test_failures_are_sanitized(self):
         with patch.object(processes.subprocess, 'run', side_effect=OSError('sensitive fixture')):
             result = processes.list_processes({})

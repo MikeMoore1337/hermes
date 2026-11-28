@@ -44,6 +44,10 @@ def _parse_windows(value: str) -> list[tuple[int, str, str, str]]:
     return result
 
 
+def _decode_windows(value: bytes, encoding: str = 'oem') -> str:
+    return value.decode(encoding, errors='replace')
+
+
 def list_processes(args: dict[str, Any]) -> dict[str, Any]:
     try:
         if type(args) is not dict or args:
@@ -67,7 +71,10 @@ def list_processes(args: dict[str, Any]) -> dict[str, Any]:
                              timeout=8, check=True, env=env, creationflags=flags)
         if len(run.stdout) > MAX_OUTPUT:
             raise ValueError()
-        rows = parser(run.stdout.decode('utf-8', errors='replace'))
+        # tasklist emits the Windows OEM code page, including when redirected.
+        # The Python OEM codec follows the host's actual active OEM code page.
+        decoded = _decode_windows(run.stdout) if os.name == 'nt' else run.stdout.decode('utf-8', errors='replace')
+        rows = parser(decoded)
         rows.sort(key=lambda item: item[0])
         result = [f'PID: {pid}, Command: {name}, CPU: {cpu}, Memory: {memory}'
                   for pid, name, cpu, memory in rows[:MAX_ROWS]]
