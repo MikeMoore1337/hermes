@@ -67,7 +67,10 @@ def list_processes(args: dict[str, Any]) -> dict[str, Any]:
                              timeout=8, check=True, env=env, creationflags=flags)
         if len(run.stdout) > MAX_OUTPUT:
             raise ValueError()
-        rows = parser(run.stdout.decode('utf-8', errors='replace'))
+        # tasklist emits the Windows OEM code page, including when redirected.
+        # The Python OEM codec follows the host's actual active OEM code page.
+        encoding = 'oem' if os.name == 'nt' else 'utf-8'
+        rows = parser(run.stdout.decode(encoding, errors='replace'))
         rows.sort(key=lambda item: item[0])
         result = [f'PID: {pid}, Command: {name}, CPU: {cpu}, Memory: {memory}'
                   for pid, name, cpu, memory in rows[:MAX_ROWS]]
