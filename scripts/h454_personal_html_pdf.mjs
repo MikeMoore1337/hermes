@@ -104,10 +104,13 @@ export async function renderHtmlPdf(value, base, pageLayout, authorize, boundedR
     const inches = points => `${points / 72}in`;
     const pdf = await page.pdf({ width: inches(pageLayout.width), height: inches(pageLayout.height),
       margin: { top: inches(pageLayout.top), right: inches(pageLayout.right),
-        bottom: inches(pageLayout.bottom), left: inches(pageLayout.left) }, printBackground: true, timeout: 8000 });
+        bottom: inches(pageLayout.bottom), left: inches(pageLayout.left) }, printBackground: true,
+      ...pageLayout.printOptions, timeout: 8000 });
     if (rejected || pdf.length > 8 * 1024 * 1024) throw new Error('H454_PDF_TOO_LARGE');
     const result = await PDFDocument.load(pdf);
     if (result.getPageCount() > 100) throw new Error('H454_PDF_TOO_LARGE');
+    if (result.getPages().some(page => page.getWidth() < 143 || page.getHeight() < 143 ||
+        page.getWidth() > 2001 || page.getHeight() > 2001)) throw new Error('H454_PDF_OPTIONS_UNSUPPORTED');
     return result;
   } finally { await browser.close(); }
 }

@@ -158,7 +158,7 @@ async function main() {
       await configManager.setValue('telemetryEnabled', false);
       await configManager.setValue('allowedDirectories', roots);
       const tools = listTools().filter(tool => allowed.has(tool.name)).map(tool => tool.name === 'write_pdf'
-        ? { ...tool, description: 'Create or modify a PDF from Markdown, HTML, CSS, inline SVG and approved local resources. Page insertion and deletion require a new output file. Supports page format, dimensions, margins and landscape. Scripts and external network resources are unavailable.' }
+        ? { ...tool, description: 'Create or modify a PDF from Markdown, HTML, CSS, inline SVG and approved local resources. Page insertion and deletion require a new output file. Supports page format, dimensions, margins, landscape, scale, page ranges, CSS page size and background printing. Scripts and external network resources are unavailable.' }
         : tool);
       if (tools.length !== allowed.size || new Set(tools.map(tool => tool.name)).size !== tools.length) throw new Error('TOOLS_DENIED');
       send({ type: 'ready', tools });
