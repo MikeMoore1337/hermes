@@ -28,11 +28,15 @@ class SessionPidGuard:
             return
         text = '\n'.join(item.get('text', '') for item in items
                          if type(item) is dict and type(item.get('text')) is str)
-        match = re.match(r'(?:Process started with PID |Process )(\d+)(?:\s|\(|$)', text)
+        match = re.match(r'(?:Process started with PID |Process )([0-9]{1,10})(?:\s|\(|$)', text)
         if match is None or len(self.seen) >= 4096:
             self.available = False
             return
-        self.seen.add(int(match.group(1)))
+        pid = int(match.group(1))
+        if not 1 <= pid <= 2_147_483_647:
+            self.available = False
+            return
+        self.seen.add(pid)
 
 
 def advertised_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:

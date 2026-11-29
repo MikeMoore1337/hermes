@@ -62,11 +62,12 @@ class SessionAliasTests(unittest.TestCase):
                 result = dispatch('kill_process', {'pid': 123}, lambda *_: None, guard)
                 self.assertTrue(result['isError'])
                 stop.assert_not_called()
-        guard = SessionPidGuard()
-        dispatch('start_process', {}, lambda *_: {'content': [{'text': 'unrecognized'}]}, guard)
-        with patch('device_fabric.personal_session_alias.terminate_host_process') as stop:
-            self.assertTrue(dispatch('kill_process', {'pid': 999}, lambda *_: None, guard)['isError'])
-            stop.assert_not_called()
+        for text in ('unrecognized', 'Process ' + '9' * 5000 + ' running', 'Process 2147483648 running'):
+            guard = SessionPidGuard()
+            dispatch('start_process', {}, lambda *_: {'content': [{'text': text}]}, guard)
+            with patch('device_fabric.personal_session_alias.terminate_host_process') as stop:
+                self.assertTrue(dispatch('kill_process', {'pid': 999}, lambda *_: None, guard)['isError'])
+                stop.assert_not_called()
 
     def test_process_inventory_is_dispatched_by_the_trusted_worker(self):
         with patch('device_fabric.personal_session_alias.list_processes', return_value={'content': []}) as listing:
