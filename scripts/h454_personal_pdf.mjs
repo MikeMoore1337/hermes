@@ -20,6 +20,16 @@ function usesMarkup(value) {
   return /<\/?[a-z][a-z0-9-]*(?:\s|\/?>)/i.test(value);
 }
 
+// The compact renderer handles plain text and images. Rich Markdown needs the
+// same browser renderer as HTML so emphasis, tables, links and code survive.
+function usesRichMarkdown(value) {
+  const structural = new Set(['heading_open', 'bullet_list_open', 'ordered_list_open',
+    'blockquote_open', 'table_open', 'fence', 'code_block', 'hr']);
+  const inline = new Set(['strong_open', 'em_open', 's_open', 'link_open', 'code_inline']);
+  return markdownTokens(value).some(token => structural.has(token.type) ||
+    (token.children ?? []).some(part => inline.has(part.type)));
+}
+
 function imageSource(raw, base) {
   if (typeof raw !== 'string' || !raw || raw.length > 2048) throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED');
   try { raw = decodeURIComponent(raw); } catch { throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED'); }
@@ -225,7 +235,7 @@ export async function createPersonalPdf(args, authorize) {
   const { PDFDocument } = requireBundle('pdf-lib');
   const fontkit = requireAssets('../third_party/h454-fontkit.cjs');
   const fontBytes = await readFile(new URL('../third_party/h454-DejaVuSans.ttf', import.meta.url));
-  const make = async (value, options) => usesMarkup(value)
+  const make = async (value, options) => usesMarkup(value) || usesRichMarkdown(value)
     ? (await import('./h454_personal_html_pdf.mjs')).renderHtmlPdf(value, args.path, layout(options), authorize, boundedRead, PDFDocument)
     : render(value, args.path, PDFDocument, fontkit, fontBytes, layout(options));
   let doc;

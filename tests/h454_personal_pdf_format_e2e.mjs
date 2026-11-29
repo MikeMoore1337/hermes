@@ -1,0 +1,46 @@
+// Run against a staged personal runtime with its pinned browser and dependencies.
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rmdir, unlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+
+const runtime = path.resolve(process.argv[2] ?? '');
+const { createPersonalPdf } = await import(pathToFileURL(path.join(runtime, 'scripts/h454_personal_pdf.mjs')).href);
+const requireBundle = createRequire(path.join(runtime, 'bundle/package.json'));
+const { PDFDocument, PDFName, PDFDict } = requireBundle('pdf-lib');
+const { extractText } = requireBundle('unpdf');
+const directory = await mkdtemp(path.join(os.tmpdir(), 'h454-pdf-format-'));
+const rich = path.join(directory, 'rich.pdf');
+const plain = path.join(directory, 'plain.pdf');
+const remote = path.join(directory, 'remote.pdf');
+const modified = path.join(directory, 'modified.pdf');
+const allow = async file => assert.equal(path.dirname(path.resolve(file)), directory);
+try {
+  await createPersonalPdf({path: rich, content:
+    '# Markdown heading\n\n**Bold sample** and *italic sample* with `code`.\n\n| Item | Value |\n| --- | --- |\n| Alpha | Beta |'}, allow);
+  await createPersonalPdf({path: plain, content: 'Plain Unicode: Привет'}, allow);
+  const bytes = await readFile(rich);
+  const doc = await PDFDocument.load(bytes);
+  const fonts = doc.getPages()[0].node.Resources().lookup(PDFName.of('Font'), PDFDict);
+  assert.ok(fonts.keys().length >= 2, 'Markdown emphasis should produce distinct fonts');
+  const extracted = await extractText(new Uint8Array(bytes), {mergePages: true});
+  for (const word of ['Markdown heading', 'Bold sample', 'italic sample', 'Alpha', 'Beta'])
+    assert.ok(extracted.text.includes(word), `missing rendered text: ${word}`);
+  assert.equal((await readFile(plain)).subarray(0, 5).toString(), '%PDF-');
+  await createPersonalPdf({path: rich, outputPath: modified,
+    content: [{type: 'insert', pageIndex: 1, markdown: '**Inserted bold**'}]}, allow);
+  assert.deepEqual(await readFile(rich), bytes, 'modifying PDF must preserve the original');
+  const modifiedText = await extractText(new Uint8Array(await readFile(modified)), {mergePages: true});
+  assert.ok(modifiedText.text.includes('Inserted bold'));
+  assert.equal(modifiedText.totalPages, 2);
+  await assert.rejects(createPersonalPdf({path: remote, content: '**Bold** ![x](https://example.com/x.png)'}, allow),
+    /H454_PDF_/);
+  process.stdout.write('H454_RICH_MARKDOWN_PDF=PASS\n');
+} finally {
+  for (const file of [rich, plain, remote, modified]) {
+    try { await unlink(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  await rmdir(directory);
+}
