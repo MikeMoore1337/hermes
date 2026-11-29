@@ -20,6 +20,15 @@ function usesMarkup(value) {
   return /<\/?[a-z][a-z0-9-]*(?:\s|\/?>)/i.test(value);
 }
 
+function embeddedImageSource(value) {
+  if (typeof value !== 'string' || !/^data:/i.test(value)) return null;
+  const match = /^data:image\/(?:png|jpeg|gif|webp);base64,([a-z0-9+/]+={0,2})$/i.exec(value);
+  if (!match || match[1].length % 4 !== 0 ||
+      Buffer.from(match[1], 'base64').toString('base64') !== match[1])
+    throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED');
+  return value;
+}
+
 // The compact renderer handles plain text and images. Rich Markdown needs the
 // same browser renderer as HTML so emphasis, tables, links and code survive.
 function usesRichMarkdown(value) {
@@ -27,11 +36,15 @@ function usesRichMarkdown(value) {
     'blockquote_open', 'table_open', 'fence', 'code_block', 'hr']);
   const inline = new Set(['strong_open', 'em_open', 's_open', 'link_open', 'code_inline']);
   return markdownTokens(value).some(token => structural.has(token.type) ||
-    (token.children ?? []).some(part => inline.has(part.type)));
+    (token.children ?? []).some(part => inline.has(part.type) ||
+      (part.type === 'image' && embeddedImageSource(part.attrGet('src')) !== null)));
 }
 
 function imageSource(raw, base) {
-  if (typeof raw !== 'string' || !raw || raw.length > 2048) throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED');
+  if (typeof raw !== 'string' || !raw || raw.length > MAX_CHARS) throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED');
+  const embedded = embeddedImageSource(raw);
+  if (embedded !== null) return embedded;
+  if (raw.length > 2048) throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED');
   try { raw = decodeURIComponent(raw); } catch { throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED'); }
   if (raw.includes('\0') || /^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^[a-z]:[\\/]/i.test(raw))
     throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED');
@@ -57,7 +70,8 @@ function blocks(value, base) {
           if (++images > MAX_IMAGES) throw new Error('H454_PDF_TOO_LARGE');
           if (text) result.push({ type: 'text', text, size: heading ? 16 : 11 });
           text = '';
-          result.push({ type: 'image', source: imageSource(part.attrGet('src'), base) });
+          const source = imageSource(part.attrGet('src'), base);
+          result.push({ type: /^data:/i.test(source) ? 'embedded-image' : 'image', source });
         } else if (['text', 'code_inline', 'html_inline'].includes(part.type)) {
           if (/!\[[^\]\n]*\]\s*\(/.test(part.content)) throw new Error('H454_PDF_IMAGE_SOURCE_UNSUPPORTED');
           text += part.content;
