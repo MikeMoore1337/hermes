@@ -10,7 +10,7 @@ import time
 from typing import Any, Callable
 
 from device_fabric.linux_personal_sandbox import start
-from device_fabric.personal_session_alias import advertised_tools, dispatch as dispatch_alias
+from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe
 from device_fabric.windows_personal_commander_transport import PersonalTransportDenied, run_session
 
@@ -44,10 +44,11 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
             process = start(project, bundle, ['/opt/commander/run'])
         bridge = PersonalCommanderPipe(process, ['/workspace'] + ['/projects/' + name for name, _ in additional_projects])
         dispatcher_failed = False
+        session_guard = SessionPidGuard()
         def dispatch(name: str, args: dict) -> dict:
             nonlocal dispatcher_failed
             try:
-                return dispatch_alias(name, args, bridge.dispatch)
+                return dispatch_alias(name, args, bridge.dispatch, session_guard)
             except Exception:
                 # The pipe closes itself on failure. Reconnecting that same
                 # closed pipe cannot recover; let the service supervisor

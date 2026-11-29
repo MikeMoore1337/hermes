@@ -111,6 +111,41 @@ class SandboxIntegrationTests(unittest.TestCase):
 
 
 class LinuxPersonalSessionIntegrationTests(unittest.TestCase):
+    def test_host_pid_termination_through_transport_preserves_unrelated_child(self):
+        class Socket:
+            def __init__(self, pid):
+                self.sent = []
+                self.frames = [
+                    {'type': 'welcome', 'protocol': 1, 'relayVersion': 'fixture', 'serverTime': 1},
+                    {'type': 'call', 'id': 'kill', 'tool': 'kill_process', 'args': {'pid': pid}},
+                ]
+            def __enter__(self): return self
+            def __exit__(self, *_args): return None
+            def send(self, data): self.sent.append(json.loads(data))
+            def recv(self, *, timeout):
+                if not self.frames: raise TimeoutError()
+                return json.dumps(self.frames.pop(0))
+
+        children = [subprocess.Popen(['/usr/bin/sleep', '60']) for _ in range(2)]
+        try:
+            socket = Socket(children[0].pid)
+            claims = []
+            with tempfile.TemporaryDirectory(prefix='h454-process-kill-') as project:
+                outcome = worker.serve_once(target='yfc-vps', device_id='h454-linux-personal-yfc-' + 'a' * 32,
+                    bearer='brc_dev_' + 'b' * 64, project=project, bundle=os.environ['H454_TEST_BRC_RUNTIME'],
+                    connector=lambda *_a, **_k: socket, is_active=lambda: True,
+                    claim_call=lambda ident: claims.append(ident) or True, verify_bundle=lambda: True)
+            self.assertEqual(outcome, 'idle_timeout')
+            self.assertEqual(claims, ['kill'])
+            result = next(frame['result'] for frame in socket.sent if frame['type'] == 'result')
+            self.assertFalse(result.get('isError'), result)
+            children[0].wait(timeout=5)
+            self.assertIsNone(children[1].poll())
+        finally:
+            for child in children:
+                if child.poll() is None: child.kill()
+                child.wait(timeout=5)
+
     def test_process_inventory_reports_host_worker_without_exposing_arguments(self):
         class Socket:
             def __init__(self):
@@ -539,7 +574,7 @@ class LinuxPersonalSessionIntegrationTests(unittest.TestCase):
                     frame = {'type': 'call', 'id': 'input', 'tool': 'interact_with_process',
                              'args': {'pid': self.pid, 'input': "print('H454_INTERACTIVE_OK')", 'timeout_ms': 5000}}
                 elif self.step == 4:
-                    frame = {'type': 'call', 'id': 'stop', 'tool': 'kill_process', 'args': {'pid': self.pid}}
+                    frame = {'type': 'call', 'id': 'stop', 'tool': 'force_terminate', 'args': {'pid': self.pid}}
                 else:
                     raise TimeoutError()
                 return json.dumps(frame)
