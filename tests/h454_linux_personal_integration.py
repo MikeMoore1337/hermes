@@ -111,6 +111,44 @@ class SandboxIntegrationTests(unittest.TestCase):
 
 
 class LinuxPersonalSessionIntegrationTests(unittest.TestCase):
+    def test_edit_conflict_is_error_and_preserves_previous_success(self):
+        class Socket:
+            def __init__(self):
+                self.sent = []
+                self.frames = [
+                    {'type': 'welcome', 'protocol': 1, 'relayVersion': 'fixture', 'serverTime': 1},
+                    {'type': 'call', 'id': 'success', 'tool': 'edit_block', 'args': {
+                        'file_path': '/workspace/edit.txt', 'old_string': 'VERSION_ZERO', 'new_string': 'VERSION_NEW'}},
+                    {'type': 'call', 'id': 'stale', 'tool': 'edit_block', 'args': {
+                        'file_path': '/workspace/edit.txt', 'old_string': 'VERSION_ZERO', 'new_string': 'STALE'}},
+                    {'type': 'call', 'id': 'missing', 'tool': 'edit_block', 'args': {
+                        'file_path': '/workspace/edit.txt', 'old_string': 'NONSENSE_ABCDEFGH_123456789', 'new_string': 'STALE'}},
+                    {'type': 'call', 'id': 'empty', 'tool': 'edit_block', 'args': {
+                        'file_path': '/workspace/edit.txt', 'old_string': '', 'new_string': 'STALE'}},
+                ]
+            def __enter__(self): return self
+            def __exit__(self, *_args): return None
+            def send(self, data): self.sent.append(json.loads(data))
+            def recv(self, *, timeout):
+                if not self.frames: raise TimeoutError()
+                return json.dumps(self.frames.pop(0))
+
+        socket = Socket()
+        with tempfile.TemporaryDirectory(prefix='h454-edit-conflict-') as project:
+            target = Path(project) / 'edit.txt'
+            target.write_text('VERSION_ZERO', encoding='utf-8')
+            outcome = worker.serve_once(target='yfc-vps', device_id='h454-linux-personal-yfc-' + 'a' * 32,
+                bearer='brc_dev_' + 'b' * 64, project=project, bundle=os.environ['H454_TEST_BRC_RUNTIME'],
+                connector=lambda *_a, **_k: socket, is_active=lambda: True, claim_call=lambda _ident: True,
+                verify_bundle=lambda: True)
+            self.assertEqual(outcome, 'idle_timeout')
+            results = {frame['id']: frame['result'] for frame in socket.sent if frame['type'] == 'result'}
+            self.assertFalse(results['success'].get('isError'), results['success'])
+            self.assertTrue(results['stale'].get('isError'), results['stale'])
+            self.assertTrue(results['missing'].get('isError'), results['missing'])
+            self.assertTrue(results['empty'].get('isError'), results['empty'])
+            self.assertEqual(target.read_text(encoding='utf-8'), 'VERSION_NEW')
+
     def test_host_pid_termination_through_transport_preserves_unrelated_child(self):
         class Socket:
             def __init__(self, pid):

@@ -31,6 +31,14 @@ function send(value) {
   wireWrite(text + '\n');
 }
 
+function markEditFailure(name, result) {
+  if (name !== 'edit_block' || result?.isError === true || !Array.isArray(result?.content)) return result;
+  const prefixes = ['Exact match not found, but found a similar text with ',
+    'Search content not found in ', 'Empty search strings are not allowed.'];
+  return result.content.some(item => item?.type === 'text' && typeof item.text === 'string' &&
+    prefixes.some(prefix => item.text.startsWith(prefix))) ? { ...result, isError: true } : result;
+}
+
 function cleanAbsolute(value) {
   if (typeof value !== 'string' || value.length > 2048 || !/^[A-Za-z]:[\\/]/.test(value)) throw new Error('PATH_DENIED');
   const trimmed = value.replace(/[\\/]+$/, '');
@@ -171,7 +179,7 @@ async function main() {
       const result = frame.name === 'write_pdf'
         ? await (await import('./h454_personal_pdf.mjs')).createPersonalPdf(args, value => checkPath(value, roots))
         : await callTool(frame.name, args);
-      send({ type: 'result', id: frame.id, result });
+      send({ type: 'result', id: frame.id, result: markEditFailure(frame.name, result) });
     } catch (error) {
       send({ type: 'result', id: frame.id, result: { isError: true,
         content: [{ type: 'text', text: error?.message?.startsWith('H454_PDF_')

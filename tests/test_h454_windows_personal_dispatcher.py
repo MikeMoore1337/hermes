@@ -51,6 +51,9 @@ class PersonalDispatcherTests(unittest.TestCase):
             " process.stdout.write('UNTRUSTED_LOG_MUST_NOT_ENTER_PROTOCOL\\n');\n"
             " if(name==='start_process'&&args.command==='synthetic_wait')"
             "await new Promise(r=>setTimeout(r,1300));\n"
+            " if(name==='edit_block'&&args.old_string==='fuzzy')return {content:[{type:'text',text:'Exact match not found, but found a similar text with 75% similarity'}]};\n"
+            " if(name==='edit_block'&&args.old_string==='missing')return {content:[{type:'text',text:'Search content not found in fixture'}]};\n"
+            " if(name==='edit_block'&&args.old_string==='empty')return {content:[{type:'text',text:'Empty search strings are not allowed. Please provide a non-empty string to search for.'}]};\n"
             " if(name==='write_file')await writeFile(args.path,args.content);\n"
             " return {isError:false,content:[{type:'text',text:'handled:'+name}]};\n"
             "}\n", encoding="utf-8")
@@ -67,6 +70,24 @@ class PersonalDispatcherTests(unittest.TestCase):
             capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
         self.assertEqual(process.returncode, 0, process.stderr)
         return [json.loads(line) for line in process.stdout.splitlines()]
+
+    def test_edit_no_match_is_error_and_success_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            project = base / 'project'
+            project.mkdir()
+            target = project / 'fixture.txt'
+            target.write_text('original', encoding='utf-8')
+            frames = [{'type': 'initialize', 'roots': [str(project)]}]
+            for value in ('fuzzy', 'missing', 'empty', 'success'):
+                frames.append({'type': 'call', 'id': value, 'name': 'edit_block', 'args': {
+                    'file_path': str(target), 'old_string': value, 'new_string': 'replacement'}})
+            result = self.run_adapter(base, frames)
+            by_id = {item['id']: item['result'] for item in result[1:]}
+            for value in ('fuzzy', 'missing', 'empty'):
+                self.assertTrue(by_id[value]['isError'], value)
+            self.assertFalse(by_id['success']['isError'])
+            self.assertEqual(target.read_text(encoding='utf-8'), 'original')
 
     def test_sixteenth_project_is_usable_and_seventeenth_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
