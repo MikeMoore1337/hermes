@@ -1,4 +1,8 @@
 """The worker must bind the sandbox to one verified session and close it."""
+import json
+import os
+import subprocess
+import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -20,6 +24,44 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
                 worker.serve_once(**self.options)
         start.assert_not_called()
 
+    def test_host_termination_through_claimed_transport_keeps_sibling_running(self):
+        flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+        children = [subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                     creationflags=flags) for _ in range(2)]
+        class Socket:
+            def __init__(self):
+                self.sent = []
+                self.frames = [
+                    {'type': 'welcome', 'protocol': 1, 'relayVersion': 'fixture', 'serverTime': 1},
+                    {'type': 'call', 'id': 'kill', 'tool': 'kill_process', 'args': {'pid': children[0].pid}},
+                ]
+            def __enter__(self): return self
+            def __exit__(self, *_args): return None
+            def send(self, data): self.sent.append(json.loads(data))
+            def recv(self, *, timeout):
+                if not self.frames: raise TimeoutError()
+                return json.dumps(self.frames.pop(0))
+        try:
+            from tests.test_windows_personal_commander_transport import TOOLS
+            bridge, socket, claims = MagicMock(), Socket(), []
+            bridge.tools = TOOLS
+            self.options.update(device_id='h454-linux-personal-yfc-' + 'a' * 32,
+                                bearer='brc_dev_' + 'b' * 64,
+                                connector=lambda *_a, **_k: socket,
+                                claim_call=lambda ident: claims.append(ident) or True)
+            with patch.object(worker, 'start', return_value=object()), \
+                 patch.object(worker, 'PersonalCommanderPipe', return_value=bridge):
+                self.assertEqual(worker.serve_once(**self.options), 'idle_timeout')
+            self.assertEqual(claims, ['kill'])
+            result = next(frame['result'] for frame in socket.sent if frame['type'] == 'result')
+            self.assertFalse(result.get('isError'), result)
+            children[0].wait(timeout=5)
+            self.assertIsNone(children[1].poll())
+        finally:
+            for child in children:
+                if child.poll() is None: child.kill()
+                child.wait(timeout=5)
+
     def test_session_receives_sandbox_bridge_and_close_always_runs(self):
         events = []
         class Bridge:
@@ -34,7 +76,7 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
         process = object()
         def session(**kwargs):
             events.append(('session', kwargs['target'], kwargs['tools'], kwargs['dispatch']))
-            self.assertEqual(kwargs['dispatch']('kill_process', {'pid': 123}), {'content': []})
+            self.assertEqual(kwargs['dispatch']('force_terminate', {'pid': 123}), {'content': []})
             return 'idle_timeout'
         with patch.object(worker, 'start', return_value=process) as launch, \
              patch.object(worker, 'PersonalCommanderPipe', Bridge), \

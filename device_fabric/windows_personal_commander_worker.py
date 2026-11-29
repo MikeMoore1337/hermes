@@ -11,7 +11,7 @@ import time
 from typing import Any, Callable
 
 from device_fabric import windows_personal_commander_config as config
-from device_fabric.personal_session_alias import advertised_tools, dispatch as dispatch_alias
+from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe, PersonalPipeDenied
 from device_fabric.windows_personal_commander_transport import PersonalTransportDenied, run_session
 from device_fabric.windows_personal_terminal_sessions import TOOLS as TERMINAL_TOOLS
@@ -100,8 +100,9 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
             except Exception:
                 failed = True
                 raise PersonalPipeDenied("personal_pipe_denied") from None
+        session_guard = SessionPidGuard()
         def dispatch(name: str, args: dict) -> dict:
-            return dispatch_alias(name, args, dispatch_inner)
+            return dispatch_alias(name, args, dispatch_inner, session_guard)
         failures = 0
         while failures < MAX_RECONNECTS:
             if current_sid() != owner:

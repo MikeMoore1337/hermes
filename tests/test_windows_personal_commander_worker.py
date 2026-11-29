@@ -199,7 +199,7 @@ class PersonalWorkerTests(unittest.TestCase):
         def session(**kwargs):
             observed.append(kwargs["dispatch"]("start_process", {"command": "synthetic", "timeout_ms": 0}))
             self.assertIn('kill_process', {tool['name'] for tool in kwargs['tools']})
-            observed.append(kwargs['dispatch']('kill_process', {'pid': 123}))
+            observed.append(kwargs['dispatch']('force_terminate', {'pid': 123}))
             observed.append(kwargs["dispatch"]("write_file", {}))
             raise PersonalTransportDenied("synthetic")
         with patch.object(worker, "PersonalCommanderPipe", return_value=self.bridge), \
