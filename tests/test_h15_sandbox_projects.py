@@ -1,6 +1,7 @@
 """Sandbox onboarding preserves existing projects and reports verified Git facts."""
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -104,6 +105,44 @@ class SandboxProjectTests(unittest.TestCase):
             result = discover(self.root, seconds=10)
         self.assertEqual(len(result['projects']), 32)
         self.assertTrue(result['incomplete'])
+
+    def test_discover_checks_multiple_repositories_concurrently(self):
+        for index in range(4):
+            (self.root / f'project-{index}').mkdir()
+        barrier = threading.Barrier(4, timeout=2)
+
+        def inspect_together(name, root, git_timeout):
+            barrier.wait()
+            return {'workspace': name}
+
+        with patch('scripts.h15_sandbox_projects.inspect', side_effect=inspect_together):
+            result = discover(self.root, seconds=5)
+        self.assertFalse(result['incomplete'])
+        self.assertEqual([item['workspace'] for item in result['projects']],
+                         [f'project-{index}' for index in range(4)])
+
+    def test_discover_at_project_limit_is_complete(self):
+        for index in range(32):
+            (self.root / f'project-{index:02}').mkdir()
+        with patch('scripts.h15_sandbox_projects.inspect',
+                   side_effect=lambda name, root, git_timeout: {'workspace': name}):
+            result = discover(self.root, seconds=10)
+        self.assertEqual(len(result['projects']), 32)
+        self.assertFalse(result['incomplete'])
+
+    def test_discover_preserves_failure_status_during_parallel_inspection(self):
+        (self.root / 'good-project').mkdir()
+        (self.root / 'failed-project').mkdir()
+
+        def inspect_fixture(name, root, git_timeout):
+            if name == 'failed-project':
+                raise ProjectError('git_failed')
+            return {'workspace': name}
+
+        with patch('scripts.h15_sandbox_projects.inspect', side_effect=inspect_fixture):
+            result = discover(self.root, seconds=5)
+        self.assertTrue(result['incomplete'])
+        self.assertEqual(result['projects'], [{'workspace': 'good-project'}])
 
     def test_discover_reports_unexamined_worktree(self):
         project = self.root / 'linked-project'

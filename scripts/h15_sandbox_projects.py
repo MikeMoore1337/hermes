@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 import re
 import subprocess
@@ -107,6 +109,7 @@ def discover(root: Path = ROOT, *, max_entries: int = 128, max_projects: int = 3
     deadline = time.monotonic() + seconds
     projects = []
     incomplete = False
+    candidates = []
     with os.scandir(root) as entries:
         for index, entry in enumerate(entries):
             if index >= max_entries or time.monotonic() >= deadline:
@@ -114,20 +117,44 @@ def discover(root: Path = ROOT, *, max_entries: int = 128, max_projects: int = 3
                 break
             if not NAME.fullmatch(entry.name) or not entry.is_dir(follow_symlinks=False):
                 continue
-            if len(projects) >= max_projects:
-                incomplete = True
-                break
-            try:
-                remaining = max(0.05, min(1.0, deadline - time.monotonic()))
-                projects.append(inspect(entry.name, root, git_timeout=remaining))
-            except ProjectError as exc:
-                gitdir = root / entry.name / '.git'
-                if str(exc) in ('git_unavailable', 'git_failed') or gitdir.is_file() or gitdir.is_symlink():
+            candidates.append(entry.name)
+    # Four concurrent inspections keep large catalogs within the existing
+    # deadline without allowing an unbounded queue of child Git processes.
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        pending = {}
+        remaining_names = deque(candidates)
+        while pending or remaining_names:
+            while len(pending) < 4 and remaining_names:
+                if time.monotonic() >= deadline or len(projects) >= max_projects:
                     incomplete = True
-                continue
-            except (OSError, UnicodeError):
+                    remaining_names.clear()
+                    break
+                name = remaining_names.popleft()
+                remaining = max(0.05, min(1.0, (deadline - time.monotonic()) / 3))
+                pending[executor.submit(inspect, name, root, git_timeout=remaining)] = name
+            if not pending:
+                break
+            finished, _ = wait(pending, timeout=max(0, deadline - time.monotonic()),
+                               return_when=FIRST_COMPLETED)
+            if not finished:
                 incomplete = True
-                continue
+                for future in pending:
+                    future.cancel()
+                break
+            for future in finished:
+                name = pending.pop(future)
+                try:
+                    project = future.result()
+                    if len(projects) < max_projects:
+                        projects.append(project)
+                    else:
+                        incomplete = True
+                except ProjectError as exc:
+                    gitdir = root / name / '.git'
+                    if str(exc) in ('git_unavailable', 'git_failed') or gitdir.is_file() or gitdir.is_symlink():
+                        incomplete = True
+                except (OSError, UnicodeError):
+                    incomplete = True
     projects.sort(key=lambda project: project['workspace'])
     return {'status': 'catalog', 'projects': projects, 'incomplete': incomplete}
 
