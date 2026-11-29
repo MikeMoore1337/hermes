@@ -444,9 +444,17 @@ setInterval(()=>{},1000);`);
     for (let i=0; i<60 && !fs.existsSync(escapedFile); i++) await pause(50);
     escaped = Number(fs.readFileSync(escapedFile, 'utf8'));
     if (!Number.isSafeInteger(escaped) || escaped <= 1 || !running(escaped)) throw Error('ESCAPED_CHILD_START');
+    const sessionTracked = terminalManager.sessions.has(session);
+    const supervisorAlive = running(session);
     const result = await callTool('force_terminate', {pid:session});
     if (usesSupervisor) {
       for (let i=0; i<60 && running(escaped); i++) await pause(50);
+      if (result.isError === true || running(escaped)) {
+        console.error('MCP_DETACHED_TERMINATION_DIAGNOSTIC=' + JSON.stringify({
+          sessionTracked, supervisorAlive, terminationError: result.isError === true,
+          escapedAlive: running(escaped), sessionStillTracked: terminalManager.sessions.has(session),
+        }));
+      }
       assert(result.isError !== true && !running(escaped), 'MCP_TERMINATE_DETACHED_CHILD_WITH_SUPERVISOR');
     } else {
       await pause(200);
