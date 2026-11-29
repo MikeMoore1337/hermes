@@ -98,8 +98,32 @@ function lengthInPoints(value) {
 
 function layout(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options) ||
-      Object.keys(options).some(k => !['format', 'width', 'height', 'landscape', 'margin'].includes(k)))
+      Object.keys(options).some(k => !['format', 'width', 'height', 'landscape', 'margin',
+        'scale', 'pageRanges', 'preferCSSPageSize', 'printBackground'].includes(k)))
     throw new Error('H454_PDF_OPTIONS_UNSUPPORTED');
+  const printOptions = {};
+  for (const key of ['preferCSSPageSize', 'printBackground']) {
+    if (options[key] !== undefined) {
+      if (typeof options[key] !== 'boolean') throw new Error('H454_PDF_OPTIONS_UNSUPPORTED');
+      printOptions[key] = options[key];
+    }
+  }
+  if (options.scale !== undefined) {
+    if (typeof options.scale !== 'number' || !Number.isFinite(options.scale) || options.scale < 0.1 || options.scale > 2)
+      throw new Error('H454_PDF_OPTIONS_UNSUPPORTED');
+    printOptions.scale = options.scale;
+  }
+  if (options.pageRanges !== undefined) {
+    if (typeof options.pageRanges !== 'string' || options.pageRanges.length > 256 ||
+        !/^\s*\d+(?:\s*-\s*\d*)?(?:\s*,\s*\d+(?:\s*-\s*\d*)?)*\s*$/.test(options.pageRanges))
+      throw new Error('H454_PDF_OPTIONS_UNSUPPORTED');
+    for (const range of options.pageRanges.split(',')) {
+      const [first, last] = range.trim().split('-').map(value => value.trim());
+      if (+first < 1 || +first > MAX_PAGES || (last && (+last < +first || +last > MAX_PAGES)))
+        throw new Error('H454_PDF_OPTIONS_UNSUPPORTED');
+    }
+    printOptions.pageRanges = options.pageRanges;
+  }
   const formats = { a3: [841.89, 1190.55], a4: [595.28, 841.89], a5: [419.53, 595.28],
     letter: [612, 792], legal: [612, 1008], tabloid: [792, 1224], ledger: [1224, 792] };
   let dimensions = formats.a4;
@@ -126,7 +150,7 @@ function layout(options = {}) {
       Object.values(margins).some(n => n < 0 || n > 1000) ||
       width - margins.left - margins.right < 72 || height - margins.top - margins.bottom < 72)
     throw new Error('H454_PDF_OPTIONS_UNSUPPORTED');
-  return { width, height, ...margins };
+  return { width, height, ...margins, printOptions };
 }
 
 function validateArgs(args) {
@@ -249,9 +273,12 @@ export async function createPersonalPdf(args, authorize) {
   const { PDFDocument } = requireBundle('pdf-lib');
   const fontkit = requireAssets('../third_party/h454-fontkit.cjs');
   const fontBytes = await readFile(new URL('../third_party/h454-DejaVuSans.ttf', import.meta.url));
-  const make = async (value, options) => usesMarkup(value) || usesRichMarkdown(value)
-    ? (await import('./h454_personal_html_pdf.mjs')).renderHtmlPdf(value, args.path, layout(options), authorize, boundedRead, PDFDocument)
-    : render(value, args.path, PDFDocument, fontkit, fontBytes, layout(options));
+  const make = async (value, options) => {
+    const pageLayout = layout(options);
+    return usesMarkup(value) || usesRichMarkdown(value) || Object.keys(pageLayout.printOptions).length
+      ? (await import('./h454_personal_html_pdf.mjs')).renderHtmlPdf(value, args.path, pageLayout, authorize, boundedRead, PDFDocument)
+      : render(value, args.path, PDFDocument, fontkit, fontBytes, pageLayout);
+  };
   let doc;
   if (typeof args.content === 'string') doc = await make(args.content, args.options?.pdf_options);
   else {
