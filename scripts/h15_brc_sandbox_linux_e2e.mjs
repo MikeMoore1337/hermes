@@ -361,13 +361,27 @@ writeFileSync('${childPidFile}',String(child.pid),{flag:'wx'});
 setInterval(()=>{},1000);`);
 const pidFrom = result => Number(result.content.map(item => item.text || '').join('\n').match(/Process started with PID (\d+)/)?.[1]);
 const running = pid => {
-  try { return !/^\d+ \(.*\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); }
+  // A task can briefly remain visible as X (dead) after Z (zombie).
+  try { return !/^\d+ \(.*\) [ZXx] /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT' || error.code === 'ESRCH') return false; throw error; }
 };
 const readFileSync = fs.readFileSync;
 try {
-  fs.readFileSync = () => { throw Object.assign(new Error('process vanished'), {code:'ESRCH'}); };
-  assert(!running(2147483600), 'MCP_PROCESS_VANISHED_DURING_STAT');
+  for (const code of ['ESRCH', 'ENOENT']) {
+    fs.readFileSync = () => { throw Object.assign(new Error('process vanished'), {code}); };
+    assert(!running(2147483600), 'MCP_PROCESS_VANISHED_DURING_STAT_' + code);
+  }
+  for (const state of ['Z', 'X', 'x', 'R', 'S', 'D', 'T', 't', 'I', 'Q']) {
+    fs.readFileSync = () => `123 (fixture ) name) ${state} 1 2 3`;
+    assert(running(123) === !['Z', 'X', 'x'].includes(state), 'MCP_PROCESS_STATE_' + state);
+  }
+  const deadTransition = ['Z', 'X'];
+  fs.readFileSync = () => `123 (fixture) ${deadTransition.shift()} 1 2 3`;
+  assert(!running(123) && !running(123), 'MCP_ZOMBIE_TO_DEAD_REMAINS_TERMINATED');
+  fs.readFileSync = () => { throw Object.assign(new Error('access denied'), {code:'EACCES'}); };
+  let denied = false;
+  try { running(123); } catch (error) { denied = error.code === 'EACCES'; }
+  assert(denied, 'MCP_PROCESS_STAT_ACCESS_FAILURE_PROPAGATES');
 } finally { fs.readFileSync = readFileSync; }
 const usesSupervisor = fs.existsSync('/usr/bin/python3') ||
   (process.arch === 'x64' && fs.existsSync('/usr/bin/perl'));

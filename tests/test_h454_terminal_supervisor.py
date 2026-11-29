@@ -64,7 +64,7 @@ class TerminalSupervisorTests(unittest.TestCase):
     @staticmethod
     def running(pid):
         try:
-            return Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1][0] != "Z"
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] not in ("Z", "X", "x")
         except (FileNotFoundError, ProcessLookupError):
             return False
 
@@ -76,6 +76,14 @@ class TerminalSupervisorTests(unittest.TestCase):
         with patch.object(Path, "read_text", side_effect=PermissionError), \
              self.assertRaises(PermissionError):
             self.running(12345)
+
+    def test_dead_proc_states_are_not_running_but_live_states_are(self):
+        for state, expected in (('Z', False), ('X', False), ('x', False),
+                                ('R', True), ('S', True), ('D', True), ('T', True),
+                                ('t', True), ('I', True), ('Q', True)):
+            with self.subTest(state=state), \
+                 patch.object(Path, 'read_text', return_value=f'123 (fixture ) name) {state} 1 2 3'):
+                self.assertEqual(self.running(123), expected)
 
     def test_detached_descendant_terminates_and_other_session_continues(self):
         marker = self.root / "detached.pid"
