@@ -67,6 +67,12 @@ a paused grant is an observed fact, while the cause of an offline or connected
 state remains unknown. They do not test responsiveness or send data to a
 third-party support service.
 
+The personal adapters mark an upstream `read_multiple_files` reply as an
+error when any requested file failed; content successfully read from other
+files remains in the response. Missing or denied directory listings are also
+marked as errors. These outcome flags do not prove safe concurrent writes or
+atomic replacement against independent writers.
+
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay
 is deployed with authenticated native MCP tools `list_workspaces` and
 `resolve_workspace`. Their presence was verified via exact pinned OCI CI,

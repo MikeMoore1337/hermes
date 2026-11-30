@@ -57,6 +57,8 @@ class PersonalDispatcherTests(unittest.TestCase):
             " if(name==='edit_block'&&args.old_string==='missing')return {content:[{type:'text',text:'Search content not found in fixture'}]};\n"
             " if(name==='edit_block'&&args.old_string==='empty')return {content:[{type:'text',text:'Empty search strings are not allowed. Please provide a non-empty string to search for.'}]};\n"
             " if(name==='edit_block'&&args.old_string==='duplicate')return {content:[{type:'text',text:'Expected 1 occurrences but found 2 in fixture. Double check'}]};\n"
+            " if(name==='read_multiple_files')return {content:[{type:'text',text:args.paths[0]+': text/plain (text)\\n'+args.paths[1]+(args.paths[1].includes('missing')?': Error - not found':': text/plain (text)')},{type:'text',text:'fixture content'}]};\n"
+            " if(name==='list_directory')return {isError:false,content:[{type:'text',text:args.path.endsWith('missing')?'[NOT_FOUND] missing — path does not exist':args.path.endsWith('denied')?'[DENIED] denied — not accessible':'[FILE] fixture.txt'}]};\n"
             " if(name==='write_file'){await writeFile(args.path,args.content);\n"
             "  if(args.content==='effect-before-throw')throw Error('private exception');\n"
             "  if(args.content==='effect-before-large-reply')return {content:[{type:'text',text:'x'.repeat(1100000)}]};}\n"
@@ -124,6 +126,34 @@ class PersonalDispatcherTests(unittest.TestCase):
             self.assertNotIn('Log entry saved', by_id['fuzzy']['content'][0]['text'])
             self.assertFalse(by_id['success']['isError'])
             self.assertEqual(target.read_text(encoding='utf-8'), 'original')
+
+    def test_multiple_read_reports_partial_failure_and_keeps_success_content(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            project = base / 'project'
+            project.mkdir()
+            frames = [{'type': 'initialize', 'roots': [str(project)]}]
+            for ident, second in (('partial', 'missing.txt'), ('complete', 'second.txt')):
+                frames.append({'type': 'call', 'id': ident, 'name': 'read_multiple_files',
+                               'args': {'paths': [str(project / 'first.txt'), str(project / second)]}})
+            results = {item['id']: item['result'] for item in self.run_adapter(base, frames)[1:]}
+            self.assertTrue(results['partial']['isError'])
+            self.assertIn('fixture content', results['partial']['content'][1]['text'])
+            self.assertFalse(results['complete'].get('isError', False))
+
+    def test_directory_listing_reports_missing_or_denied(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            project = base / 'project'
+            project.mkdir()
+            frames = [{'type': 'initialize', 'roots': [str(project)]}]
+            for ident in ('missing', 'denied', 'existing'):
+                frames.append({'type': 'call', 'id': ident, 'name': 'list_directory',
+                               'args': {'path': str(project / ident), 'depth': 1}})
+            results = {item['id']: item['result'] for item in self.run_adapter(base, frames)[1:]}
+            self.assertTrue(results['missing']['isError'])
+            self.assertTrue(results['denied']['isError'])
+            self.assertFalse(results['existing'].get('isError', False))
 
     def test_sixteenth_project_is_usable_and_seventeenth_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:

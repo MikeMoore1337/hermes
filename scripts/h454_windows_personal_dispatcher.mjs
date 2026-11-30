@@ -31,8 +31,26 @@ function send(value) {
   wireWrite(text + '\n');
 }
 
-function markEditFailure(name, result) {
-  if (name !== 'edit_block' || result?.isError === true || !Array.isArray(result?.content)) return result;
+function markEditFailure(name, result, args) {
+  if (result?.isError === true) return result;
+  if (name === 'read_multiple_files') {
+    const summary = Array.isArray(result?.content) ? result.content[0] : null;
+    if (!summary || summary.type !== 'text' || typeof summary.text !== 'string' || !Array.isArray(args.paths))
+      return { ...result, isError:true };
+    const failed = args.paths.some(file => {
+      if (typeof file !== 'string') return true;
+      const prefix = file + ': Error - ';
+      return summary.text.startsWith(prefix) || summary.text.includes('\n' + prefix);
+    });
+    return failed ? { ...result, isError:true } : result;
+  }
+  if (name === 'list_directory') {
+    const summary = Array.isArray(result?.content) ? result.content[0] : null;
+    if (!summary || summary.type !== 'text' || typeof summary.text !== 'string' ||
+        /(?:^|\n)\[(?:NOT_FOUND|DENIED)\] /.test(summary.text)) return { ...result, isError:true };
+    return result;
+  }
+  if (name !== 'edit_block' || !Array.isArray(result?.content)) return result;
   const prefixes = ['Exact match not found, but found a similar text with ',
     'Search content not found in ', 'Empty search strings are not allowed.'];
   const failed = result.content.some(item => item?.type === 'text' && typeof item.text === 'string' &&
@@ -212,7 +230,7 @@ async function main() {
       const result = frame.name === 'write_pdf'
         ? await (await import('./h454_personal_pdf.mjs')).createPersonalPdf(args, value => checkPath(value, roots))
         : await callTool(frame.name, args);
-      send({ type: 'result', id: frame.id, result: markEditFailure(frame.name, result) });
+      send({ type: 'result', id: frame.id, result: markEditFailure(frame.name, result, args) });
     } catch (error) {
       send({ type: 'result', id: frame.id, result: { isError: true,
         content: [{ type: 'text', text: dispatched ? 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'
