@@ -46,7 +46,7 @@ export const RECENT_CALLS_TOOL = {
 type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: number;
   ms: number | null; error: string | null };
 type AuditReader = { recentAudit(userId: string, limit?: number): AuditEntry[];
-  getDevice(id: string): { user_id: string; paused?: number | boolean } | undefined };
+  getDevice(id: string): { user_id: string; paused?: number | boolean; token_hash?: string } | undefined };
 const AUDIT_TOOLS = new Set(['get_config', 'start_process', 'read_process_output', 'interact_with_process',
   'force_terminate', 'list_sessions', 'list_processes', 'kill_process', 'read_file',
   'read_multiple_files', 'write_file', 'write_pdf', 'create_directory', 'list_directory',
@@ -91,7 +91,7 @@ export const OBSERVABILITY_TOOLS = [
     inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
 ];
 export function usageSnapshot(args:unknown, store:AuditReader, userId:string, devices:Device[],
-    hub?:{get(id:string):{ownerId:string;connectedAt:number}|undefined}):Record<string,unknown> {
+    hub?:{get(id:string):{ownerId:string;connectedAt:number;socket:object}|undefined}):Record<string,unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
     return {status:'refused',reason:'invalid_arguments'};
   const recent = recentToolCalls({limit:100},store,userId);
@@ -117,6 +117,12 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     if (!grant || grant.user_id !== userId ||
         (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true) ||
         !!grant.paused !== d.paused) return false;
+    if (hub && d.online) {
+      const live=hub.get(d.deviceId);
+      const socket=live?.socket as {hermesAuthTokenHash?:string}|undefined;
+      if (!live || live.ownerId !== userId || typeof grant.token_hash !== 'string' ||
+          !socket || socket.hermesAuthTokenHash !== grant.token_hash) return false;
+    }
     seen.add(d.deviceId);
     return true;
   });
@@ -124,6 +130,8 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     .slice(0,100).flatMap(d => {
       const id = d.deviceId as string, live = hub?.get(id), grant = store.getDevice(id);
       if (!live || live.ownerId !== userId || !grant || grant.user_id !== userId || grant.paused ||
+          typeof grant.token_hash !== 'string' ||
+          (live.socket as {hermesAuthTokenHash?:string}|undefined)?.hermesAuthTokenHash !== grant.token_hash ||
           !Number.isSafeInteger(live.connectedAt) || live.connectedAt < 0 || live.connectedAt > observedAt) return [];
       return [{deviceId:id,connected_since_ms:live.connectedAt,continuous_connection_ms:observedAt-live.connectedAt}];
     });

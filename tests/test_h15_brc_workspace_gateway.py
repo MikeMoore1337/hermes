@@ -168,7 +168,7 @@ const auditRows=[
  {device_id:'mine',tool:'write_file',ts:17,ok:0,ms:8,error:'RESULT_UNKNOWN_DO_NOT_RETRY'},
 ];
 const auditStore={recentAudit:(user,limit)=>{assert.equal(user,'owner');assert.equal(limit,100);return auditRows},
- getDevice:id=>id==='mine'?{user_id:'owner',paused:0}:id==='paused'?{user_id:'owner',paused:1}:
+ getDevice:id=>id==='mine'?{user_id:'owner',paused:0,token_hash:'hash-1'}:id==='paused'?{user_id:'owner',paused:1}:
   id==='transferred'?{user_id:'another'}:undefined,
  getUser:id=>id==='owner'?{id,username:'owner-name',password_hash:'SECRET_PASSWORD_HASH'}:undefined};
 const recent=api.recentToolCalls({},auditStore,'owner');
@@ -201,7 +201,7 @@ const connectedAt=Date.now()-5000;
 const connections=api.usageSnapshot({},auditStore,'owner',[
  {deviceId:'mine',online:true,paused:false}, {deviceId:'transferred',online:true,paused:false},
  {deviceId:'mine',online:true,paused:true}],
- {get:id=>({ownerId:'owner',connectedAt})});
+ {get:id=>({ownerId:'owner',connectedAt,socket:{hermesAuthTokenHash:'hash-1'}})});
 assert.equal(connections.availability.current_connections.length,1);
 assert.equal(connections.availability.current_connections[0].deviceId,'mine');
 assert.equal(connections.availability.current_connections[0].connected_since_ms,connectedAt);
@@ -226,6 +226,12 @@ const malformedStore={...auditStore,getDevice:()=>({user_id:'owner',paused:'fals
 const malformed=api.usageSnapshot({},malformedStore,'owner',[{deviceId:'mine',online:true,paused:true}]);
 assert.equal(malformed.availability.paired,0);
 assert.equal(malformed.availability.snapshot_omissions,1);
+const rotatedStore={...auditStore,getDevice:()=>({user_id:'owner',paused:0,token_hash:'new-hash'})};
+const staleSocket=api.usageSnapshot({},rotatedStore,'owner',[{deviceId:'mine',online:true,paused:false}],
+ {get:()=>({ownerId:'owner',connectedAt,socket:{hermesAuthTokenHash:'old-hash'}})});
+assert.equal(staleSocket.availability.online,0);
+assert.equal(staleSocket.availability.current_connections.length,0);
+assert.equal(staleSocket.availability.snapshot_omissions,1);
 const identity=api.viewerIdentity({},auditStore,'owner',[
  {deviceId:'mine',name:'Mine',online:true,paused:false},
  {deviceId:'transferred',name:'Other owner',online:true,paused:false},

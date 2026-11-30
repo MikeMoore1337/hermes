@@ -50,7 +50,8 @@ this is a connection snapshot, not responsiveness or historical uptime.
 Its per-device call counts cover only currently owned device entries among the
 latest 100 owner audit entries; they are not lifetime totals or quota usage.
 Device availability counts exclude duplicate, transferred and inconsistent
-grant snapshots and report how many were omitted; they still describe a
+grant snapshots, including online sockets with a rotated credential, and report
+how many were omitted; they still describe a
 momentary relay observation, not a complete historical registry.
 `who_am_i` lists up to 100 currently owned device grants; these do not attest
 effective OS permissions or permission to perform a particular operation.
