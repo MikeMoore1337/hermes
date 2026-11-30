@@ -28,6 +28,7 @@ let audited = 0;
 const auditRows = [];
 const device = {
   ownerId: 'test-owner',
+  connectedAt: Date.now() - 1000,
   deviceId: 'd-test',
   socket: {hermesAuthTokenHash: 'ci-token-hash'},
   info: { deviceId: 'd-test', name: 'untrusted-device', platform: 'linux', arch: 'x64' },
@@ -265,7 +266,9 @@ try {
   const stats = await client.callTool({name:'get_usage_stats',arguments:{}});
   const snapshot = JSON.parse(stats.content[0].text);
   if (stats.isError || snapshot.calls.total !== 1 || snapshot.calls.unknown !== 1 ||
-      snapshot.availability.uptime !== 'NO_DATA' || snapshot.model_quota !== 'NOT_MEASURED')
+      snapshot.availability.uptime !== 'NO_DATA' || snapshot.model_quota !== 'NOT_MEASURED' ||
+      snapshot.availability.current_connections[0]?.deviceId !== 'd-test' ||
+      snapshot.availability.current_connections[0]?.continuous_connection_ms < 1000)
     throw Error('USAGE_STATS_SCOPE_INVALID');
   const identity = await client.callTool({name:'who_am_i',arguments:{}});
   if (identity.isError || JSON.parse(identity.content[0].text).user.username !== 'fixture-owner' ||

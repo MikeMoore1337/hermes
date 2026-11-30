@@ -43,6 +43,8 @@ apply. No result body is written to the replay journal or SQLite.
 
 `get_recent_tool_calls` is a filtered view of the latest 100 existing audit
 entries for currently owned devices; it is not the operation result store.
+`get_usage_stats` can report the age of an owner's current relay connection;
+this is a connection snapshot, not responsiveness or historical uptime.
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. They do not diagnose a device or send data to a
 third-party support service.

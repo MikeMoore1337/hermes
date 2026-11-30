@@ -44,7 +44,7 @@ export const RECENT_CALLS_TOOL = {
 type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: number;
   ms: number | null; error: string | null };
 type AuditReader = { recentAudit(userId: string, limit?: number): AuditEntry[];
-  getDevice(id: string): { user_id: string } | undefined };
+  getDevice(id: string): { user_id: string; paused?: number | boolean } | undefined };
 const AUDIT_TOOLS = new Set(['start_process', 'read_process_output', 'interact_with_process',
   'force_terminate', 'list_sessions', 'list_processes', 'kill_process', 'read_file',
   'read_multiple_files', 'write_file', 'write_pdf', 'create_directory', 'list_directory',
@@ -86,17 +86,27 @@ export const OBSERVABILITY_TOOLS = [
   {name:'who_am_i', description:'Show the currently authenticated relay identity and the limits of permission discovery.',
     inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
 ];
-export function usageSnapshot(args:unknown, store:AuditReader, userId:string, devices:Device[]):Record<string,unknown> {
+export function usageSnapshot(args:unknown, store:AuditReader, userId:string, devices:Device[],
+    hub?:{get(id:string):{ownerId:string;connectedAt:number}|undefined}):Record<string,unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
     return {status:'refused',reason:'invalid_arguments'};
   const recent = recentToolCalls({limit:100},store,userId);
   const entries = recent.entries as {status:string}[];
+  const observedAt = Date.now();
+  const sessions = devices.filter(d => d.online === true && d.paused !== true && typeof d.deviceId === 'string')
+    .slice(0,100).flatMap(d => {
+      const id = d.deviceId as string, live = hub?.get(id), grant = store.getDevice(id);
+      if (!live || live.ownerId !== userId || !grant || grant.user_id !== userId || grant.paused ||
+          !Number.isSafeInteger(live.connectedAt) || live.connectedAt < 0 || live.connectedAt > observedAt) return [];
+      return [{deviceId:id,connected_since_ms:live.connectedAt,continuous_connection_ms:observedAt-live.connectedAt}];
+    });
   return {status:'ok',audit_scope:'current_device_entries_from_latest_100_owner_audit_entries',
     calls:{total:entries.length,success:entries.filter(e=>e.status==='success').length,
       error:entries.filter(e=>e.status==='error').length,unknown:entries.filter(e=>e.status==='unknown').length},
-    availability:{observed_at_ms:Date.now(),paired:devices.length,
+    availability:{observed_at_ms:observedAt,paired:devices.length,
       online:devices.filter(d=>d.online===true && d.paused!==true).length,
-      paused:devices.filter(d=>d.paused===true).length,uptime:'NO_DATA'},
+      paused:devices.filter(d=>d.paused===true).length,uptime:'NO_DATA',
+      current_connections:sessions,current_connections_limit:100},
     model_quota:'NOT_MEASURED'};
 }
 export function viewerIdentity(args:unknown, store:{getUser(id:string):{id:string;username:string}|undefined}, userId:string):Record<string,unknown> {
