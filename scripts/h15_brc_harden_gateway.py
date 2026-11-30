@@ -107,7 +107,7 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
     const marker = t.name === 'edit_block' ? 'EXCEL FILES (.xlsx, .xls, .xlsm)' : 'Excel (.xlsx, .xls, .xlsm)';
     if (!t.description.includes(marker)) throw Error('HERMES_PINNED_EXCEL_DESCRIPTION_CHANGED');
     return {...t,description:t.description.replace(marker, t.name === 'edit_block' ? 'EXCEL FILES (.xlsx)' : 'Excel (.xlsx)') +
-      '\\nOn personal devices, write_file and edit_block refuse .xls, .xlsm, .xlsb, .xltm and .xlam, and inspect existing XLSX for common VBA/XLM parts. The pinned sandbox handler refuses .xls and .xlsm but does not inspect XLSX. Other macro representations, external write races and lossless preservation remain unverified. Terminal commands are governed separately.'};
+      '\\nOn personal devices, write_file and edit_block refuse .xls, .xlsm, .xlsb, .xltm and .xlam; the pinned sandbox handler refuses .xls and .xlsm. Both inspect existing XLSX for common VBA/XLM parts. Other macro representations, external write races and lossless preservation remain unverified. Terminal commands are governed separately.'};
   }
   return t;
 });

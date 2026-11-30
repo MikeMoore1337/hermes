@@ -56,6 +56,20 @@ if (process.argv[2] !== '--child') {
   zip.file('xl/vbaProject.bin',Buffer.from('SYNTHETIC_MACRO_CONTENT'));
   const macro=path.join(temp,'macro.xlsm'), macroBytes=await zip.generateAsync({type:'nodebuffer'});
   await (await import('node:fs/promises')).writeFile(macro,macroBytes);
+  const disguised=path.join(temp,'disguised.xlsx');
+  await (await import('node:fs/promises')).writeFile(disguised,macroBytes);
+  const corrupt=path.join(temp,'corrupt.xlsx');
+  await (await import('node:fs/promises')).writeFile(corrupt,'NOT_A_WORKBOOK');
+  const xlmZip=await JSZip.loadAsync(original);
+  xlmZip.file('xl/macrosheets/sheet1.xml','<macrosheet/>');
+  const xlmBytes=await xlmZip.generateAsync({type:'nodebuffer'}), xlm=path.join(temp,'xlm.xlsx');
+  await (await import('node:fs/promises')).writeFile(xlm,xlmBytes);
+  const falseCount=Buffer.from(original), eocd=falseCount.lastIndexOf(Buffer.from([0x50,0x4b,0x05,0x06]));
+  assert.ok(eocd>=0);
+  falseCount.writeUInt16LE(1,eocd+8);
+  falseCount.writeUInt16LE(1,eocd+10);
+  const wrongCount=path.join(temp,'wrong-count.xlsx');
+  await (await import('node:fs/promises')).writeFile(wrongCount,falseCount);
   for (const [name,args] of [
     ['edit_block',{file_path:macro,range:'Sheet1!A1:A1',content:[['wrong']]}],
     ['write_file',{path:macro,mode:'rewrite',content:'[["wrong"]]'}],
@@ -65,6 +79,21 @@ if (process.argv[2] !== '--child') {
     assert.match(denied.content[0].text,/HERMES_EXCEL_FORMAT_UNSUPPORTED/);
     assert.deepEqual(await readFile(macro),macroBytes);
   }
+  for (const [name,args] of [
+    ['edit_block',{file_path:disguised,range:'Sheet1!A1:A1',content:[['wrong']]}],
+    ['write_file',{path:disguised,mode:'rewrite',content:'[["wrong"]]'}],
+    ['edit_block',{file_path:corrupt,range:'Sheet1!A1:A1',content:[['wrong']]}],
+    ['edit_block',{file_path:xlm,range:'Sheet1!A1:A1',content:[['wrong']]}],
+    ['edit_block',{file_path:wrongCount,range:'Sheet1!A1:A1',content:[['wrong']]}],
+  ]) {
+    const denied=await callTool(name,args);
+    assert.equal(denied.isError,true);
+    assert.match(denied.content[0].text,/HERMES_EXCEL_INSPECTION_DENIED/);
+  }
+  assert.deepEqual(await readFile(disguised),macroBytes);
+  assert.equal(await readFile(corrupt,'utf8'),'NOT_A_WORKBOOK');
+  assert.deepEqual(await readFile(xlm),xlmBytes);
+  assert.deepEqual(await readFile(wrongCount),falseCount);
   const overflow=await callTool('edit_block',{file_path:xlsx,range:'Sheet1!A1:A1',content:[['after','overflow']]});
   assert.equal(overflow.isError,true);
   assert.match(overflow.content[0].text,/HERMES_EXCEL_RANGE_EXCEEDED/);

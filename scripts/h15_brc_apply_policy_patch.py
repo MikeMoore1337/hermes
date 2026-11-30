@@ -113,8 +113,11 @@ def excel_range_bounds(raw: str) -> str:
     old_range = "            const { startRow, startCol } = this.parseCellRange(cellRange);"
     old_write = "    async write(path: string, content: any, mode?: 'rewrite' | 'append'): Promise<void> {"
     old_edit = "    async editRange(path: string, range: string, content: any, options?: Record<string, any>): Promise<EditResult> {"
-    if (any(raw.count(marker) != 1 for marker in (old_matrix,old_range,old_write,old_edit)) or
-            "HERMES_EXCEL_RANGE_EXCEEDED" in raw or "HERMES_EXCEL_FORMAT_UNSUPPORTED" in raw):
+    old_import = "import ExcelJS from 'exceljs';"
+    old_class = "export class ExcelFileHandler implements FileHandler {"
+    if (any(raw.count(marker) != 1 for marker in (old_matrix,old_range,old_write,old_edit,old_import,old_class)) or
+            any(marker in raw for marker in ("HERMES_EXCEL_RANGE_EXCEEDED", "HERMES_EXCEL_FORMAT_UNSUPPORTED",
+                                             "HERMES_EXCEL_INSPECTION_DENIED"))):
         raise AuditError("unreviewed_excel_range_handler")
     new_matrix = ("        if (!Array.isArray(content) || !content.length ||\n"
                   "            content.some(row => !Array.isArray(row) || !row.length)) {")
@@ -127,8 +130,53 @@ def excel_range_bounds(raw: str) -> str:
                 content.length > lastRow - startRow + 1 ||
                 content.some(row => row.length > lastCol - startCol + 1))
                 throw new Error('HERMES_EXCEL_RANGE_EXCEEDED');"""
-    guard = "\n        if (/\\.(?:xls|xlsm)$/i.test(path)) throw new Error('HERMES_EXCEL_FORMAT_UNSUPPORTED');"
-    return (raw.replace(old_matrix, new_matrix, 1).replace(old_range, new_range, 1)
+    guard = ("\n        if (/\\.(?:xls|xlsm)$/i.test(path)) throw new Error('HERMES_EXCEL_FORMAT_UNSUPPORTED');"
+             "\n        await h1063InspectExistingWorkbook(path);")
+    helper = r'''// Inspect common VBA/XLM parts before the upstream writer can discard them.
+// This is not an atomic compare-and-swap against an independent writer.
+async function h1063InspectExistingWorkbook(path: string): Promise<void> {
+    let file: Awaited<ReturnType<typeof fs.open>> | undefined;
+    try {
+        try { file = await fs.open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > FILE_SIZE_LIMIT) throw Error();
+        const bytes = Buffer.alloc(stat.size);
+        let position = 0;
+        while (position < bytes.length) {
+            const { bytesRead } = await file.read(bytes, position, bytes.length - position, position);
+            if (!bytesRead) throw Error();
+            position += bytesRead;
+        }
+        const after = await file.stat();
+        if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw Error();
+        let valid = false;
+        for (let i = bytes.length - 22, min = Math.max(0, bytes.length - 65557); i >= min; i--) {
+            if (bytes.readUInt32LE(i) !== 0x06054b50 || i + 22 + bytes.readUInt16LE(i + 20) !== bytes.length) continue;
+            const disk = bytes.readUInt16LE(i + 4), centralDisk = bytes.readUInt16LE(i + 6);
+            const diskCount = bytes.readUInt16LE(i + 8), count = bytes.readUInt16LE(i + 10);
+            const size = bytes.readUInt32LE(i + 12), offset = bytes.readUInt32LE(i + 16);
+            if (disk || centralDisk || count < 1 || count > 4096 || diskCount !== count || offset + size !== i) break;
+            let cursor = offset, actual = 0;
+            while (cursor < i) {
+                if (cursor + 46 > i || bytes.readUInt32LE(cursor) !== 0x02014b50) break;
+                cursor += 46 + bytes.readUInt16LE(cursor + 28) + bytes.readUInt16LE(cursor + 30) + bytes.readUInt16LE(cursor + 32);
+                if (++actual > count || cursor > i) break;
+            }
+            valid = cursor === i && actual === count;
+            break;
+        }
+        if (!valid) throw Error();
+        const entries = Object.keys(new PizZip(bytes).files);
+        if (entries.length > 4096 || entries.some(item => /^(?:xl\/vba[^/]*\.bin|xl\/macrosheets\/)/i.test(item))) throw Error();
+    } catch { throw Error('HERMES_EXCEL_INSPECTION_DENIED'); }
+    finally { if (file) await file.close(); }
+}
+
+'''
+    return (raw.replace(old_import, old_import + "\nimport PizZip from 'pizzip';\nimport { constants as fsConstants } from 'node:fs';", 1)
+            .replace(old_class, helper + old_class, 1)
+            .replace(old_matrix, new_matrix, 1).replace(old_range, new_range, 1)
             .replace(old_write, old_write + guard, 1).replace(old_edit, old_edit + guard, 1))
 
 

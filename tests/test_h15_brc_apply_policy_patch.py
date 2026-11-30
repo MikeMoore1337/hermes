@@ -86,7 +86,9 @@ BINARY = """class BinaryFileHandler {
 }
 """
 
-EXCEL = """class ExcelFileHandler {
+EXCEL = """import ExcelJS from 'exceljs';
+const FILE_SIZE_LIMIT = 10 * 1024 * 1024;
+export class ExcelFileHandler implements FileHandler {
     async write(path: string, content: any, mode?: 'rewrite' | 'append'): Promise<void> {
     }
     async editRange(path: string, range: string, content: any, options?: Record<string, any>): Promise<EditResult> {
@@ -408,7 +410,18 @@ class BrcHardeningTests(unittest.TestCase):
         result = self.excel.read_text(encoding="utf-8")
         self.assertIn("HERMES_EXCEL_RANGE_EXCEEDED", result)
         self.assertEqual(result.count("HERMES_EXCEL_FORMAT_UNSUPPORTED"), 2)
+        self.assertEqual(result.count("await h1063InspectExistingWorkbook(path)"), 2)
+        self.assertIn("HERMES_EXCEL_INSPECTION_DENIED", result)
+        self.assertIn("actual > count", result)
         self.assertIn("cellRange.toUpperCase()", result)
+
+    def test_excel_dependency_drift_is_refused_before_writing(self):
+        changed = EXCEL.replace("import ExcelJS from 'exceljs';", "import ExcelJS from 'different';")
+        self.excel.write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_excel_range_handler"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.excel.read_text(encoding="utf-8"), changed)
 
     def test_patch_marks_ambiguous_epoch_without_removing_created_field(self):
         apply(self.root)
