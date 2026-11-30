@@ -46,11 +46,12 @@ export const SUPPORT_TOOLS = [
   {name:'report_remote_support_outcome', description:'Record a bounded support outcome in the local relay audit without free text or external transmission.',
     inputSchema:{type:'object',properties:{articleId:{type:'string',minLength:1,maxLength:64}, outcome:{type:'string',enum:['resolved','unresolved','not_attempted']},deviceId:{type:'string',maxLength:128}},required:['articleId','outcome'],additionalProperties:false}},
 ];
-type SupportAudit = {getDevice(id:string): {user_id:string;paused?:number|boolean}|undefined; audit(row: {ts:number;user_id:string;device_id:string|null;client:null;
+type SupportAudit = {getDevice(id:string): {user_id:string;paused?:number|boolean;token_hash?:string}|undefined; audit(row: {ts:number;user_id:string;device_id:string|null;client:null;
   tool:string;args_hash:null;ok:number;ms:null;error:string|null}):void};
 type DeviceObservation = {deviceId?:unknown; online?:unknown; paused?:unknown};
 export function supportAction(name:string, args:unknown, store:SupportAudit, userId:string,
-    devices:DeviceObservation[] = []):Record<string,unknown> {
+    devices:DeviceObservation[] = [],
+    hub?:{get(id:string):{ownerId:string;socket:object}|undefined}):Record<string,unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused',reason:'invalid_arguments'};
   const input = args as Record<string,unknown>;
   if (name === 'search_remote_support') {
@@ -75,10 +76,19 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
     if (typeof input.deviceId === 'string') {
       const grant = store.getDevice(input.deviceId);
       if (!grant || grant.user_id !== userId) return {status:'refused',reason:'device_unavailable'};
+      if (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true)
+        return {status:'refused',reason:'observation_unavailable'};
       const matches = devices.filter(device=>device.deviceId === input.deviceId);
       if (matches.length !== 1 || typeof matches[0].online !== 'boolean' ||
           typeof matches[0].paused !== 'boolean' || matches[0].paused !== !!grant.paused)
         return {status:'refused',reason:'observation_unavailable'};
+      if (matches[0].online && !grant.paused) {
+        const live=hub?.get(input.deviceId);
+        const socket=live?.socket as {hermesAuthTokenHash?:string}|undefined;
+        if (!live || live.ownerId !== userId || typeof grant.token_hash !== 'string' ||
+            !socket || socket.hermesAuthTokenHash !== grant.token_hash)
+          return {status:'refused',reason:'observation_unavailable'};
+      }
       const state = grant.paused ? 'paused' : matches[0].online ? 'connected' : 'offline';
       result.observation = {deviceId:input.deviceId,state,observed_at_ms:Date.now(),
         cause:state === 'paused' ? 'device_grant_paused' : 'unknown',

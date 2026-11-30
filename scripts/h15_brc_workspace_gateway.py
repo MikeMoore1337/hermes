@@ -77,7 +77,7 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
       try { result = supportAction(name, args ?? {}, store, ctx.userId,
         name === 'read_remote_support_article' && args && typeof args === 'object' && !Array.isArray(args)
           && typeof (args as Record<string, unknown>).deviceId === 'string'
-          ? listUserDevices(hub, store, ctx.userId) : []); }
+          ? listUserDevices(hub, store, ctx.userId) : [], hub); }
       catch { result = {status:'refused', reason:'support_unavailable'}; }
       return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
     }

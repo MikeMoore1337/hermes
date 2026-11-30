@@ -118,8 +118,9 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         module = self.root / 'packages/relay/src/mcp/hermes-support.ts'
         code = r"""
 const assert=require('node:assert/strict'), api=require(process.argv[1]);
-const entries=[]; let paused=0;
-const store={getDevice:id=>id==='mine'?{user_id:'owner',paused}:{user_id:'other'},audit:row=>entries.push(row)};
+const entries=[]; let paused=0, token='current', liveToken='current', liveOwner='owner';
+const store={getDevice:id=>id==='mine'?{user_id:'owner',paused,token_hash:token}:{user_id:'other'},audit:row=>entries.push(row)};
+const hub={get:id=>id==='mine'?{ownerId:liveOwner,socket:{hermesAuthTokenHash:liveToken}}:undefined};
 const search=api.supportAction('search_remote_support',{query:'operation unknown result'},store,'owner');
 assert.equal(search.status,'ok'); assert.equal(search.diagnosis,'not_performed');
 assert.ok(search.articles.some(item=>item.articleId==='unknown-result'));
@@ -128,14 +129,23 @@ assert.ok(api.supportAction('search_remote_support',{query:'почему уст�
 const article=api.supportAction('read_remote_support_article',{articleId:'unknown-result'},store,'owner');
 assert.match(article.article.action,/Do not retry automatically/);
 const observe=(deviceId,online,snapshotPaused)=>api.supportAction('read_remote_support_article',
- {articleId:'device-offline',deviceId},store,'owner',[{deviceId,online,paused:snapshotPaused}]);
+ {articleId:'device-offline',deviceId},store,'owner',[{deviceId,online,paused:snapshotPaused}],hub);
 assert.equal(observe('mine',false,false).observation.state,'offline');
 assert.equal(observe('mine',false,false).observation.cause,'unknown');
 assert.equal(observe('mine',true,false).observation.responsiveness,'NOT_VERIFIED');
+liveToken='revoked';
+assert.equal(observe('mine',true,false).reason,'observation_unavailable');
+liveToken='current'; liveOwner='other';
+assert.equal(observe('mine',true,false).reason,'observation_unavailable');
+liveOwner='owner';
+assert.equal(api.supportAction('read_remote_support_article',{articleId:'device-offline',deviceId:'mine'},
+ store,'owner',[{deviceId:'mine',online:true,paused:false}]).reason,'observation_unavailable');
 assert.equal(observe('foreign',false,false).reason,'device_unavailable');
 paused=1;
 assert.equal(observe('mine',false,true).observation.cause,'device_grant_paused');
 assert.equal(observe('mine',false,false).reason,'observation_unavailable');
+paused='invalid';
+assert.equal(observe('mine',false,true).reason,'observation_unavailable');
 paused=0;
 assert.equal(api.supportAction('report_remote_support_outcome',
  {articleId:'unknown-result',outcome:'resolved',deviceId:'foreign'},store,'owner').reason,'device_unavailable');
