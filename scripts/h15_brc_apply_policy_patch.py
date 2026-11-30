@@ -181,7 +181,7 @@ async function h1063InspectExistingWorkbook(path: string): Promise<void> {
 
 
 def binary_read_errors(raw: str) -> str:
-    """Unsupported binary reads must reach the MCP error path."""
+    """Replace upstream's misleading instructions with a bounded binary page."""
     before = ("        const instructions = this.getBinaryInstructions(filePath);\n\n"
               "        return {\n"
               "            content: instructions,\n"
@@ -190,9 +190,41 @@ def binary_read_errors(raw: str) -> str:
               "                isBinary: true\n"
               "            }\n"
               "        };")
-    if raw.count(before) != 1:
+    old_import = 'import fs from "fs/promises";'
+    if raw.count(before) != 1 or raw.count(old_import) != 1 or "HERMES_BINARY_READ_DENIED" in raw:
         raise AuditError("unreviewed_binary_read_handler")
-    return raw.replace(before, "        throw new Error(this.getBinaryInstructions(filePath));", 1)
+    page = r'''        const offset = options?.offset ?? 0;
+        const length = options?.length ?? 4096;
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 8192)
+            throw Error('HERMES_BINARY_PAGE_INVALID');
+        let file: Awaited<ReturnType<typeof fs.open>> | undefined;
+        try {
+            file = await fs.open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+            const before = await file.stat();
+            if (!before.isFile() || before.nlink !== 1 || !Number.isSafeInteger(before.size) || before.size < 0)
+                throw Error();
+            const size = Math.min(length, Math.max(0, before.size - offset));
+            const bytes = Buffer.alloc(size);
+            let consumed = 0;
+            while (consumed < size) {
+                if (options?.signal?.aborted) throw Error();
+                const { bytesRead } = await file.read(bytes, consumed, size - consumed, offset + consumed);
+                if (!bytesRead) throw Error();
+                consumed += bytesRead;
+            }
+            const after = await file.stat();
+            if (options?.signal?.aborted || before.dev !== after.dev || before.ino !== after.ino ||
+                before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs)
+                throw Error();
+            const metadataVersion = createHash('sha256').update([before.dev,before.ino,before.size,
+                before.mtimeMs,before.ctimeMs].join(':')).digest('hex');
+            return {content: JSON.stringify({encoding:'base64', offset, length:size, size:before.size,
+                eof:offset + size >= before.size, metadataVersion, data:bytes.toString('base64')}),
+                mimeType:'text/plain', metadata:{isBinary:true}};
+        } catch { throw Error('HERMES_BINARY_READ_DENIED'); }
+        finally { if (file) await file.close(); }'''
+    return (raw.replace(old_import, old_import + "\nimport { constants as fsConstants } from 'node:fs';\nimport { createHash } from 'node:crypto';", 1)
+            .replace(before, page, 1))
 
 
 def multiple_read_errors(raw: str) -> str:
@@ -209,7 +241,8 @@ def multiple_read_errors(raw: str) -> str:
     parsed = "    const parsed = ReadMultipleFilesArgsSchema.parse(args);"
     if parsed in branch:
         branch = branch.replace(parsed,
-            parsed + "\n    if (parsed.paths.length === 0) throw new Error('HERMES_EMPTY_FILE_BATCH');", 1)
+            parsed + "\n    if (parsed.paths.length === 0) throw new Error('HERMES_EMPTY_FILE_BATCH');"
+            + "\n    if (parsed.paths.length > 32) throw new Error('HERMES_FILE_BATCH_TOO_LARGE');", 1)
     if "if (result.error)" in branch:
         if branch.count("if (result.error)") != 1 or branch.count("if (!result.error &&") != 1:
             raise AuditError("unreviewed_multiple_read_handler")

@@ -107,6 +107,56 @@ if (process.argv[2] !== '--child') {
   await readback.xlsx.readFile(xlsx);
   assert.equal(readback.getWorksheet('Sheet1').getCell('A1').value,'after');
   assert.equal(readback.getWorksheet('Sheet1').getCell('B1').value,'SYNTHETIC_NEIGHBOR');
+  const binary=path.join(temp,'fixture.bin');
+  const binaryBytes=Buffer.alloc(20000);
+  for (let i=0;i<binaryBytes.length;i++) binaryBytes[i]=i%256;
+  await (await import('node:fs/promises')).writeFile(binary,binaryBytes);
+  const pages=[];
+  for (const offset of [0,8192,16384]) {
+    const answer=await callTool('read_file',{path:binary,offset,length:8192});
+    assert.notEqual(answer.isError,true);
+    const page=JSON.parse(answer.content[0].text);
+    assert.equal(page.encoding,'base64');
+    assert.equal(page.offset,offset);
+    assert.equal(page.size,binaryBytes.length);
+    assert.equal(page.eof,offset===16384);
+    assert.match(page.metadataVersion,/^[a-f0-9]{64}$/);
+    pages.push(page);
+  }
+  assert.equal(new Set(pages.map(page=>page.metadataVersion)).size,1);
+  assert.deepEqual(Buffer.concat(pages.map(page=>Buffer.from(page.data,'base64'))),binaryBytes);
+  const changed=Buffer.from(binaryBytes);
+  changed[0]=255;
+  await new Promise(resolve=>setTimeout(resolve,25));
+  await (await import('node:fs/promises')).writeFile(binary,changed);
+  const changedPage=await callTool('read_file',{path:binary,offset:0,length:1000});
+  assert.notEqual(changedPage.isError,true);
+  assert.notEqual(JSON.parse(changedPage.content[0].text).metadataVersion,pages[0].metadataVersion);
+  await (await import('node:fs/promises')).writeFile(binary,binaryBytes);
+  const tooLong=await callTool('read_file',{path:binary,offset:0,length:8193});
+  assert.equal(tooLong.isError,true);
+  assert.match(tooLong.content[0].text,/HERMES_BINARY_PAGE_INVALID/);
+  const multiple=await callTool('read_multiple_files',{paths:[binary,xlsx]});
+  assert.notEqual(multiple.isError,true);
+  assert.ok(JSON.stringify(multiple).includes('metadataVersion'));
+  const tooMany=await callTool('read_multiple_files',{paths:Array(33).fill(binary)});
+  assert.equal(tooMany.isError,true);
+  assert.match(tooMany.content[0].text,/HERMES_FILE_BATCH_TOO_LARGE/);
+  assert.deepEqual(await readFile(binary),binaryBytes);
+  // Simulate an in-place change after the bounded read: return no bytes and
+  // close the opened handle. This is separate from cross-page fingerprints.
+  const {BinaryFileHandler}=await import(pathToFileURL(path.join(base,'core/utils/files/binary.js')).href);
+  const fsModule=await import('node:fs/promises'), originalOpen=fsModule.default.open;
+  let statCalls=0, closed=false;
+  fsModule.default.open=async()=>({
+    stat:async()=>({isFile:()=>true,nlink:1,size:3,dev:1,ino:2,mtimeMs:++statCalls,ctimeMs:1}),
+    read:async buffer=>{Buffer.from([0,1,2]).copy(buffer);return {bytesRead:3,buffer}},
+    close:async()=>{closed=true},
+  });
+  try {
+    await assert.rejects(new BinaryFileHandler().read('synthetic',{offset:0,length:3}),/HERMES_BINARY_READ_DENIED/);
+    assert.equal(closed,true);
+  } finally { fsModule.default.open=originalOpen; }
   console.log('H1063_PINNED_RANGE_EDIT_FAILURE_AND_SUCCESS=PASS');
   // Upstream maintains config/history watchers; all operations were awaited.
   process.exit(0);

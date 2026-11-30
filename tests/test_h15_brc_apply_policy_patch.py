@@ -70,7 +70,8 @@ FILESYSTEM_HANDLERS = """export async function handleReadMultipleFiles(args) {
 export async function handleWriteFile(args) { return args; }
 """
 
-BINARY = """class BinaryFileHandler {
+BINARY = """import fs from "fs/promises";
+class BinaryFileHandler {
     async read(filePath: string, options?: ReadOptions): Promise<FileResult> {
         const instructions = this.getBinaryInstructions(filePath);
 
@@ -431,10 +432,13 @@ class BrcHardeningTests(unittest.TestCase):
         self.assertIn("info.createdStatus = 'unavailable_or_epoch';", actual)
         self.assertIn("return info;", actual)
 
-    def test_binary_read_is_an_error_and_other_methods_are_unchanged(self):
+    def test_binary_read_is_bounded_and_other_methods_are_unchanged(self):
         apply(self.root)
         actual = self.binary.read_text(encoding="utf-8")
-        self.assertIn("throw new Error(this.getBinaryInstructions(filePath));", actual)
+        self.assertIn("HERMES_BINARY_PAGE_INVALID", actual)
+        self.assertIn("HERMES_BINARY_READ_DENIED", actual)
+        self.assertIn("length > 8192", actual)
+        self.assertIn("metadataVersion", actual)
         self.assertNotIn("content: instructions", actual)
         self.assertIn("async write() { throw new Error('unchanged'); }", actual)
         handlers = self.filesystem_handlers.read_text(encoding="utf-8")

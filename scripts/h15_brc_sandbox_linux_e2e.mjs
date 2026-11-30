@@ -37,20 +37,27 @@ assert(allowed.isError !== true &&
        fs.readFileSync('/workspace/allowed.txt', 'utf8').includes('approved-workspace-data'),
        'MCP_WORKSPACE_WRITE');
 
-const binaryPath = '/workspace/unsupported-binary.bin';
-fs.writeFileSync(binaryPath, Buffer.from([0, 255, 0, 17, 0, 128, 4, 0]));
+const binaryPath = '/workspace/generic-binary.bin';
+const binaryBytes = Buffer.from([0, 255, 0, 17, 0, 128, 4, 0]);
+fs.writeFileSync(binaryPath, binaryBytes);
 const binary = await callTool('read_file', {path: binaryPath});
 const binaryText = binary.content.map(item => item.text || '').join('\n');
-assert(binary.isError === true && binaryText.includes('Cannot read binary file as text:'),
-       'MCP_BINARY_READ_IS_ERROR');
+let binaryPage;
+try { binaryPage = JSON.parse(binaryText); } catch {}
+assert(binary.isError !== true && binaryPage?.encoding === 'base64' && typeof binaryPage.data === 'string' &&
+       Buffer.from(binaryPage.data, 'base64').equals(binaryBytes) && binaryPage.eof === true,
+       'MCP_BINARY_BOUNDED_BASE64_READ');
 const textRead = await callTool('read_file', {path: '/workspace/allowed.txt'});
 assert(textRead.isError !== true && textRead.content.some(item => item.text?.includes('approved-workspace-data')),
        'MCP_TEXT_READ_UNCHANGED');
-const mixedRead = await callTool('read_multiple_files', {paths: ['/workspace/allowed.txt', binaryPath]});
+const mixedRead = await callTool('read_multiple_files', {paths: ['/workspace/allowed.txt', binaryPath, '/workspace/h454-missing-binary-peer']});
 const mixedText = mixedRead.content.map(item => item.text || '').join('\n');
 assert(mixedRead.isError === true && mixedText.includes('approved-workspace-data') &&
-       mixedText.includes(`${binaryPath}: Error - Cannot read binary file as text:`),
-       'MCP_MIXED_READ_REPORTS_BINARY_ERROR');
+       mixedText.includes('metadataVersion') && mixedText.includes('/workspace/h454-missing-binary-peer: Error - '),
+       'MCP_MIXED_READ_PRESERVES_BINARY_AND_REPORTS_ERROR');
+const largeBatch = await callTool('read_multiple_files', {paths:Array(33).fill(binaryPath)});
+assert(largeBatch.isError === true && largeBatch.content.some(item =>
+  item.text?.includes('HERMES_FILE_BATCH_TOO_LARGE')), 'MCP_MULTIPLE_LARGE_BATCH_REFUSED');
 const cleanRead = await callTool('read_multiple_files', {paths: ['/workspace/allowed.txt']});
 assert(cleanRead.isError !== true && cleanRead.content.some(item => item.text?.includes('approved-workspace-data')),
        'MCP_MULTIPLE_TEXT_READ_UNCHANGED');

@@ -70,8 +70,12 @@ third-party support service.
 The personal adapters mark an upstream `read_multiple_files` reply as an
 error when any requested file failed; content successfully read from other
 files remains in the response. Missing or denied directory listings are also
-marked as errors. Unsupported generic binary reads report an error instead of
-presenting upstream's text instructions as file content; supported image and
+marked as errors. With the patched upstream binary handler, a file detected as
+generic binary returns a JSON base64 page, using byte `offset` and `length`
+from 1 to 8192. Its `metadataVersion` fingerprints file metadata, not file
+contents; matching versions across pages does not prove an unchanged file.
+Binary detection remains upstream content-based and older device bundles may
+still return `H454_PERSONAL_UNSUPPORTED_BINARY_READ`. Supported image and
 document handlers remain distinct. These flags do not prove safe concurrent writes or
 atomic replacement against independent writers.
 

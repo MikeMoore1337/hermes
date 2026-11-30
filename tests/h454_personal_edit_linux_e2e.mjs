@@ -9,6 +9,8 @@ const file='/workspace/fixture.txt';
 const original='EXAMPLEPRIVATEPHRASE_one\nDUP\nDUP\n';
 await writeFile(file,original);
 await writeFile('/workspace/fixture.bin',Buffer.from([0,255,0,83,89,78,84]));
+await writeFile('/workspace/binary-link-source.bin',Buffer.from([0,255,0,83,89,78,84]));
+await link('/workspace/binary-link-source.bin','/workspace/binary-hardlink.bin');
 const unicodeBefore=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),
   Buffer.from('\u0441\u0442\u0440\u043e\u043a\u0430 \u043e\u0434\u0438\u043d\r\n\u0441\u0442\u0440\u043e\u043a\u0430 \u0434\u0432\u0430\r\n','utf8')]);
 await writeFile('/workspace/unicode.txt',unicodeBefore);
@@ -51,6 +53,9 @@ const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
   {type:'call',id:'missing-dir',name:'list_directory',args:{path:'/workspace/missing-dir',depth:1}},
   {type:'call',id:'existing-dir',name:'list_directory',args:{path:'/workspace',depth:1}},
   {type:'call',id:'binary',name:'read_file',args:{path:'/workspace/fixture.bin'}},
+  {type:'call',id:'binary-page',name:'read_file',args:{path:'/workspace/fixture.bin',offset:2,length:3}},
+  {type:'call',id:'binary-too-large',name:'read_file',args:{path:'/workspace/fixture.bin',offset:0,length:8193}},
+  {type:'call',id:'binary-hardlink',name:'read_file',args:{path:'/workspace/binary-hardlink.bin'}},
   {type:'call',id:'binary-multiple',name:'read_multiple_files',args:{paths:[file,'/workspace/fixture.bin']}},
   {type:'call',id:'unicode-page',name:'read_file',args:{path:'/workspace/unicode.txt',offset:1,length:1}},
   {type:'call',id:'unicode-edit',name:'edit_block',args:{file_path:'/workspace/unicode.txt',
@@ -86,11 +91,17 @@ assert.ok(results.partial.content.some(item=>item.type==='text' && item.text.inc
 assert.equal(results['missing-dir'].isError,true);
 assert.match(results['missing-dir'].content[0].text,/^\[NOT_FOUND\]/);
 assert.notEqual(results['existing-dir'].isError,true);
-assert.equal(results.binary.isError,true);
-assert.equal(results.binary.content[0].text,'H454_PERSONAL_UNSUPPORTED_BINARY_READ');
-assert.equal(results['binary-multiple'].isError,true);
+assert.notEqual(results.binary.isError,true);
+const binaryPage=JSON.parse(results.binary.content[0].text);
+assert.deepEqual(Buffer.from(binaryPage.data,'base64'),Buffer.from([0,255,0,83,89,78,84]));
+const shortPage=JSON.parse(results['binary-page'].content[0].text);
+assert.deepEqual(Buffer.from(shortPage.data,'base64'),Buffer.from([0,83,89]));
+assert.equal(shortPage.metadataVersion,binaryPage.metadataVersion);
+assert.equal(results['binary-too-large'].isError,true);
+assert.equal(results['binary-hardlink'].isError,true);
+assert.notEqual(results['binary-multiple'].isError,true);
 assert.ok(results['binary-multiple'].content.some(item=>item.type==='text' && item.text.includes('EXAMPLEPRIVATEPHRASE_one')));
-assert.ok(results['binary-multiple'].content.some(item=>item.type==='text' && item.text.includes('H454_PERSONAL_UNSUPPORTED_BINARY_READ')));
+assert.ok(results['binary-multiple'].content.some(item=>item.type==='text' && item.text.includes('metadataVersion')));
 assert.notEqual(results['unicode-page'].isError,true);
 assert.ok(JSON.stringify(results['unicode-page']).includes('\u0441\u0442\u0440\u043e\u043a\u0430 \u0434\u0432\u0430'));
 assert.notEqual(results['unicode-edit'].isError,true);

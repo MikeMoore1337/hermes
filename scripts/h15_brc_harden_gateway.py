@@ -86,12 +86,19 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
     if (!properties || !url || url.type !== 'boolean' || url.default !== false)
       throw Error('HERMES_PINNED_READ_SCHEMA_CHANGED');
     return {...t,
-      description:'Read an approved local file. URL reads are disabled. Text uses line-based offset and length; PDF uses page offsets; Excel supports sheet and range; DOCX supports outline or paged XML. Supported formats depend on the selected device. Check returned errors and current access.',
+      description:'Read an approved local file. URL reads are disabled. Text uses line-based offset and length; PDF uses page offsets; Excel supports sheet and range; DOCX supports outline or paged XML. On agents with the current binary handler, files detected as generic binary return a base64 JSON page: offset and length are bytes, length is at most 8192, and metadataVersion is a file-metadata fingerprint rather than a content hash. Compare it across pages. Older agents may reject binary reads. Check returned errors and current access.',
       inputSchema:{...schema,properties:{...properties,isUrl:{...url,enum:[false]}}},
       annotations:{...t.annotations,title:'Read local file',readOnlyHint:true,openWorldHint:false}};
   }
   if (t.name === 'start_process')
     return {...t,description:'Start a terminal process on the selected device within its configured permissions and resource limits. Inspect the result and exit status; a disconnected or uncertain operation must not be repeated automatically.'};
+  if (t.name === 'read_multiple_files') {
+    const schema = t.inputSchema as {properties?:Record<string,unknown>};
+    const paths = schema.properties?.paths as Record<string,unknown>|undefined;
+    if (!paths || paths.type !== 'array') throw Error('HERMES_PINNED_MULTIPLE_READ_SCHEMA_CHANGED');
+    return {...t,inputSchema:{...schema,properties:{...schema.properties,paths:{...paths,minItems:1,maxItems:32}}},
+      description:t.description + '\\nAt most 32 paths are accepted. When supported by the selected agent, detected generic binary files return bounded base64 JSON pages; other requested file content is retained if a file fails.'};
+  }
   if (t.name === 'interact_with_process')
     return {...t,description:'Send input to an existing permitted terminal session and read its response. Session availability and permissions depend on the selected device.'};
   if (t.name === 'kill_process') {

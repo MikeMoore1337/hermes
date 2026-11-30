@@ -22,8 +22,11 @@ if (!['read_file', 'write_file', 'start_process'].every(t => pinnedNames.has(t))
   throw Error('CHATGPT_PRE_PAIR_STABLE_TOOLS_INVALID');
 }
 const localRead = pinned.find(t=>t.name==='read_file');
+const multiRead = pinned.find(t=>t.name==='read_multiple_files');
 if (JSON.stringify(localRead.inputSchema.properties?.isUrl?.enum)!=='[false]' ||
     localRead.annotations?.openWorldHint!==false || !localRead.description.includes('URL reads are disabled') ||
+    !localRead.description.includes('length is at most 8192') ||
+    multiRead.inputSchema.properties?.paths?.minItems!==1 || multiRead.inputSchema.properties?.paths?.maxItems!==32 ||
     pinned.find(t=>t.name==='start_process').description.includes('ONLY correct tool') ||
     pinned.find(t=>t.name==='interact_with_process').description.includes('ALWAYS use'))
   throw Error('MCP_PUBLIC_DESCRIPTIONS_DO_NOT_MATCH_GATEWAY');
