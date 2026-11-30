@@ -28,7 +28,7 @@ if (JSON.stringify(localRead.inputSchema.properties?.isUrl?.enum)!=='[false]' ||
     pinned.find(t=>t.name==='interact_with_process').description.includes('ALWAYS use'))
   throw Error('MCP_PUBLIC_DESCRIPTIONS_DO_NOT_MATCH_GATEWAY');
 for (const name of ['edit_block','write_file'])
-  if (!pinned.find(t=>t.name===name).description.includes('Personal devices refuse edits and writes to .xls'))
+  if (!pinned.find(t=>t.name===name).description.includes('write_file and edit_block refuse .xls'))
     throw Error('MCP_EXCEL_PRESERVATION_LIMIT_MISSING');
 console.log('H15_CHATGPT_PRE_PAIR_STABLE_MCP_TOOLS=PASS');
 

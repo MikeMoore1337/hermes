@@ -75,12 +75,13 @@ presenting upstream's text instructions as file content; supported image and
 document handlers remain distinct. These flags do not prove safe concurrent writes or
 atomic replacement against independent writers.
 
-Personal adapters refuse writes and edits to `.xls`, `.xlsm`, `.xlsb`,
+Personal adapters refuse `write_file` and `edit_block` on `.xls`, `.xlsm`, `.xlsb`,
 `.xltm` and `.xlam`: the pinned upstream workbook writer does not establish
 lossless preservation, and a synthetic `.xlsm` archive lost its macro entry
 when edited before this guard. Ordinary `.xlsx` cell edits are supported, but
 preservation of all nonstandard workbook parts is not proven. This extension
-guard does not identify a renamed macro workbook with an `.xlsx` suffix.
+guard does not identify a renamed macro workbook with an `.xlsx` suffix and
+does not restrict independently permitted terminal commands.
 
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay
 is deployed with authenticated native MCP tools `list_workspaces` and
