@@ -54,12 +54,23 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   assert.equal(result.scope,'worker_declared_not_effective_os_permissions');
   assert.equal(result.startup_verified_manifest_sha256,null);
   assert.equal(result.manifest_scope,'worker_self_reported_startup_only_not_current_code_attestation');
+  assert.equal(result.worker_transport_limits,'NO_DATA');
+  assert.equal(result.transport_limits_scope,'worker_self_reported_message_and_connection_limits_not_os_or_file_limits');
   assert.equal(result.other_settings,'NO_DATA'); assert.equal(logs.length,1);
   assert.ok(!JSON.stringify(logs).includes('/fixture'));
   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],token:'SECRET_FIXTURE'})}]});
   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
   assert.equal(logs.length,1);
+  const goodTransport={max_message_bytes:1048576,max_calls_per_connection:64,idle_receive_timeout_seconds:50};
+  for (const limits of [{...goodTransport,max_message_bytes:-1},
+    {...goodTransport,max_calls_per_connection:0}, {...goodTransport,idle_receive_timeout_seconds:1.5},
+    {...goodTransport,unexpected:'SECRET_FIXTURE'}, null]) {
+   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],transport_limits:limits})}]});
+   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
+   assert.equal(logs.length,1);
+  }
   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],
     startup_verified_manifest_sha256:'a'.repeat(64)+'\\n'})}]});
@@ -86,9 +97,10 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   assert.equal(logs.length,1);
   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],
-    startup_verified_manifest_sha256:'b'.repeat(64)})}]});
+    startup_verified_manifest_sha256:'b'.repeat(64),transport_limits:goodTransport})}]});
   const verified=await api.readPersonalConfig({deviceId:id},hub,store,ctx);
   assert.equal(verified.startup_verified_manifest_sha256,'b'.repeat(64));
+  assert.deepEqual(verified.worker_transport_limits,goodTransport);
   assert.equal(verified.manifest_scope,'worker_self_reported_startup_only_not_current_code_attestation');
   assert.equal(logs.length,2);
   assert.ok(!JSON.stringify(logs).includes('b'.repeat(64)));

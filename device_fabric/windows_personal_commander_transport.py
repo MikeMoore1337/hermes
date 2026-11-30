@@ -19,6 +19,7 @@ from device_fabric.windows_personal_commander_enrollment import DEVICE, NAME
 ENDPOINT = "wss://hermes.mikemoore.top/ws"
 MAX_FRAME = 1024 * 1024
 MAX_CALLS = 64
+IDLE_RECEIVE_SECONDS = 50
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 OPERATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 ADAPTER_TOOLS = frozenset({"read_file", "read_multiple_files", "write_file", "write_pdf", "edit_block",
@@ -230,7 +231,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
             seen: set[str] = set()
             while len(seen) < MAX_CALLS:
                 try:
-                    message = _decode(ws.recv(timeout=50))
+                    message = _decode(ws.recv(timeout=IDLE_RECEIVE_SECONDS))
                 except TimeoutError:
                     return "idle_timeout"
                 _active(is_active)
@@ -272,7 +273,10 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                             'roots': [{'access_path': access, 'original_path': original}
                                       for access, original in zip(config_roots, config_original_roots)],
                             'operations': sorted(tool['name'] for tool in tools
-                                                 if tool['name'] not in (CONFIG_TOOL, RECOVERY_TOOL))}
+                                                 if tool['name'] not in (CONFIG_TOOL, RECOVERY_TOOL)),
+                            'transport_limits': {'max_message_bytes': MAX_FRAME,
+                                                 'max_calls_per_connection': MAX_CALLS,
+                                                 'idle_receive_timeout_seconds': IDLE_RECEIVE_SECONDS}}
                     if config_release_sha is not None:
                         body['configured_release_sha'] = config_release_sha
                     if config_bundle_sha256 is not None:

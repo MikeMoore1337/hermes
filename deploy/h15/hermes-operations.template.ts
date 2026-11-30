@@ -145,7 +145,7 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
         /brc_dev_[A-Za-z0-9_-]{40,256}/.test(reply.content[0].text)) throw Error('invalid_config');
     const body = JSON.parse(reply.content[0].text) as Record<string,unknown>;
     if (!body || Array.isArray(body) || Object.keys(body).some(key=>
-        !['schema','roots','operations','limits','configured_release_sha','startup_verified_manifest_sha256'].includes(key)) ||
+        !['schema','roots','operations','limits','configured_release_sha','startup_verified_manifest_sha256','transport_limits'].includes(key)) ||
         body.schema !== 'hermes-personal-config-v1' || !Array.isArray(body.roots) ||
         body.roots.length < 1 || body.roots.length > 16 || body.roots.some(root => {
           if (!root || typeof root !== 'object' || Array.isArray(root) ||
@@ -159,6 +159,15 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
           !/^[a-f0-9]{40}$/.test(body.configured_release_sha))) ||
         (body.startup_verified_manifest_sha256 !== undefined && (typeof body.startup_verified_manifest_sha256 !== 'string' || body.startup_verified_manifest_sha256.length !== 64 ||
           !/^[a-f0-9]{64}$/.test(body.startup_verified_manifest_sha256)))) throw Error('invalid_config');
+    if (body.transport_limits !== undefined) {
+      const t=body.transport_limits as Record<string,unknown>;
+      if (!t || typeof t !== 'object' || Array.isArray(t) ||
+          Object.keys(t).sort().join(',') !== 'idle_receive_timeout_seconds,max_calls_per_connection,max_message_bytes' ||
+          !Number.isSafeInteger(t.max_message_bytes) || (t.max_message_bytes as number)<1 || (t.max_message_bytes as number)>32*1024*1024 ||
+          !Number.isSafeInteger(t.max_calls_per_connection) || (t.max_calls_per_connection as number)<1 || (t.max_calls_per_connection as number)>1000 ||
+          !Number.isSafeInteger(t.idle_receive_timeout_seconds) || (t.idle_receive_timeout_seconds as number)<1 || (t.idle_receive_timeout_seconds as number)>3600)
+        throw Error('invalid_config');
+    }
     if (body.limits !== undefined) {
       const limits=body.limits as Record<string,unknown>;
       if (!limits || typeof limits !== 'object' || Array.isArray(limits) ||
@@ -185,6 +194,8 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
       release_scope:'configured_not_installed_code_attestation',roots:body.roots,advertised_operations:body.operations,
       startup_verified_manifest_sha256:body.startup_verified_manifest_sha256 ?? null,
       manifest_scope:'worker_self_reported_startup_only_not_current_code_attestation',
+      worker_transport_limits:body.transport_limits ?? 'NO_DATA',
+      transport_limits_scope:'worker_self_reported_message_and_connection_limits_not_os_or_file_limits',
       dispatcher_limits:body.limits ?? 'NO_DATA',
       limits_scope:'dispatcher_configuration_not_os_or_hard_cap',
       scope:'worker_declared_not_effective_os_permissions',other_settings:'NO_DATA'};

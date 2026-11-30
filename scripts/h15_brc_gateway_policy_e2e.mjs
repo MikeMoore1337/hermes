@@ -387,7 +387,8 @@ try {
           roots:[{access_path:'D:\\fixture',original_path:'D:\\fixture'}],operations:['read_file','write_file'],
           limits:{file_read_lines:1000,file_write_lines:50,telemetry_enabled:false,
             blocked_commands:['shutdown','format'],default_shell:'cmd.exe'},configured_release_sha:'a'.repeat(40),
-          startup_verified_manifest_sha256:'b'.repeat(64)})}]};
+          startup_verified_manifest_sha256:'b'.repeat(64),transport_limits:{max_message_bytes:1048576,
+            max_calls_per_connection:64,idle_receive_timeout_seconds:50}})}]};
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
     const lost=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:personalId}})).content[0].text);
@@ -411,6 +412,9 @@ try {
         configValue.configured_release_sha !== 'a'.repeat(40) || configValue.release_scope !== 'configured_not_installed_code_attestation' ||
         configValue.startup_verified_manifest_sha256 !== 'b'.repeat(64) ||
         configValue.manifest_scope !== 'worker_self_reported_startup_only_not_current_code_attestation' ||
+        configValue.worker_transport_limits?.max_message_bytes !== 1048576 ||
+        configValue.worker_transport_limits?.max_calls_per_connection !== 64 ||
+        configValue.transport_limits_scope !== 'worker_self_reported_message_and_connection_limits_not_os_or_file_limits' ||
         configValue.limits_scope !== 'dispatcher_configuration_not_os_or_hard_cap' ||
         configValue.dispatcher_limits?.file_read_lines !== 1000 || configValue.dispatcher_limits?.telemetry_enabled !== false ||
         configValue.dispatcher_limits?.default_shell !== 'cmd.exe' || !configValue.dispatcher_limits?.blocked_commands?.includes('shutdown'))

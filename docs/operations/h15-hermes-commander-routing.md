@@ -68,6 +68,12 @@ When available, `startup_verified_manifest_sha256` is the worker's report of
 the bundle manifest digest verified during its startup. It is not a Git commit,
 an independent attestation, or evidence that files remain unchanged afterward.
 Older workers return a null digest.
+The worker also self-reports its message-size bound, maximum claimed calls per
+connection and idle receive timeout. These are transport settings, not file
+size limits, a lifetime call quota, process execution timeouts, or OS CPU and
+memory ceilings. Older workers report these values as `NO_DATA`.
+Deploy a relay that accepts these optional fields before a worker that sends
+them; an older strict relay may refuse the configuration snapshot.
 An older agent without the internal read capability returns unavailable.
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. An article can include an owner-scoped relay snapshot:

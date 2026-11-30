@@ -44,9 +44,39 @@ class PersonalTransportTests(unittest.TestCase):
         body = json.loads(socket.sent[-1]['result']['content'][0]['text'])
         self.assertEqual(body['roots'],[{'access_path': roots[0], 'original_path': roots[0]}])
         self.assertEqual(set(body['operations']),{tool['name'] for tool in TOOLS})
+        self.assertEqual(body['transport_limits'],{'max_message_bytes':transport.MAX_FRAME,
+            'max_calls_per_connection':transport.MAX_CALLS,
+            'idle_receive_timeout_seconds':transport.IDLE_RECEIVE_SECONDS})
         self.assertEqual(claims,['inspect-1'])
         self.assertEqual(dispatched,[])
         self.assertNotIn(TOKEN,json.dumps(body))
+
+    def test_reported_connection_budget_matches_actual_session_cutoff(self):
+        class TrackingSocket(Socket):
+            def __init__(self, frames):
+                super().__init__(frames)
+                self.timeouts = []
+            def recv(self, *, timeout):
+                self.timeouts.append(timeout)
+                return super().recv(timeout=timeout)
+        socket = TrackingSocket([WELCOME,
+            {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}},
+            {'type':'call','id':'write-1','tool':'write_file','args':{}},
+            {'type':'call','id':'write-2','tool':'write_file','args':{}}])
+        claims, calls = [], []
+        with patch.object(transport, 'MAX_CALLS', 2), patch.object(transport, 'IDLE_RECEIVE_SECONDS', 7):
+            outcome = transport.run_session(device_id=DEVICE,bearer=TOKEN,
+                tools=TOOLS + [transport.CONFIG_SCHEMA],connector=lambda *_a,**_k:socket,
+                dispatch=lambda name,args:calls.append(name) or {'content':[]},
+                is_active=lambda:True,claim_call=lambda ident:claims.append(ident) or True,
+                config_roots=(r'D:\Pet-projects\fixture',))
+        self.assertEqual(outcome,'call_budget_exhausted')
+        self.assertEqual(claims,['inspect-1','write-1'])
+        self.assertEqual(calls,['write_file'])
+        limits=json.loads(socket.sent[1]['result']['content'][0]['text'])['transport_limits']
+        self.assertEqual(limits['max_calls_per_connection'],2)
+        self.assertEqual(limits['idle_receive_timeout_seconds'],7)
+        self.assertTrue(socket.timeouts and all(timeout == 7 for timeout in socket.timeouts))
 
     def test_config_snapshot_includes_validated_local_limits(self):
         socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}}])
