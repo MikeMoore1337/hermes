@@ -5,6 +5,7 @@ import base64
 import json
 from pathlib import Path
 import sys
+import zlib
 from scripts.h15_remote_commander_candidate_audit import UPSTREAM_SHA, AuditError, evaluate
 from scripts.h15_workspace_router import load_registry, RouteDenied
 
@@ -12,7 +13,7 @@ BASE = Path("packages/relay/src/mcp")
 IMP = "import { pinnedToolCatalog } from './hermes-tool-catalog.js';"
 LIST = "      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) }))] };"
 CALL = "    const out = await invokeTool(hub, store, ctx, name, args as Record<string, unknown> | undefined);"
-NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, OBSERVABILITY_TOOLS, usageSnapshot, viewerIdentity, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, preferPersonalWorkspace, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
+NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, OBSERVABILITY_TOOLS, usageSnapshot, viewerIdentity, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, preferPersonalWorkspace, addPersonalGitObservation, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
 SUPPORT_IMPORT = "import { SUPPORT_TOOLS, supportAction } from './hermes-support.js';"
 OPERATION_IMPORT = "import { OPERATION_TOOLS, operationAction, readPersonalConfig } from './hermes-operations.js';"
 NEWLIST = ("      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) })),\n"
@@ -50,6 +51,9 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
           && ((args as Record<string, unknown>).project as string).endsWith('-sandbox')
           ? {project:((args as Record<string, unknown>).project as string).slice(0,-'-sandbox'.length)} : args;
         result = await sandboxProjectAction(sandboxArgs, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
+      }
+      if (name === 'resolve_workspace' && result.status === 'resolved' && result.scope === 'native-personal') {
+        result = await addPersonalGitObservation(result, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
       }
       return { content: [{ type: 'text', text: JSON.stringify(result) }],
                isError: result.status === 'refused' || result.status === 'failed' || result.status === 'busy' || result.status === 'unknown' };
@@ -136,12 +140,17 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     operation_code = operation_file.read_text(encoding="utf-8")
     if any(operation_code.count(marker) != 1 for marker in ("export const OPERATION_TOOLS", "export function operationAction")):
         raise AuditError("operation_template_drift")
-    if any(template.count(marker) != 1 for marker in ("__HERMES_CATALOG__", "__HERMES_DEVICE_NAME__", "__HERMES_SANDBOX_HELPER__")):
+    if any(template.count(marker) != 1 for marker in ("__HERMES_CATALOG__", "__HERMES_DEVICE_NAME__", "__HERMES_SANDBOX_HELPER__", "__HERMES_PERSONAL_GIT_HELPER__")):
         raise AuditError("workspace_template_drift")
     helper_file = Path(__file__).resolve().parents[1] / "scripts/h15_sandbox_projects.py"
     if helper_file.is_symlink() or not helper_file.is_file() or helper_file.stat().st_size > 20000:
         raise AuditError("unsafe_sandbox_project_helper")
     helper = base64.b64encode(helper_file.read_bytes()).decode('ascii')
+    git_helper_file = Path(__file__).resolve().parents[1] / "scripts/h1063_personal_git_inspect.py"
+    if git_helper_file.is_symlink() or not git_helper_file.is_file() or git_helper_file.stat().st_size > 10000:
+        raise AuditError("unsafe_personal_git_helper")
+    # The Windows terminal broker enforces a 4096-character command limit.
+    git_helper = base64.b64encode(zlib.compress(git_helper_file.read_bytes(), 9)).decode('ascii')
     rows = [{"name": x["name"], "aliases": x["aliases"], "branch": x["branch"],
              "root": cfg["workspace_root"] + "/" + x["name"],
              "origin": "https://github.com/MikeMoore1337/" + x["repository"] + ".git"}
@@ -149,9 +158,10 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     code = template.replace("__HERMES_CATALOG__", json.dumps(rows, ensure_ascii=True))
     code = code.replace("__HERMES_DEVICE_NAME__", json.dumps(cfg["device_name"], ensure_ascii=True))
     code = code.replace("__HERMES_SANDBOX_HELPER__", json.dumps(helper))
+    code = code.replace("__HERMES_PERSONAL_GIT_HELPER__", json.dumps(git_helper))
     patched = (original.replace(IMP, IMP + "\n" + NEWIMP + "\n" + SUPPORT_IMPORT + "\n" + OPERATION_IMPORT)
                .replace(LIST, NEWLIST).replace(CALL, NEWCALL + CALL))
-    if patched == original or patched.count("name === 'resolve_workspace'") != 6:
+    if patched == original or patched.count("name === 'resolve_workspace'") != 7:
         raise AuditError("patch_failed")
     mod.write_text(code, encoding="utf-8")
     support.write_text(support_code, encoding="utf-8")

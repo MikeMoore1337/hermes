@@ -29,6 +29,7 @@ const VPS_WORKSPACES = [
 ];
 const WORKSPACES: Workspace[] = __HERMES_CATALOG__;
 const SANDBOX_HELPER = __HERMES_SANDBOX_HELPER__;
+const PERSONAL_GIT_HELPER = __HERMES_PERSONAL_GIT_HELPER__;
 const ID = /^[A-Za-z0-9_-]{8,128}$/;
 const PROJECT_NAME = /^[a-z][a-z0-9-]{1,79}$/;
 export const RECENT_CALLS_TOOL = {
@@ -140,7 +141,7 @@ export const LIST_WORKSPACES_TOOL = {
 };
 export const RESOLVE_WORKSPACE_TOOL = {
   name: 'resolve_workspace',
-  description: 'Find an approved project by name. A unique discovered personal original is preferred; use <project>-sandbox for an explicit sandbox copy, or <project>-windows, <project>-hermes-vps, or <project>-yfc-vps to select a device. Check Git before writing.',
+  description: 'Find an approved project by name. A unique discovered personal original is preferred; use <project>-sandbox for an explicit sandbox copy, or <project>-windows, <project>-hermes-vps, or <project>-yfc-vps to select a device. Where available, personal Git origin, branch and HEAD are a read-only snapshot; check Git again before writing.',
   inputSchema: { type: 'object', properties: {
     project: { type: 'string', minLength: 1, maxLength: 100 } },
     required: ['project'], additionalProperties: false },
@@ -478,6 +479,58 @@ function personalTargets(devices:unknown): PersonalTarget[] {
     if (isReady(device)) output.push({device:device!,kind});
   }
   return output;
+}
+
+// Metadata only: this never grants write permission or proves the working tree
+// remains unchanged. Only a selected, currently owned personal root is probed.
+export async function addPersonalGitObservation(result:Record<string,unknown>, devices:unknown,
+  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>):Promise<Record<string,unknown>> {
+  const unavailable = {...result,git_metadata_status:'unavailable'};
+  try {
+    if (result.status !== 'resolved' || result.scope !== 'native-personal' ||
+        typeof result.root !== 'string' || typeof result.deviceId !== 'string') return unavailable;
+    const target=personalTargets(devices).find(item=>item.device.deviceId===result.deviceId);
+    if (!target) return unavailable;
+    const root=result.root;
+    if (/[\x00-\x1f\x7f]/.test(root)) return unavailable;
+    if (target.kind==='windows') {
+      if (windowsOriginalRoot(root.replace(/\\/g,'/'))?.toLowerCase() !== root.toLowerCase()) return unavailable;
+    } else if (root !== '/workspace' && !/^\/projects\/[a-z][a-z0-9-]{0,63}$/.test(root)) return unavailable;
+    const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(root)));
+    if (encoded.length>6000) return unavailable;
+    const source=`import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('${PERSONAL_GIT_HELPER}')),'h1063','exec'))`;
+    const command=target.kind==='windows'
+      ? `python -I -c "${source}" ${encoded}`
+      : `python3 -I -c "${source}" ${encoded}`;
+    if (command.length>4096) return unavailable;
+    const reply=await invoke('start_process',{deviceId:result.deviceId,command,timeout_ms:20000});
+    const outer=reply as {ok?:unknown;result?:{isError?:unknown;content?:unknown}};
+    if (!outer || outer.ok!==true || !outer.result || outer.result.isError===true ||
+        !Array.isArray(outer.result.content) || outer.result.content.length!==1) return unavailable;
+    const content=outer.result.content[0] as {type?:unknown;text?:unknown};
+    if (!content || content.type!=='text' || typeof content.text!=='string' || content.text.length>8192) return unavailable;
+    const matches=[...content.text.matchAll(/^H1063_GIT_METADATA=([A-Za-z0-9+/=]{1,4096})\r?$/gm)];
+    if (matches.length!==1) return unavailable;
+    const decoded=atob(matches[0][1]);
+    if (btoa(decoded)!==matches[0][1] || decoded.length>3072) return unavailable;
+    const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(
+      Uint8Array.from(decoded,char=>char.charCodeAt(0)))) as Record<string,unknown>;
+    const branch=typeof data?.branch==='string' ? data.branch : '';
+    const safeBranch=/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(branch) &&
+      !/[\x00-\x1f\x7f]/.test(branch) &&
+      !branch.includes('..') && !branch.includes('//') && !/[/.]$/.test(branch) &&
+      branch.split('/').every(part=>!part.startsWith('.') && !part.endsWith('.lock'));
+    if (!data || typeof data!=='object' || Array.isArray(data) ||
+        Object.keys(data).sort().join(',')!=='branch,detached,head,origin,origin_status,schema,status' ||
+        data.schema!==1 || data.status!=='observed' || typeof data.head!=='string' || data.head.length!==40 || !/^[a-f0-9]{40}$/.test(data.head) ||
+        typeof data.detached!=='boolean' || (data.detached ? data.branch!==null : !safeBranch) ||
+        (data.origin_status==='public_https' ? typeof data.origin!=='string' || /[\x00-\x1f\x7f]/.test(data.origin) ||
+          !/^https:\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:\.git)?$/.test(data.origin)
+          : data.origin_status!=='redacted_or_absent' || data.origin!==null)) return unavailable;
+    return {...result,head:data.head,branch:data.branch,origin:data.origin,detached:data.detached,
+      origin_status:data.origin_status,origin_semantics:'local_config_not_effective_url',git_metadata_status:'observed_not_attested',
+      git_verified:false,process_execution_verified:true,verification_required_before_write:true};
+  } catch { return unavailable; }
 }
 function windowsOriginalRoot(value: string): string | null {
   const match=/^D:\/Pet-projects\/(.+)$/i.exec(value);

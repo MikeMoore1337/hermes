@@ -188,6 +188,26 @@ for(const bad of [{limit:0},{limit:101},{limit:1.5},{deviceId:'../secret'},{extr
 const win={name:'H15 Windows permanent sandbox',deviceId:'h15-win-05be75515428',online:true,paused:false};
 const other={name:'H15 YFC VPS sandbox',deviceId:'h15-yfc-c6ee0d53e858',online:true,paused:false};
 const personal={name:'H454 Windows personal Commander',deviceId:'h454-win-personal-'+'a'.repeat(32),platform:'win32',online:true,paused:false};
+const gitResolvedFixture={schema:1,status:'resolved',scope:'native-personal',root:'D:\\\\Pet-projects\\\\financial-horizon',
+ deviceId:personal.deviceId,origin:null,branch:null,git_verified:false,verification_required_before_write:true};
+const observed={schema:1,status:'observed',head:'a'.repeat(40),branch:'main',detached:false,
+ origin:'https://github.com/example/project.git',origin_status:'public_https'};
+const marker=data=>'Process exited with code 0\\nH1063_GIT_METADATA='+Buffer.from(JSON.stringify(data)).toString('base64')+'\\n';
+let gitCalls=[];
+const gitInvoke=async(tool,args)=>{gitCalls.push({tool,args});return {ok:true,result:{content:[{type:'text',text:marker(observed)}]}}};
+const gitEnriched=await api.addPersonalGitObservation(gitResolvedFixture,[personal],gitInvoke);
+assert.equal(gitEnriched.git_metadata_status,'observed_not_attested');
+assert.equal(gitEnriched.head,observed.head); assert.equal(gitEnriched.origin,observed.origin);
+assert.equal(gitEnriched.git_verified,false); assert.equal(gitEnriched.verification_required_before_write,true);
+assert.equal(gitCalls.length,1); assert.equal(gitCalls[0].tool,'start_process');
+assert.ok(gitCalls[0].args.command.length<=4096);
+assert.ok(!gitCalls[0].args.command.includes('financial-horizon'));
+const unsafe=await api.addPersonalGitObservation(gitResolvedFixture,[personal],async()=>({ok:true,result:{content:[{type:'text',text:marker({...observed,origin:'https://user:SECRET_FIXTURE@github.com/x/y.git'})}]}}));
+assert.equal(unsafe.git_metadata_status,'unavailable'); assert.ok(!JSON.stringify(unsafe).includes('SECRET_FIXTURE'));
+const unsafeBranch=await api.addPersonalGitObservation(gitResolvedFixture,[personal],async()=>({ok:true,result:{content:[{type:'text',text:marker({...observed,branch:'main\\n'})}]}}));
+assert.equal(unsafeBranch.git_metadata_status,'unavailable');
+const spoof=await api.addPersonalGitObservation({...gitResolvedFixture,deviceId:'another-device'},[personal],gitInvoke);
+assert.equal(spoof.git_metadata_status,'unavailable'); assert.equal(gitCalls.length,1);
 let personalCalls=[];
 const personalInfo=async(tool,args)=>{personalCalls.push({tool,args});return {ok:true,result:{content:[{type:'text',text:'size: 0\\nisDirectory: true\\nisFile: false'}]}}};
 for (const [project,expected] of [['hermes windows','hermes-windows-original'],['yfc-windows','yfc-windows-original']]) {
@@ -458,7 +478,10 @@ assert.equal(offline.discovery_status,'unavailable'); assert.equal(offline.works
 console.log('H15_454_TS_RUNTIME=PASS');
 })().catch(e=>{console.error(e);process.exit(1)});
 """
-        proc = subprocess.run([node, "-e", js, str(module)],
+        # The full contract exceeds Windows' command-line length limit.
+        script = self.root / 'workspace-contract.cjs'
+        script.write_text(js.replace('require(process.argv[1])', 'require(process.argv[2])'), encoding='utf-8')
+        proc = subprocess.run([node, str(script), str(module)],
                               capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("H15_454_TS_RUNTIME=PASS", proc.stdout)

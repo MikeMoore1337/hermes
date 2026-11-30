@@ -128,9 +128,17 @@ of silently choosing a sandbox. An offline personal device is not searched;
 an explicit device-qualified name can select among available devices. Use
 `<project>-sandbox` (for example `fh-sandbox`) to select the existing
 sandbox intentionally. Existing clients that relied on an unqualified name
-selecting a sandbox must use that suffix. The returned original root does not
-prove Git origin, branch, HEAD, writable permission or a clean tree. This is
-source/CI behavior only until a separately approved runtime release is tested.
+selecting a sandbox must use that suffix. A resolved personal root also gets
+a bounded read-only Git metadata probe when Python and Git are available. It
+reports a public HTTPS GitHub origin only when present in local Git config,
+plus the current branch and HEAD; unsafe or credential-bearing origins are
+redacted. Global Git URL rewrites are not applied. Missing tools, Git trust
+refusal, unsupported origin or malformed output do not make up metadata. The
+probe retains an existing matching `safe.directory` grant but creates no new
+one. These values are a point-in-time observation, not an identity attestation,
+clean-tree check or permission to write; repeat the necessary checks before
+writing. This is source/CI behavior only until a separately approved runtime
+release is tested.
 
 `deploy/h15/workspace-registry.json` now allowlists five public sandbox clones (fifth added 2026-11-08):
 Hermes (`main`), YFC (`master`), Second Brain (`main`) and
