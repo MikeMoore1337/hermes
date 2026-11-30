@@ -37,6 +37,7 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
     process = None
     bridge = None
     result_cache = None
+    session_guard = None
     try:
         if (target not in ('hermes-vps', 'yfc-vps') or
                 not all(callable(value) for value in (connector, is_active, claim_call, verify_bundle)) or
@@ -98,6 +99,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
     except Exception:
         raise LinuxPersonalWorkerDenied('linux_personal_worker_denied') from None
     finally:
+        if session_guard is not None:
+            session_guard.close()
         if result_cache is not None:
             result_cache.close()
         if bridge is not None:

@@ -47,6 +47,7 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
     bridge = None
     process = None
     result_cache = None
+    session_guard = None
     try:
         if (not all(callable(value) for value in (current_sid, verify_bundle, isolation_verified, attach_job,
                 start_dispatcher, connector, status_factory, claim_call, pause))
@@ -151,6 +152,8 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
     except Exception:
         raise PersonalWorkerDenied("personal_worker_denied") from None
     finally:
+        if session_guard is not None:
+            session_guard.close()
         if result_cache is not None:
             result_cache.close()
         if project_broker is not None:

@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import os
 import re
-import select
-import signal
 from typing import Any, Callable
 from device_fabric.personal_process_list import SCHEMA as PROCESS_LIST_SCHEMA, list_processes
+from device_fabric.personal_process_snapshot import ProcessSnapshot
 
 ALIAS = 'kill_process'
 TARGET = 'force_terminate'
@@ -17,6 +16,10 @@ class SessionPidGuard:
     def __init__(self):
         self.seen: set[int] = set()
         self.available = True
+        self.snapshot = ProcessSnapshot()
+
+    def close(self) -> None:
+        self.snapshot.close()
 
     def observe(self, result: dict) -> None:
         if type(result) is not dict:
@@ -48,80 +51,44 @@ def advertised_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         raise ValueError('personal_session_alias_denied')
     alias = dict(matches[0])
     alias['name'] = ALIAS
-    alias['description'] = ('Force terminate a host process by PID using the device account permissions. '
+    schema = dict(alias.get('inputSchema') or {})
+    properties = dict(schema.get('properties') or {})
+    properties.setdefault('pid', {'type':'integer','minimum':1,'maximum':2_147_483_647})
+    properties['snapshotId'] = {'type':'string','pattern':'^[a-f0-9]{32}$'}
+    schema['properties'] = properties
+    schema['required'] = ['pid','snapshotId']
+    schema['additionalProperties'] = False
+    alias['inputSchema'] = schema
+    alias['description'] = ('Terminate a host process retained in a recent list_processes snapshot, '
+                            'using its snapshotId and device account permissions. Handles expire after 30 seconds. '
                             'Use force_terminate for managed terminal sessions.')
     return [*tools, dict(PROCESS_LIST_SCHEMA), alias]
-
-
-def _terminate_linux(pid: int) -> bool:
-    """Pin the selected process before signalling; never fall back to kill(pid)."""
-    if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
-        return False
-    fd = os.pidfd_open(pid, 0)
-    try:
-        signal.pidfd_send_signal(fd, signal.SIGKILL)
-        poller = select.poll()
-        poller.register(fd, select.POLLIN)
-        events = poller.poll(3000)
-        return bool(events and events[0][1] & (select.POLLIN | select.POLLHUP))
-    finally:
-        os.close(fd)
-
-
-def _terminate_windows(pid: int) -> bool:
-    """Open one process handle and wait for that exact process to exit."""
-    import ctypes
-    from ctypes import wintypes
-
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
-    kernel.TerminateProcess.restype = wintypes.BOOL
-    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    kernel.WaitForSingleObject.restype = wintypes.DWORD
-    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    kernel.CloseHandle.restype = wintypes.BOOL
-    handle = kernel.OpenProcess(0x0001 | 0x00100000, False, pid)  # TERMINATE | SYNCHRONIZE
-    if not handle:
-        return False
-    try:
-        return bool(kernel.TerminateProcess(handle, 1)) and kernel.WaitForSingleObject(handle, 3000) == 0
-    finally:
-        kernel.CloseHandle(handle)
-
-
-def terminate_host_process(pid: int) -> dict:
-    """Terminate only what the current OS identity can access, without a shell."""
-    try:
-        if type(pid) is not int or not 2 <= pid <= 2_147_483_647 or pid in (os.getpid(), os.getppid()):
-            raise ValueError()
-        if os.name == 'nt':
-            stopped = _terminate_windows(pid)
-        elif os.name == 'posix' and hasattr(os, 'pidfd_open'):
-            stopped = _terminate_linux(pid)
-        else:
-            stopped = False
-        if stopped is not True:
-            raise ValueError()
-        return {'content': [{'type': 'text', 'text': f'Process {pid} terminated.'}], 'isError': False}
-    except (OSError, ValueError):
-        return {'content': [{'type': 'text', 'text': 'H454_PROCESS_TERMINATION_UNAVAILABLE'}], 'isError': True}
 
 
 def dispatch(name: str, args: dict, forward: Callable[[str, dict], dict],
              session_guard: SessionPidGuard | None = None) -> dict:
     """Separate host PIDs from dispatcher-local managed session PIDs."""
     if name == 'list_processes':
-        return list_processes(args)
+        result = list_processes(args)
+        return (session_guard.snapshot.capture(result,excluded=session_guard.seen,enabled=session_guard.available)
+                if session_guard is not None else result)
     if name == ALIAS:
-        if (type(args) is not dict or set(args) != {'pid'} or type(args['pid']) is not int
-                or not 1 <= args['pid'] <= 2_147_483_647):
+        if (type(args) is not dict or set(args) != {'pid','snapshotId'} or type(args['pid']) is not int
+                or not 1 <= args['pid'] <= 2_147_483_647 or type(args['snapshotId']) is not str
+                or re.fullmatch(r'[a-f0-9]{32}',args['snapshotId']) is None):
             return {'content': [{'type': 'text', 'text': 'H454_PERSONAL_CALL_DENIED'}], 'isError': True}
         if session_guard is None or not session_guard.available or args['pid'] in session_guard.seen:
             return {'content': [{'type': 'text', 'text': 'H454_PROCESS_PID_AMBIGUOUS_USE_FORCE_TERMINATE'}],
                     'isError': True}
-        return terminate_host_process(args['pid'])
+        state = ('refused' if args['pid'] in (os.getpid(), os.getppid())
+                 else session_guard.snapshot.terminate(args['pid'], args['snapshotId']))
+        if state == 'unknown':
+            return {'content':[{'type':'text','text':'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'}],
+                    'isError':True}
+        if state != 'terminated':
+            return {'content': [{'type': 'text', 'text': 'H454_PROCESS_SNAPSHOT_UNAVAILABLE_OR_EXPIRED'}],
+                    'isError': True}
+        return {'content': [{'type': 'text', 'text': f"Process {args['pid']} terminated."}], 'isError': False}
     result = forward(name, args)
     if name == 'start_process' and session_guard is not None:
         session_guard.observe(result)

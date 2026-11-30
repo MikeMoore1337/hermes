@@ -14,7 +14,7 @@ from typing import Any
 
 SCHEMA = {
     'name': 'list_processes',
-    'description': 'List visible host processes with PID, process name, CPU and memory. Command-line arguments are omitted.',
+    'description': 'List visible host processes. The personal worker records short-lived termination handles for eligible rows; command lines are omitted.',
     'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
     'annotations': {'title': 'List Running Processes', 'readOnlyHint': True},
 }

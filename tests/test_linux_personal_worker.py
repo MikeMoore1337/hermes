@@ -33,6 +33,7 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
                 self.sent = []
                 self.frames = [
                     {'type': 'welcome', 'protocol': 1, 'relayVersion': 'fixture', 'serverTime': 1},
+                    {'type': 'call', 'id': 'list', 'tool': 'list_processes', 'args': {}},
                     {'type': 'call', 'id': 'kill', 'tool': 'kill_process', 'args': {'pid': children[0].pid}},
                 ]
             def __enter__(self): return self
@@ -40,7 +41,14 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
             def send(self, data): self.sent.append(json.loads(data))
             def recv(self, *, timeout):
                 if not self.frames: raise TimeoutError()
-                return json.dumps(self.frames.pop(0))
+                frame = self.frames.pop(0)
+                if frame.get('id') == 'kill':
+                    import re
+                    previous = next(item['result'] for item in self.sent if item.get('id') == 'list')
+                    match = re.search(r'snapshotId: ([a-f0-9]{32})',previous['content'][0]['text'])
+                    if not match: raise AssertionError('missing snapshot')
+                    frame['args']['snapshotId'] = match.group(1)
+                return json.dumps(frame)
         try:
             from tests.test_windows_personal_commander_transport import TOOLS
             bridge, socket, claims = MagicMock(), Socket(), []
@@ -49,11 +57,14 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
                                 bearer='brc_dev_' + 'b' * 64,
                                 connector=lambda *_a, **_k: socket,
                                 claim_call=lambda ident: claims.append(ident) or True)
-            with patch.object(worker, 'start', return_value=object()), \
+            rows = '\n'.join(f'PID: {child.pid}, Command: fixture, CPU: n/a, Memory: n/a' for child in children)
+            listing = {'content':[{'type':'text','text':rows}], 'isError':False}
+            with patch('device_fabric.personal_session_alias.list_processes', return_value=listing), \
+                 patch.object(worker, 'start', return_value=object()), \
                  patch.object(worker, 'PersonalCommanderPipe', return_value=bridge):
                 self.assertEqual(worker.serve_once(**self.options), 'idle_timeout')
-            self.assertEqual(claims, ['kill'])
-            result = next(frame['result'] for frame in socket.sent if frame['type'] == 'result')
+            self.assertEqual(claims, ['list','kill'])
+            result = next(frame['result'] for frame in socket.sent if frame.get('id') == 'kill')
             self.assertFalse(result.get('isError'), result)
             children[0].wait(timeout=5)
             self.assertIsNone(children[1].poll())

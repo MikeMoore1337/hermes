@@ -94,6 +94,15 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
     return {...t,description:'Start a terminal process on the selected device within its configured permissions and resource limits. Inspect the result and exit status; a disconnected or uncertain operation must not be repeated automatically.'};
   if (t.name === 'interact_with_process')
     return {...t,description:'Send input to an existing permitted terminal session and read its response. Session availability and permissions depend on the selected device.'};
+  if (t.name === 'kill_process') {
+    const schema = t.inputSchema as {properties?:Record<string,unknown>};
+    if (!schema.properties || !schema.properties.pid) throw Error('HERMES_PINNED_PID_SCHEMA_CHANGED');
+    return {...t,inputSchema:{...schema,properties:{...schema.properties,
+      snapshotId:{type:'string',pattern:'^[a-f0-9]{32}$'}}},
+      description:'Terminate a permitted host process. On personal devices first call list_processes, select a row marked terminate: snapshot and provide its snapshotId; the retained OS handle expires after 30 seconds or the next listing. Use force_terminate for managed terminal sessions.'};
+  }
+  if (t.name === 'list_processes')
+    return {...t,description:'List visible processes. On personal devices, termination is available only for rows with a retained snapshot handle. CPU and memory come from the preceding inventory snapshot and may differ from the captured process.'};
   if (t.name === 'edit_block' || t.name === 'write_file') {
     const marker = t.name === 'edit_block' ? 'EXCEL FILES (.xlsx, .xls, .xlsm)' : 'Excel (.xlsx, .xls, .xlsm)';
     if (!t.description.includes(marker)) throw Error('HERMES_PINNED_EXCEL_DESCRIPTION_CHANGED');

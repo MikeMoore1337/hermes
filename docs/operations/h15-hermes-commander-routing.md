@@ -88,6 +88,15 @@ would spill beyond it are refused before the workbook is saved. Lowercase
 cell coordinates are normalized. DOCX text edits use `old_string` and
 `new_string`; unsupported DOCX range edits are refused.
 
+For personal agents, `list_processes` retains at most 256 eligible OS process
+handles for 30 seconds and returns a `snapshotId`. `kill_process` requires the
+PID and that exact ID; another listing, expiry, a worker restart or an absent
+handle causes refusal. It signals the retained process handle, never reopening
+the PID, so a recycled PID cannot retarget that request. CPU and memory values
+come from the preceding inventory sample, not the retained handle. Managed
+terminal sessions use `force_terminate`. This does not prove the executable or
+the process's purpose stayed unchanged while the handle was retained.
+
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay
 is deployed with authenticated native MCP tools `list_workspaces` and
 `resolve_workspace`. Their presence was verified via exact pinned OCI CI,
