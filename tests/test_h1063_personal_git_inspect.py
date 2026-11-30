@@ -111,6 +111,8 @@ class PersonalGitInspectionTests(unittest.TestCase):
         with patch.dict(os.environ,base,clear=True), patch('subprocess.Popen',return_value=FakeChild()) as popen:
             self.assertEqual(_git(self.root,'rev-parse','HEAD'),'fixture')
             env=popen.call_args.kwargs['env']
+            expected_git = r'C:\Program Files\Git\cmd\git.exe' if os.name == 'nt' else '/usr/bin/git'
+            self.assertEqual(popen.call_args.args[0][0], expected_git)
             self.assertEqual(env['GIT_CONFIG_COUNT'],'1')
             self.assertEqual(env['GIT_CONFIG_VALUE_0'],str(self.root))
             self.assertNotIn('GIT_DIR',env)
@@ -118,6 +120,17 @@ class PersonalGitInspectionTests(unittest.TestCase):
         with patch.dict(os.environ,base,clear=True), patch('subprocess.Popen',return_value=FakeChild()) as popen:
             self.assertEqual(_git(self.root,'rev-parse','HEAD'),'fixture')
             self.assertNotIn('GIT_CONFIG_COUNT',popen.call_args.kwargs['env'])
+
+    @unittest.skipIf(os.name == 'nt', 'Linux PATH search regression')
+    def test_project_git_on_path_is_not_executed(self):
+        marker = self.root / 'MUST_NOT_EXECUTE'
+        fake = self.root / 'git'
+        fake.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\nexit 0\n',encoding='utf-8')
+        fake.chmod(0o755)
+        with patch.dict(os.environ,{'PATH':str(self.root) + os.pathsep + os.environ.get('PATH','')}):
+            result = inspect(str(self.root))
+        self.assertEqual(result['status'],'observed')
+        self.assertFalse(marker.exists())
 
     def test_git_output_over_the_limit_is_refused(self):
         class FakeChild:
