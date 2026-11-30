@@ -33,6 +33,87 @@ class Socket:
 
 
 class PersonalTransportTests(unittest.TestCase):
+    def test_result_survives_lost_send_and_reconnect_without_reexecution(self):
+        class LostResultSocket(Socket):
+            def send(self, data):
+                frame = json.loads(data)
+                if frame.get('type') == 'result':
+                    raise OSError('synthetic disconnect')
+                super().send(data)
+
+        cache = transport.PersonalResultCache()
+        self.addCleanup(cache.close)
+        operation_id = 'a1c69827-4d0a-4dd6-99f2-0616d1a4b759'
+        first = LostResultSocket([WELCOME, {'type':'call','id':operation_id,
+                                           'tool':'write_file','args':{'path':'fixture'},
+                                           'client':{'version':transport.RECOVERABLE_CALL_VERSION}}])
+        effects, claims = [], set()
+        def claim(ident):
+            if ident in claims:
+                return False
+            claims.add(ident)
+            return True
+        def dispatch(name, args):
+            effects.append((name,args))
+            return {'content':[{'type':'text','text':'finished'}], 'isError':False}
+        with self.assertRaises(transport.PersonalTransportDenied):
+            transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.RECOVERY_SCHEMA],
+                connector=lambda *_a,**_k:first,dispatch=dispatch,is_active=lambda:True,
+                claim_call=claim,result_cache=cache)
+        second = Socket([WELCOME, {'type':'call','id':'recovery-1','tool':transport.RECOVERY_TOOL,
+                                   'args':{'operationId':operation_id}}])
+        self.assertEqual(transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.RECOVERY_SCHEMA],
+            connector=lambda *_a,**_k:second,dispatch=dispatch,is_active=lambda:True,
+            claim_call=claim,result_cache=cache), 'idle_timeout')
+        body = json.loads(second.sent[-1]['result']['content'][0]['text'])
+        self.assertEqual(body['status'],'found')
+        self.assertEqual(body['result']['content'][0]['text'],'finished')
+        self.assertEqual(effects,[('write_file',{'path':'fixture'})])
+        self.assertEqual(claims,{operation_id,'recovery-1'})
+        replay = Socket([WELCOME, {'type':'call','id':operation_id,'tool':'write_file','args':{}}])
+        with self.assertRaises(transport.PersonalTransportDenied):
+            transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.RECOVERY_SCHEMA],
+                connector=lambda *_a,**_k:replay,dispatch=dispatch,is_active=lambda:True,
+                claim_call=claim,result_cache=cache)
+        self.assertEqual(len(effects),1)
+
+    def test_result_cache_is_bounded_expires_and_clears(self):
+        now = [100.0]
+        cache = transport.PersonalResultCache(clock=lambda:now[0])
+        self.addCleanup(cache.close)
+        ident = lambda i: f'{i:08x}-0000-4000-8000-000000000000'
+        for i in range(transport.RESULT_CACHE_ITEMS + 1):
+            self.assertTrue(cache.record(ident(i),{'content':[{'type':'text','text':str(i)}]}))
+        self.assertIsNone(cache.get(ident(0)))
+        self.assertIsNotNone(cache.get(ident(1)))
+        self.assertFalse(cache.record(ident(1000),{'content':[{'type':'text','text':'x' * 70000}]}))
+        now[0] += transport.RESULT_CACHE_SECONDS + 1
+        self.assertIsNone(cache.get(ident(1)))
+        cache.close()
+        self.assertFalse(cache.record(ident(1001),{'content':[]}))
+
+    def test_bearer_is_never_placed_in_recovery_cache(self):
+        cache = transport.PersonalResultCache()
+        self.addCleanup(cache.close)
+        operation_id = 'b1c69827-4d0a-4dd6-99f2-0616d1a4b759'
+        socket = Socket([WELCOME, {'type':'call','id':operation_id,'tool':'read_file','args':{},
+                                   'client':{'version':transport.RECOVERABLE_CALL_VERSION}}])
+        with self.assertRaises(transport.PersonalTransportDenied):
+            transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.RECOVERY_SCHEMA],
+                connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[{'type':'text','text':TOKEN}]},
+                is_active=lambda:True,claim_call=lambda _:True,result_cache=cache)
+        self.assertIsNone(cache.get(operation_id))
+
+    def test_direct_call_without_recovery_marker_is_not_retained(self):
+        cache = transport.PersonalResultCache()
+        self.addCleanup(cache.close)
+        operation_id = 'c1c69827-4d0a-4dd6-99f2-0616d1a4b759'
+        socket = Socket([WELCOME, {'type':'call','id':operation_id,'tool':'read_file','args':{}}])
+        self.assertEqual(transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.RECOVERY_SCHEMA],
+            connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[{'type':'text','text':'fixture'}]},
+            is_active=lambda:True,claim_call=lambda _:True,result_cache=cache),'idle_timeout')
+        self.assertIsNone(cache.get(operation_id))
+
     def run_session(self, frames, *, active=lambda: True, claim=lambda _id: True,
                     dispatch=lambda name, args: {"content": [{"type": "text", "text": name}], "isError": False},
                     device=DEVICE, target='windows'):

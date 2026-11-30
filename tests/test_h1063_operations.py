@@ -206,6 +206,57 @@ db.close();
                              {'state': 'unknown', 'available': False, 'repeat': 'refused', 'calls': 0})
             self.assertNotIn(b'SECRET_FIXTURE', database.read_bytes())
 
+    def test_recovery_queries_only_same_owner_device_and_rechecks_grant(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        version = subprocess.run([node, '--version'], capture_output=True, text=True, check=True).stdout.strip()
+        if int(version.removeprefix('v').split('.')[0]) < 24:
+            self.skipTest('Node 24 required')
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            module = folder / 'operations.ts'
+            shutil.copyfile(ROOT / 'deploy/h15/hermes-operations.template.ts', module)
+            (folder / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
+            (folder / 'hermes-policy.js').write_text(
+                "export function isPermittedRemoteTool(name){return name==='write_file'}\n", encoding='utf-8')
+            code = r"""
+const assert=require('node:assert/strict'), {DatabaseSync}=require('node:sqlite'), {pathToFileURL}=require('node:url');
+(async()=>{
+const api=await import(pathToFileURL(process.argv[1]).href), db=new DatabaseSync(':memory:');
+const id='h454-win-personal-'+'a'.repeat(32), name='H454 Windows personal Commander';
+let grant={user_id:'owner',token_hash:'synthetic',paused:0,name,platform:'win32'}, release, lookups=0, effects=0;
+const store={db,getDevice:device=>device===id?grant:undefined};
+const dev={ownerId:'owner',info:{deviceId:id,name,platform:'win32',arch:'x64'},
+ socket:{hermesAuthTokenHash:'synthetic'},tools:[{name:'hermes_get_cached_result'}]};
+const hub={resolveDefault:()=>id,get:device=>device===id?dev:undefined,
+ call:(device,tool,args)=>{assert.equal(device,id);assert.equal(tool,'hermes_get_cached_result');
+   lookups++;return new Promise(resolve=>{release=()=>resolve({content:[{type:'text',text:JSON.stringify({status:'found',result:{content:[{type:'text',text:'recovered'}]}})}]})});}};
+const ctx={userId:'owner',clientId:'c'}, invoke=async()=>{effects++;return {ok:false,status:502,message:'disconnected'};};
+const act=(name,args,who=ctx)=>api.operationAction(name,args,hub,store,who,invoke);
+const op=act('prepare_remote_tool_call',{});
+act('start_remote_tool_call',{operationId:op.operationId,tool:'write_file',arguments:{}});
+await new Promise(resolve=>setImmediate(resolve)); assert.equal(effects,1);
+assert.equal(act('get_tool_result',{operationId:op.operationId},{...ctx,userId:'other'}).status,'refused');
+assert.equal(lookups,0);
+assert.equal(act('get_tool_result',{operationId:op.operationId}).recovery_requested,true);
+assert.equal(act('get_tool_result',{operationId:op.operationId}).recovery_requested,false);
+assert.equal(lookups,1);
+grant={...grant,paused:1}; release(); await new Promise(resolve=>setImmediate(resolve));
+grant={...grant,paused:0};
+const now=Date.now; Date.now=()=>now()+16000;
+const stillUnknown=act('get_tool_result',{operationId:op.operationId});
+assert.equal(stillUnknown.state,'unknown'); assert.equal(stillUnknown.recovery_requested,true);
+assert.equal(lookups,2); release(); await new Promise(resolve=>setImmediate(resolve));
+const recovered=act('get_tool_result',{operationId:op.operationId});
+assert.equal(recovered.state,'success'); assert.equal(recovered.result.content[0].text,'recovered');
+assert.equal(effects,1); assert.ok(!JSON.stringify(db.prepare('SELECT * FROM hermes_remote_calls').all()).includes('recovered'));
+Date.now=now; db.close();
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+            result = subprocess.run([node, '-e', code, str(module)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

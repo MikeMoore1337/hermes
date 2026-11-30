@@ -8,6 +8,9 @@ from __future__ import annotations
 import json
 import platform
 import re
+import threading
+import time
+from collections import OrderedDict
 from typing import Any, Callable
 
 from device_fabric.native_brc_enrollment import TOKEN
@@ -17,6 +20,7 @@ ENDPOINT = "wss://hermes.mikemoore.top/ws"
 MAX_FRAME = 1024 * 1024
 MAX_CALLS = 64
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+OPERATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 ADAPTER_TOOLS = frozenset({"read_file", "read_multiple_files", "write_file", "write_pdf", "edit_block",
     "create_directory", "list_directory", "move_file", "get_file_info", "start_search",
     "get_more_search_results", "stop_search", "list_searches", "start_process",
@@ -28,6 +32,77 @@ PROCESS_LIST_TOOLS = ALIASED_TOOLS | {"list_processes"}
 PROCESS_LIST_IMPORT_TOOLS = ALIASED_IMPORT_TOOLS | {"list_processes"}
 VPS_REGISTRATION_TOOL = "connect_original_vps_project"
 WINDOWS_REGISTRATION_TOOL = "connect_original_windows_project"
+RECOVERY_TOOL = "hermes_get_cached_result"
+RECOVERY_SCHEMA = {"name": RECOVERY_TOOL,
+                   "description": "Internal owner-bound read of a recent operation result; never re-executes it.",
+                   "inputSchema": {"type": "object", "properties": {"operationId": {"type": "string"}},
+                                   "required": ["operationId"], "additionalProperties": False}}
+RESULT_CACHE_SECONDS = 15 * 60
+RESULT_CACHE_ITEMS = 64
+RESULT_CACHE_BYTES = 60 * 1024
+RECOVERABLE_CALL_VERSION = 'hermes-recovery-v1'
+
+
+class PersonalResultCache:
+    """Per-worker, memory-only bounded results; the transport validates each result."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._condition = threading.Condition()
+        self._items: OrderedDict[str, tuple[float, str]] = OrderedDict()
+        self._closed = False
+        self._thread = threading.Thread(target=self._expire, daemon=True, name="hermes-result-expiry")
+        self._thread.start()
+
+    def _purge(self) -> None:
+        now = self._clock()
+        for ident, (expiry, _) in list(self._items.items()):
+            if expiry <= now:
+                del self._items[ident]
+
+    def _expire(self) -> None:
+        with self._condition:
+            while not self._closed:
+                self._purge()
+                wait = max(0.0, min(item[0] for item in self._items.values()) - self._clock()) if self._items else None
+                self._condition.wait(wait)
+
+    def record(self, ident: str, result: dict) -> bool:
+        try:
+            if type(ident) is not str or OPERATION_ID.fullmatch(ident) is None or type(result) is not dict:
+                return False
+            encoded = json.dumps(result, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+            if len(encoded.encode("ascii")) > RESULT_CACHE_BYTES:
+                return False
+            with self._condition:
+                if self._closed:
+                    return False
+                self._purge()
+                self._items.pop(ident, None)
+                while len(self._items) >= RESULT_CACHE_ITEMS:
+                    self._items.popitem(last=False)
+                self._items[ident] = (self._clock() + RESULT_CACHE_SECONDS, encoded)
+                self._condition.notify()
+            return True
+        except Exception:
+            return False
+
+    def get(self, ident: str) -> dict | None:
+        if type(ident) is not str or OPERATION_ID.fullmatch(ident) is None:
+            return None
+        with self._condition:
+            if self._closed:
+                return None
+            self._purge()
+            value = self._items.get(ident)
+            return json.loads(value[1]) if value is not None else None
+
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._items.clear()
+            self._condition.notify_all()
+        self._thread.join(timeout=1)
 
 
 class PersonalTransportDenied(ValueError):
@@ -69,7 +144,8 @@ def _active(check: Callable[[], bool]) -> None:
 def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 connector: Callable[..., Any], dispatch: Callable[[str, dict], dict],
                 is_active: Callable[[], bool], claim_call: Callable[[str], bool],
-                target: str = 'windows', reload_pending: Callable[[], bool] | None = None) -> str:
+                target: str = 'windows', reload_pending: Callable[[], bool] | None = None,
+                result_cache: PersonalResultCache | None = None) -> str:
     """Run one authenticated session with durable pre-dispatch call claims.
 
     The owner-status callback, local target and claim journal must be
@@ -98,6 +174,10 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
             allowed_tool_sets += tuple(group | extra for group in base for extra in (
                 {VPS_REGISTRATION_TOOL}, {WINDOWS_REGISTRATION_TOOL},
                 {VPS_REGISTRATION_TOOL, WINDOWS_REGISTRATION_TOOL}))
+        if result_cache is not None:
+            if not isinstance(result_cache, PersonalResultCache):
+                raise ValueError()
+            allowed_tool_sets += tuple(group | {RECOVERY_TOOL} for group in allowed_tool_sets)
         if (arch not in ('x64', 'arm64') or type(device_id) is not str or pattern.fullmatch(device_id) is None
             or type(bearer) is not str or TOKEN.fullmatch(bearer) is None
             or type(tools) is not list
@@ -156,14 +236,26 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     raise ValueError()
                 seen.add(ident)
                 _active(is_active)
-                result = dispatch(name, args)
-                _active(is_active)
+                if name == RECOVERY_TOOL:
+                    if (result_cache is None or set(args) != {'operationId'} or
+                            type(args.get('operationId')) is not str or OPERATION_ID.fullmatch(args['operationId']) is None):
+                        raise ValueError()
+                    recovered = result_cache.get(args['operationId'])
+                    body = {'status': 'found', 'result': recovered} if recovered is not None else {'status': 'unavailable'}
+                    result = {'content': [{'type': 'text', 'text': json.dumps(body, ensure_ascii=True, separators=(',', ':'))}]}
+                else:
+                    result = dispatch(name, args)
                 if type(result) is not dict or type(result.get("content")) is not list:
                     raise ValueError()
                 raw = json.dumps({"type": "result", "id": ident, "result": result},
                                  separators=(",", ":"), ensure_ascii=True, allow_nan=False)
                 if len(raw.encode("ascii")) > MAX_FRAME or bearer in raw:
                     raise ValueError()
+                client = message.get('client')
+                if (result_cache is not None and name != RECOVERY_TOOL and type(client) is dict
+                        and client.get('version') == RECOVERABLE_CALL_VERSION):
+                    result_cache.record(ident, result)
+                _active(is_active)
                 ws.send(raw)
                 # Emit the result of a committed local config change before
                 # closing this worker and reloading the updated scope.

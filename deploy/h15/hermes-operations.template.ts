@@ -16,12 +16,15 @@ const MAX_OWNER_CACHED_RESULTS = 64;
 const MAX_RESULT_BYTES = 64 * 1024;
 const MAX_ARGS_BYTES = 128 * 1024;
 const MAX_RUNNING_PER_DEVICE = 4;
+const RECOVERY_TOOL = 'hermes_get_cached_result';
+const RECOVERY_RETRY_MS = 15_000;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 type Row = {id:string; owner_id:string; device_id:string; grant_hash:string;
   state:string; tool:string|null; created_at:number; updated_at:number};
 type Cached = {owner:string; expires:number; value:unknown; timer:NodeJS.Timeout};
 const initialized = new WeakSet<SqliteStore>();
 const resultStores = new WeakMap<SqliteStore, Map<string,Cached>>();
+const recoveryStores = new WeakMap<SqliteStore, Map<string,number>>();
 function resultStore(store:SqliteStore):Map<string,Cached> {
   let cache = resultStores.get(store);
   if (!cache) { cache = new Map(); resultStores.set(store,cache); }
@@ -30,6 +33,16 @@ function resultStore(store:SqliteStore):Map<string,Cached> {
 function evict(cache:Map<string,Cached>, id:string):void {
   const item = cache.get(id);
   if (item) { clearTimeout(item.timer); cache.delete(id); }
+}
+function remember(store:SqliteStore, id:string, owner:string, serialized:string):void {
+  if (Buffer.byteLength(serialized,'utf8') > MAX_RESULT_BYTES) return;
+  const cache = resultStore(store);
+  const owned = [...cache].filter(([,value]) => value.owner === owner);
+  if (owned.length >= MAX_OWNER_CACHED_RESULTS) evict(cache,owned[0][0]);
+  if (cache.size >= MAX_CACHED_RESULTS) evict(cache,cache.keys().next().value as string);
+  const timer = setTimeout(() => cache.delete(id),RESULT_MS);
+  timer.unref();
+  cache.set(id,{owner,expires:Date.now()+RESULT_MS,value:JSON.parse(serialized),timer});
 }
 type Invoke = (hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, tool:string,
   args:Record<string,unknown>, opts:{timeoutMs:number;requestId:string}) => Promise<InvokeOutcome>;
@@ -65,6 +78,8 @@ function clean(store:SqliteStore, now:number):void {
   store.db.prepare("DELETE FROM hermes_remote_calls WHERE state!='running' AND updated_at<?").run(now-RETENTION_MS);
   const cache = resultStore(store);
   for (const [id,value] of cache) if (value.expires <= now) evict(cache,id);
+  const recoveries = recoveryStores.get(store);
+  if (recoveries) for (const [id,next] of recoveries) if (next + RETENTION_MS < now) recoveries.delete(id);
 }
 function hashGrant(value:string):string { return createHash('sha256').update(value).digest('hex'); }
 function visible(store:SqliteStore, row:Row|undefined, owner:string):row is Row {
@@ -83,6 +98,46 @@ function inputObject(value:unknown, keys:string[]):Record<string,unknown>|null {
 function view(row:Row):Record<string,unknown> {
   return {operationId:row.id,deviceId:row.device_id,state:row.state,tool:row.tool,
     created_at_ms:row.created_at,updated_at_ms:row.updated_at};
+}
+function recover(row:Row, hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, now:number):boolean {
+  const owner = ctx.userId;
+  const grant = store.getDevice(row.device_id), dev = hub.get(row.device_id);
+  const profile = /^h454-win-personal-[0-9a-f]{32}$/.test(row.device_id)
+    ? {name:'H454 Windows personal Commander',platform:'win32'}
+    : /^h454-linux-personal-hermes-[0-9a-f]{32}$/.test(row.device_id)
+      ? {name:'H454 Hermes VPS personal Commander',platform:'linux'}
+      : /^h454-linux-personal-yfc-[0-9a-f]{32}$/.test(row.device_id)
+        ? {name:'H454 YFC VPS personal Commander',platform:'linux'} : null;
+  if (!profile || !visible(store,row,owner) || !grant || !dev || dev.ownerId !== owner ||
+      grant.name !== profile.name || grant.platform !== profile.platform || dev.info.deviceId !== row.device_id ||
+      dev.info.name !== profile.name || dev.info.platform !== profile.platform ||
+      !['x64','arm64'].includes(dev.info.arch) ||
+      (dev.socket as typeof dev.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== grant.token_hash ||
+      !dev.tools.some(tool=>tool.name === RECOVERY_TOOL)) return false;
+  let pending = recoveryStores.get(store);
+  if (!pending) { pending = new Map(); recoveryStores.set(store,pending); }
+  if ((pending.get(row.id) ?? 0) > now) return false;
+  // The read-only lookup gets its own device claim and never repeats the effect.
+  pending.set(row.id,now + RECOVERY_RETRY_MS);
+  void hub.call(row.device_id,RECOVERY_TOOL,{operationId:row.id},{timeoutMs:8000}).then(reply => {
+    if (reply.isError || !Array.isArray(reply.content) || reply.content.length !== 1 ||
+        reply.content[0].type !== 'text' || typeof reply.content[0].text !== 'string' ||
+        Buffer.byteLength(reply.content[0].text,'utf8') > MAX_RESULT_BYTES * 8) return;
+    const body = JSON.parse(reply.content[0].text) as Record<string,unknown>;
+    if (!body || body.status !== 'found' || !body.result || typeof body.result !== 'object' || Array.isArray(body.result)) return;
+    const result = body.result as {content?:unknown;isError?:unknown};
+    if (!Array.isArray(result.content) || (result.isError !== undefined && typeof result.isError !== 'boolean')) return;
+    const serialized = JSON.stringify(result);
+    if (Buffer.byteLength(serialized,'utf8') > MAX_RESULT_BYTES || !visible(store,get(store,row.id),owner)) return;
+    const unknown = result.isError === true && result.content.some(item => item && typeof item === 'object' &&
+      (item as Record<string,unknown>).type === 'text' &&
+      (item as Record<string,unknown>).text === 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY');
+    const state = unknown ? 'unknown' : result.isError === true ? 'error' : 'success';
+    const saved = store.db.prepare("UPDATE hermes_remote_calls SET state=?,updated_at=? WHERE id=? AND owner_id=? AND state='unknown'")
+      .run(state,Date.now(),row.id,owner);
+    if (saved.changes === 1) remember(store,row.id,owner,serialized);
+  }).catch(() => { /* Missing or untrusted results stay unknown. */ });
+  return true;
 }
 export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:SqliteStore,
     ctx:InvokeContext, invoke:Invoke):Record<string,unknown> {
@@ -129,7 +184,9 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
   if (name === 'get_tool_result') {
     const cached = resultStore(store).get(id);
     const available = !!cached && cached.owner === ctx.userId && cached.expires > now;
+    const recoveryRequested = row.state === 'unknown' && !available && recover(row,hub,store,ctx,now);
     return {status:'ok',...view(row),result_available:available,do_not_retry:row.state !== 'waiting',
+      ...(row.state === 'unknown' && !available ? {recovery_requested:recoveryRequested} : {}),
       ...(available ? {result:cached.value} : {}),
       ...(!available && (row.state === 'success' || row.state === 'error')
         ? {result_unavailable_reason:'expired_oversize_evicted_or_relay_restart_do_not_retry'} : {})};
@@ -181,13 +238,7 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
       const saved = store.db.prepare("UPDATE hermes_remote_calls SET state=?,updated_at=? WHERE id=? AND owner_id=? AND state='running'")
         .run(state,Date.now(),id,principal.userId);
       if (saved.changes === 1 && serialized !== undefined && Buffer.byteLength(serialized,'utf8') <= MAX_RESULT_BYTES) {
-        const cache = resultStore(store);
-        const owned = [...cache].filter(([,value]) => value.owner === principal.userId);
-        if (owned.length >= MAX_OWNER_CACHED_RESULTS) evict(cache,owned[0][0]);
-        if (cache.size >= MAX_CACHED_RESULTS) evict(cache,cache.keys().next().value as string);
-        const timer = setTimeout(() => cache.delete(id),RESULT_MS);
-        timer.unref();
-        cache.set(id,{owner:principal.userId,expires:Date.now()+RESULT_MS,value:JSON.parse(serialized),timer});
+        remember(store,id,principal.userId,serialized);
       }
     }).catch(() => {
       try { store.db.prepare("UPDATE hermes_remote_calls SET state='unknown',updated_at=? WHERE id=? AND owner_id=? AND state='running'")

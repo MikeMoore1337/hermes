@@ -31,6 +31,16 @@ Relay restart drops cached bodies and marks in-flight calls `unknown`. These
 limits are not ChatGPT or Codex quotas. A deployment requires the separate
 exact-SHA approval, database backup/migration review and rollback plan.
 
+For personal devices, the same worker keeps up to 64 results of explicitly
+reserved recoverable calls in memory for up to 15 minutes, with a 60 KiB
+per-result bound. Ordinary direct tool calls are not retained in this cache.
+After a device reconnects,
+`get_tool_result` can request a read-only lookup by the original operation ID;
+it never repeats the operation. A later poll can return the recovered result.
+If the worker restarted, the entry expired, or its size exceeded the bound,
+the result remains `unknown`. Owner/device grant and live-socket checks still
+apply. No result body is written to the replay journal or SQLite.
+
 `get_recent_tool_calls` is a filtered view of the latest 100 existing audit
 entries for currently owned devices; it is not the operation result store.
 The three local support tools use fixed troubleshooting articles and record

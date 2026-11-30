@@ -17,7 +17,7 @@ const { DeviceHub } = await import(pathToFileURL(path.join(root, 'packages/relay
 const pinned = pinnedToolCatalog();
 const pinnedNames = new Set(pinned.map(t => t.name));
 if (!['read_file', 'write_file', 'start_process'].every(t => pinnedNames.has(t)) ||
-    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec'].some(t => pinnedNames.has(t)) ||
+    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result'].some(t => pinnedNames.has(t)) ||
     pinned.some(t => !t.inputSchema || typeof t.inputSchema !== 'object')) {
   throw Error('CHATGPT_PRE_PAIR_STABLE_TOOLS_INVALID');
 }
@@ -34,7 +34,7 @@ const device = {
   tools: [
     'get_config', 'get_recent_tool_calls', 'set_config_value',
     'send_file_transfer', 'start_process', 'read_file', 'write_file',
-    'unexpected_future_exec'
+    'unexpected_future_exec', 'hermes_get_cached_result'
   ].map((name) => ({
     name, description: name, inputSchema: { type: 'object', properties: {} },
   })),
@@ -60,7 +60,7 @@ const ctx = { userId: 'test-owner', clientId: 'test-client' };
 const listed = new Set(liveTools(hub, store, ctx.userId).tools.map((t) => t.name));
 for (const name of [
   'get_config', 'get_recent_tool_calls', 'set_config_value',
-  'send_file_transfer', 'unexpected_future_exec',
+  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result',
 ]) {
   if (listed.has(name) || isPermittedRemoteTool(name, {})) throw Error('UNSAFE_TOOL_ADVERTISED:' + name);
   const before = forwarded;
@@ -330,6 +330,34 @@ try {
     if (resumed.isError || resumedValue.state !== 'success' ||
         resumedValue.result?.content?.[0]?.text !== 'RESULT_AFTER_CLIENT_DISCONNECT')
       throw Error('OPERATION_CLIENT_RECONNECT_RESULT_FAILED');
+    const personalId='h454-win-personal-' + 'a'.repeat(32);
+    const personalGrant={device_id:personalId,user_id:ctx.userId,token_hash:'ci-personal-hash',
+      paused:false,name:'H454 Windows personal Commander',platform:'win32'};
+    const personalDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:personalGrant.token_hash},
+      info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64'},
+      tools:['write_file','hermes_get_cached_result'].map(name=>({name}))};
+    hub.get=id=>id === personalId ? personalDevice : id === 'd-test' ? device : undefined;
+    store.getDevice=id=>id === personalId ? personalGrant : id === 'd-test' ? grant : {user_id:'another-owner'};
+    let writes=0, lookups=0;
+    hub.call=async (_id,name,args)=>{
+      if (name === 'write_file') { writes++; throw Error('DEVICE_DISCONNECTED'); }
+      if (name === 'hermes_get_cached_result') {
+        lookups++;
+        return {content:[{type:'text',text:JSON.stringify({status:'found',result:{content:[{type:'text',text:'RECOVERED_SYNTHETIC_RESULT'}]}})}]};
+      }
+      throw Error('UNEXPECTED_DEVICE_CALL');
+    };
+    const lost=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:personalId}})).content[0].text);
+    const launched=await nextClient.callTool({name:'start_remote_tool_call',arguments:{operationId:lost.operationId,
+      tool:'write_file',arguments:{path:'fixture',content:'fixture'}}});
+    if (launched.isError) throw Error('OPERATION_DEVICE_DISCONNECT_START_FAILED');
+    await new Promise(resolve=>setImmediate(resolve));
+    const requested=JSON.parse((await nextClient.callTool({name:'get_tool_result',arguments:{operationId:lost.operationId}})).content[0].text);
+    if (requested.state !== 'unknown' || !requested.recovery_requested) throw Error('OPERATION_RECOVERY_NOT_REQUESTED');
+    await new Promise(resolve=>setImmediate(resolve));
+    const recovered=JSON.parse((await nextClient.callTool({name:'get_tool_result',arguments:{operationId:lost.operationId}})).content[0].text);
+    if (recovered.state !== 'success' || recovered.result?.content?.[0]?.text !== 'RECOVERED_SYNTHETIC_RESULT' ||
+        writes !== 1 || lookups !== 1) throw Error('OPERATION_DEVICE_RECONNECT_RESULT_FAILED');
   } finally { await nextClient.close(); await nextServer.close(); }
 } finally {
   await client.close();

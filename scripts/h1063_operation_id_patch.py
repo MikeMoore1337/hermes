@@ -66,8 +66,9 @@ HUB_ID_PATCH = """    if (opts.requestId !== undefined && !/^[0-9a-f]{8}-[0-9a-f
       return Promise.reject(new Error('INVALID_REQUEST_ID'));
     const id = opts.requestId ?? randomUUID();
     if (this.pending.has(id)) return Promise.reject(new Error('DUPLICATE_REQUEST_ID'));"""
-INVOKE_CALL = 'timeoutMs: opts.timeoutMs });'
-INVOKE_CALL_PATCH = 'timeoutMs: opts.timeoutMs, requestId: opts.requestId });'
+INVOKE_CALL = 'client: { name: ctx.clientId }, timeoutMs: opts.timeoutMs });'
+INVOKE_CALL_PATCH = ("client: { name: ctx.clientId, version: opts.requestId ? 'hermes-recovery-v1' : undefined }, "
+                     'timeoutMs: opts.timeoutMs, requestId: opts.requestId });')
 
 
 def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> None:
