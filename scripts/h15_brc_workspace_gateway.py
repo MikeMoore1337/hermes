@@ -12,7 +12,7 @@ BASE = Path("packages/relay/src/mcp")
 IMP = "import { pinnedToolCatalog } from './hermes-tool-catalog.js';"
 LIST = "      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) }))] };"
 CALL = "    const out = await invokeTool(hub, store, ctx, name, args as Record<string, unknown> | undefined);"
-NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, OBSERVABILITY_TOOLS, usageSnapshot, viewerIdentity, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
+NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, OBSERVABILITY_TOOLS, usageSnapshot, viewerIdentity, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, preferPersonalWorkspace, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
 SUPPORT_IMPORT = "import { SUPPORT_TOOLS, supportAction } from './hermes-support.js';"
 OPERATION_IMPORT = "import { OPERATION_TOOLS, operationAction, readPersonalConfig } from './hermes-operations.js';"
 NEWLIST = ("      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) })),\n"
@@ -33,6 +33,10 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
         result = await addDiscoveredWorkspaces(result, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
         result = await addDiscoveredPersonalWorkspaces(result, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
       }
+      if (name === 'resolve_workspace' && ((result.status === 'resolved' && result.scope === 'sandbox') ||
+          (result.status === 'refused' && ['unknown_workspace','owner_device_unavailable'].includes(String(result.reason))))) {
+        result = (await preferPersonalWorkspace(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input))) ?? result;
+      }
       if (name === 'resolve_workspace' && result.status === 'refused' && result.reason === 'unknown_workspace') {
         result = await personalWindowsProjectAction(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
       }
@@ -41,7 +45,11 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
       }
       if (name === 'connect_sandbox_project' || (name === 'resolve_workspace'
           && result.status === 'refused' && result.reason === 'unknown_workspace')) {
-        result = await sandboxProjectAction(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
+        const sandboxArgs = name === 'resolve_workspace' && args && typeof args === 'object' && !Array.isArray(args)
+          && Object.keys(args).length === 1 && typeof (args as Record<string, unknown>).project === 'string'
+          && ((args as Record<string, unknown>).project as string).endsWith('-sandbox')
+          ? {project:((args as Record<string, unknown>).project as string).slice(0,-'-sandbox'.length)} : args;
+        result = await sandboxProjectAction(sandboxArgs, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
       }
       return { content: [{ type: 'text', text: JSON.stringify(result) }],
                isError: result.status === 'refused' || result.status === 'failed' || result.status === 'busy' || result.status === 'unknown' };
@@ -110,7 +118,8 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     if "hermes-workspaces.js" in original:
         raise AuditError("already_patched")
     template_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-workspaces.template.ts"
-    if template_file.is_symlink() or not template_file.is_file() or template_file.stat().st_size > 49152:
+    # Retain a fixed source bound while accommodating personal-first routing.
+    if template_file.is_symlink() or not template_file.is_file() or template_file.stat().st_size > 57344:
         raise AuditError("unsafe_workspace_template")
     template = template_file.read_text(encoding="utf-8")
     support_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-support.template.ts"
@@ -142,7 +151,7 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     code = code.replace("__HERMES_SANDBOX_HELPER__", json.dumps(helper))
     patched = (original.replace(IMP, IMP + "\n" + NEWIMP + "\n" + SUPPORT_IMPORT + "\n" + OPERATION_IMPORT)
                .replace(LIST, NEWLIST).replace(CALL, NEWCALL + CALL))
-    if patched == original or patched.count("name === 'resolve_workspace'") != 4:
+    if patched == original or patched.count("name === 'resolve_workspace'") != 6:
         raise AuditError("patch_failed")
     mod.write_text(code, encoding="utf-8")
     support.write_text(support_code, encoding="utf-8")

@@ -269,6 +269,7 @@ assert.equal((await api.discoveredPersonalWorkspaceAction({project:'project-14-w
 const personalDevices=[personal,hermesOriginal,yfcOriginal], discoveryCalls=[];
 const discoveryInvoke=async(tool,args)=>{
  discoveryCalls.push({tool,args});
+ if(tool==='get_file_info') return {ok:true,result:{content:[{type:'text',text:'isDirectory: true'}]}};
  const text=args.deviceId===personal.deviceId ? winEnv(winRoots)
    : args.deviceId===hermesOriginal.deviceId ? 'Process started with PID 9 (shell: /bin/sh)\\nInitial output:\\nH454_ROOTS=2|/workspace|/projects/demo|||\\n'
    : 'Process started with PID 10 (shell: /bin/sh)\\nInitial output:\\nH454_ROOTS=2|/workspace|/projects/coach|||\\n';
@@ -281,6 +282,37 @@ for (const expected of ['financial-horizon-windows-original','hermes-windows-ori
  assert.ok(personalDiscovered.workspaces.find(w=>w.name===expected),expected);
 assert.equal(discoveryCalls.length,3);
 assert.equal(discoveryCalls.find(call=>call.args.deviceId===personal.deviceId).args.command,'set GIT_CONFIG');
+const preferred=await api.preferPersonalWorkspace({project:'fh'},personalDevices,discoveryInvoke);
+assert.equal(preferred.status,'resolved'); assert.equal(preferred.root,'D:\\\\Pet-projects\\\\financial-horizon');
+assert.equal(preferred.scope,'native-personal'); assert.equal(preferred.git_verified,false);
+assert.equal(preferred.verification_required_before_write,true);
+assert.equal((await api.preferPersonalWorkspace({project:'YFC'},personalDevices,discoveryInvoke)).root,
+ 'D:\\\\Pet-projects\\\\your-fitness-coach');
+assert.equal((await api.preferPersonalWorkspace({project:'demo'},personalDevices,discoveryInvoke)).root,'/projects/demo');
+assert.equal(await api.preferPersonalWorkspace({project:'financial-horizon-sandbox'},personalDevices,discoveryInvoke),null);
+assert.equal(api.resolveApprovedWorkspace({project:'fh-sandbox'},[win,personal]).scope,'sandbox');
+assert.equal(await api.preferPersonalWorkspace({project:'hermes-vps-dev'},personalDevices,discoveryInvoke),null);
+assert.equal((await api.preferPersonalWorkspace({project:'fh'},[win],discoveryInvoke)).reason,
+ 'personal_device_unavailable_use_explicit_sandbox');
+assert.equal((await api.preferPersonalWorkspace({project:'fh'},[{...personal,online:false}],discoveryInvoke)).reason,
+ 'personal_device_unavailable_use_explicit_sandbox');
+assert.equal((await api.preferPersonalWorkspace({project:'fh'},[personal,{...personal}],discoveryInvoke)).reason,
+ 'personal_discovery_unavailable');
+assert.equal((await api.preferPersonalWorkspace({project:'fh'},[{...personal,deviceId:'invalid'}],discoveryInvoke)).reason,
+ 'personal_discovery_unavailable');
+const missingDirectory=async(tool,args)=>tool==='get_file_info' ? {ok:false} : discoveryInvoke(tool,args);
+assert.equal((await api.preferPersonalWorkspace({project:'fh'},personalDevices,missingDirectory)).reason,'personal_project_unavailable');
+assert.equal((await api.preferPersonalWorkspace({project:'not-configured'},personalDevices,discoveryInvoke)).reason,
+ 'personal_project_unavailable_use_explicit_sandbox');
+const duplicateInvoke=async(tool,args)=> args.deviceId===yfcOriginal.deviceId
+ ? {ok:true,result:{content:[{type:'text',text:'H454_ROOTS=2|/workspace|/projects/demo|||\\n'}]}}
+ : discoveryInvoke(tool,args);
+const ambiguous=await api.preferPersonalWorkspace({project:'demo'},personalDevices,duplicateInvoke);
+assert.equal(ambiguous.reason,'ambiguous_personal_workspace'); assert.equal(ambiguous.candidates.length,2);
+const incompleteInvoke=async(tool,args)=>args.deviceId===yfcOriginal.deviceId
+ ? {ok:false} : discoveryInvoke(tool,args);
+assert.equal((await api.preferPersonalWorkspace({project:'fh'},personalDevices,incompleteInvoke)).reason,
+ 'personal_discovery_unavailable');
 let dynamic=await api.discoveredPersonalWorkspaceAction({project:'financial-horizon-windows'},personalDevices,discoveryInvoke);
 assert.equal(dynamic.root,'D:\\\\Pet-projects\\\\financial-horizon'); assert.equal(dynamic.git_verified,false);
 dynamic=await api.discoveredPersonalWorkspaceAction({project:'demo-hermes-vps'},personalDevices,discoveryInvoke);

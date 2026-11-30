@@ -81,6 +81,18 @@ sanctioned roots, per-command Git safe.directory handling and remaining gates.
 
 ## Workspace registry and trust boundaries
 
+The Stage 2B candidate changes unqualified project lookup: it inspects the
+currently connected, approved personal devices and prefers a unique matching
+original root, then verifies that the root is a directory. Multiple matches,
+an unavailable discovery response or a missing original are refused instead
+of silently choosing a sandbox. An offline personal device is not searched;
+an explicit device-qualified name can select among available devices. Use
+`<project>-sandbox` (for example `fh-sandbox`) to select the existing
+sandbox intentionally. Existing clients that relied on an unqualified name
+selecting a sandbox must use that suffix. The returned original root does not
+prove Git origin, branch, HEAD, writable permission or a clean tree. This is
+source/CI behavior only until a separately approved runtime release is tested.
+
 `deploy/h15/workspace-registry.json` now allowlists five public sandbox clones (fifth added 2026-11-08):
 Hermes (`main`), YFC (`master`), Second Brain (`main`) and
 AI Development Toolkit (`main`). The native relay tools resolve aliases

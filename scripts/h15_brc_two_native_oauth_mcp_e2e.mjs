@@ -142,11 +142,11 @@ must(workspaceList.isError !== true && workspaceCatalog.status === 'catalog' &&
        w.deviceId === 'ci-native-one' && w.device_status === 'online'),
      'H15_OWNER_SCOPED_WORKSPACE_CATALOG_OVER_OAUTH_MCP');
 for (const [alias, expected] of [
-  ['YFC', 'your-fitness-coach'],
-  ['toolkit', 'ai-development-toolkit'],
-  ['second brain', 'second-brain'],
-  ['hermes', 'hermes'],
-  ['fh', 'financial-horizon'],
+  ['YFC-sandbox', 'your-fitness-coach'],
+  ['toolkit-sandbox', 'ai-development-toolkit'],
+  ['second brain-sandbox', 'second-brain'],
+  ['hermes-sandbox', 'hermes'],
+  ['fh-sandbox', 'financial-horizon'],
 ]) {
   const result = await call('resolve_workspace', { project: alias });
   const resolved = JSON.parse(result.content?.[0]?.text ?? '{}');
@@ -156,6 +156,9 @@ for (const [alias, expected] of [
        resolved.verification_required_before_write === true,
        'H15_OAUTH_MCP_RESOLVE_' + expected.toUpperCase().replaceAll('-', '_'));
 }
+const noOriginal = await call('resolve_workspace', {project:'fh'});
+must(noOriginal.isError === true && JSON.parse(noOriginal.content?.[0]?.text ?? '{}').reason ===
+     'personal_device_unavailable_use_explicit_sandbox', 'H15_NO_SILENT_SANDBOX_FALLBACK');
 for (const args of [
   { project: '../../host-private' },
   { project: 'YFC', deviceId: 'ci-native-two' },
@@ -271,7 +274,7 @@ must(unaffected.isError !== true && JSON.stringify(unaffected).includes('real-ci
      'TWO_NATIVE_OTHER_DEVICE_UNAFFECTED');
 
 // Pausing the unrelated VPS agent must not alter the selected Windows workspace.
-const stillOnline = await call('resolve_workspace', { project: 'YFC' });
+const stillOnline = await call('resolve_workspace', { project: 'YFC-sandbox' });
 must(stillOnline.isError !== true &&
      JSON.parse(stillOnline.content?.[0]?.text ?? '{}').deviceId === 'ci-native-one',
      'H15_OWNER_WORKSPACE_UNRELATED_DEVICE_PAUSE_UNAFFECTED');
@@ -289,7 +292,7 @@ const pauseWindows = await fetch(base + '/admin/device', {
   body: form({ device_id: 'ci-native-one', action: 'pause' }),
 });
 must(pauseWindows.status === 302, 'H15_WORKSPACE_DEVICE_OWNER_PAUSE_APPLIED');
-const stoppedWorkspace = await call('resolve_workspace', { project: 'YFC' });
+const stoppedWorkspace = await call('resolve_workspace', { project: 'YFC-sandbox' });
 must(stoppedWorkspace.isError === true &&
      JSON.parse(stoppedWorkspace.content?.[0]?.text ?? '{}').reason === 'owner_device_unavailable',
      'H15_WORKSPACE_PAUSED_OWNER_DEVICE_REFUSED');

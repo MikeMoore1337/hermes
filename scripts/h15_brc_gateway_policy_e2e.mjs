@@ -397,6 +397,47 @@ try {
     if (!configDenied.isError) throw Error('UNTRUSTED_CONFIG_READ_ACCEPTED');
     const direct=await nextClient.callTool({name:'hermes_inspect_personal_config',arguments:{deviceId:personalId}});
     if (!direct.isError) throw Error('PRIVATE_CONFIG_TOOL_EXPOSED');
+    // Exercise unqualified project routing through the real MCP handler with
+    // a personal device and no sandbox. Roots and replies are synthetic.
+    hub.list=()=>[{deviceId:personalId}];
+    store.listDevices=()=>[personalGrant];
+    personalDevice.tools.push({name:'start_process'},{name:'get_file_info'});
+    const projectCalls=[];
+    hub.call=async (_id,name,args)=>{
+      projectCalls.push({name,args});
+      if (name==='start_process') return {content:[{type:'text',text:
+        'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=safe.directory\nGIT_CONFIG_VALUE_0=D:/Pet-projects/yfc-dev\n'+
+        'GIT_CONFIG_KEY_1=safe.directory\nGIT_CONFIG_VALUE_1=D:/Pet-projects/financial-horizon\n'}]};
+      if (name==='get_file_info') return {content:[{type:'text',text:'isDirectory: true'}]};
+      throw Error('UNEXPECTED_PROJECT_CALL');
+    };
+    const resolved=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'fh'}});
+    const project=JSON.parse(resolved.content[0].text);
+    if (resolved.isError || project.scope!=='native-personal' ||
+        project.root!=='D:\\Pet-projects\\financial-horizon' || project.git_verified!==false ||
+        project.verification_required_before_write!==true ||
+        projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info')
+      throw Error('PERSONAL_FIRST_PROJECT_ROUTING_FAILED');
+    const missing=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'hermes'}});
+    if (!missing.isError || JSON.parse(missing.content[0].text).reason!=='personal_project_unavailable_use_explicit_sandbox')
+      throw Error('PERSONAL_FIRST_SILENT_SANDBOX_FALLBACK');
+    const sandboxId='h15-win-'+'b'.repeat(12);
+    const sandboxGrant={device_id:sandboxId,user_id:ctx.userId,token_hash:'sandbox-hash',paused:false,
+      name:'H15 Windows permanent sandbox',platform:'linux/docker'};
+    store.listDevices=()=>[personalGrant,sandboxGrant];
+    hub.list=()=>[{deviceId:personalId},{deviceId:sandboxId}];
+    const beforeExplicit=projectCalls.length;
+    const sandbox=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'fh-sandbox'}});
+    const sandboxResult=JSON.parse(sandbox.content[0].text);
+    if (sandbox.isError || sandboxResult.scope!=='sandbox' || sandboxResult.deviceId!==sandboxId ||
+        projectCalls.length!==beforeExplicit) throw Error('EXPLICIT_SANDBOX_ROUTING_FAILED');
+    const preferredAgain=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'fh'}});
+    if (preferredAgain.isError || JSON.parse(preferredAgain.content[0].text).deviceId!==personalId)
+      throw Error('PERSONAL_FIRST_WITH_SANDBOX_FAILED');
+    store.listDevices=()=>[sandboxGrant]; hub.list=()=>[{deviceId:sandboxId}];
+    const noPersonal=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'fh'}});
+    if (!noPersonal.isError || JSON.parse(noPersonal.content[0].text).reason!==
+        'personal_device_unavailable_use_explicit_sandbox') throw Error('NO_PERSONAL_SILENT_FALLBACK');
   } finally { await nextClient.close(); await nextServer.close(); }
 } finally {
   await client.close();

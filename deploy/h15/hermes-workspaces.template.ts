@@ -140,7 +140,7 @@ export const LIST_WORKSPACES_TOOL = {
 };
 export const RESOLVE_WORKSPACE_TOOL = {
   name: 'resolve_workspace',
-  description: 'Find an approved project by name. Original aliases use <project>-windows, <project>-hermes-vps, or <project>-yfc-vps; VPS dev aliases are sandbox copies. Check Git before writing.',
+  description: 'Find an approved project by name. A unique discovered personal original is preferred; use <project>-sandbox for an explicit sandbox copy, or <project>-windows, <project>-hermes-vps, or <project>-yfc-vps to select a device. Check Git before writing.',
   inputSchema: { type: 'object', properties: {
     project: { type: 'string', minLength: 1, maxLength: 100 } },
     required: ['project'], additionalProperties: false },
@@ -332,7 +332,7 @@ export function listApprovedWorkspaces(devices: unknown) {
     return { schema: 1, status: 'not_connected', workspaces: [] };
   const state = isReady(d) ? 'online' : d?.paused === true ? 'paused' : 'offline';
   const workspaces: Record<string, unknown>[] = d ? WORKSPACES.map(w => ({
-    name: w.name, aliases: [...w.aliases], root: w.root, origin: w.origin,
+    name: w.name, aliases: [...w.aliases, w.name + '-sandbox'], root: w.root, origin: w.origin,
     branch: w.branch, scope: 'sandbox', device_status: state, git_verified: false,
     // Online indicates a control-plane heartbeat, not a successful remote exec.
     process_execution_verified: false,
@@ -398,7 +398,8 @@ export function resolveApprovedWorkspace(args: unknown, devices: unknown) {
       device_status:'online', git_verified:false, process_execution_verified:false,
       verification_required_before_write:true };
   }
-  const found = WORKSPACES.filter(w => w.aliases.some(a => norm(a) === norm(project)));
+  const sandboxQuery = norm(project).endsWith('-sandbox') ? norm(project).slice(0,-'-sandbox'.length) : norm(project);
+  const found = WORKSPACES.filter(w => w.aliases.some(a => norm(a) === sandboxQuery) || norm(w.name) === sandboxQuery);
   if (found.length !== 1)
     return { schema: 1, status: 'refused', reason: 'unknown_workspace' };
   const d = ownerDevice(devices);
@@ -552,6 +553,53 @@ async function discoveredPersonal(target:PersonalTarget,
     }
     return candidates;
   } catch { return null; }
+}
+
+// Resolve an unqualified project to its unique live personal root before a
+// sandbox result is used. Unknown or ambiguous discovery never guesses.
+export async function preferPersonalWorkspace(args:unknown, devices:unknown,
+  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>):Promise<Record<string,unknown>|null> {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+  const input=args as Record<string,unknown>;
+  if (Object.keys(input).length !== 1 || typeof input.project !== 'string' ||
+      input.project.length < 1 || input.project.length > 100) return null;
+  const query=norm(input.project);
+  if (/(?:-sandbox|-vps-dev|-windows|-windows-original|-hermes-vps|-hermes-vps-original|-yfc-vps|-yfc-vps-original)$/.test(query)) return null;
+  const aliases=WORKSPACES.filter(w=>w.aliases.some(alias=>norm(alias)===query) || norm(w.name)===query);
+  if (aliases.length > 1) return {schema:1,status:'refused',reason:'ambiguous_workspace'};
+  const canonical=aliases.length === 1 ? aliases[0].name : query;
+  if (!/^[a-z][a-z0-9-]{0,79}$/.test(canonical)) return null;
+  if (!Array.isArray(devices) || devices.length>25) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
+  for (const [name, matched] of [
+    [PERSONAL_NAME,personalDevice(devices)],
+    ...PERSONAL_VPS_WORKSPACES.map(w=>[w.deviceName,personalVpsDevice(devices,w.deviceName,w.deviceId)]),
+  ] as [string,Device|null][]) {
+    const count=devices.filter(d=>d && typeof d==='object' && d.name===name).length;
+    if (count>1 || (count===1 && !matched)) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
+  }
+  const targets=personalTargets(devices);
+  if (!targets.length) return {schema:1,status:'refused',reason:'personal_device_unavailable_use_explicit_sandbox'};
+  const groups=await Promise.all(targets.map(target=>discoveredPersonal(target,invoke)));
+  if (groups.some(group=>group===null)) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
+  const rows=groups.flatMap(group=>group ?? []).filter(item=>Array.isArray(item.aliases) &&
+    item.aliases.some(alias=>typeof alias==='string' &&
+      norm(alias).replace(/-(?:windows|hermes-vps|yfc-vps)(?:-original)?$/,'')===canonical));
+  if (rows.length>1) return {schema:1,status:'refused',reason:'ambiguous_personal_workspace',
+    candidates:rows.map(item=>item.name)};
+  if (rows.length===0) return {schema:1,status:'refused',reason:'personal_project_unavailable_use_explicit_sandbox'};
+  const item=rows[0];
+  try {
+    const reply=await invoke('get_file_info',{deviceId:item.deviceId,path:item.root});
+    const outer=reply as {ok?:unknown;result?:{isError?:unknown;content?:unknown}};
+    if (!outer || outer.ok!==true || !outer.result || outer.result.isError===true ||
+        !Array.isArray(outer.result.content) || outer.result.content.length!==1) throw Error();
+    const content=outer.result.content[0] as {type?:unknown;text?:unknown};
+    if (!content || content.type!=='text' || typeof content.text!=='string' || content.text.length>4096 ||
+        !/(?:^|\n)isDirectory: true(?:\r?\n|$)/.test(content.text)) throw Error();
+  } catch { return {schema:1,status:'refused',reason:'personal_project_unavailable'}; }
+  return {schema:1,status:'resolved',workspace:item.name,root:item.root,origin:null,branch:null,
+    scope:'native-personal',deviceId:item.deviceId,device_status:'online',git_verified:false,
+    process_execution_verified:false,verification_required_before_write:true};
 }
 export async function addDiscoveredPersonalWorkspaces(catalog:Record<string,unknown>, devices:unknown,
   invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>): Promise<Record<string,unknown>> {
