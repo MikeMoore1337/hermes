@@ -14,7 +14,7 @@ from device_fabric.linux_personal_sandbox import start
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe
 from device_fabric.windows_personal_commander_transport import (
-    CONFIG_SCHEMA, LOCAL_LIMITS_TOOL, PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
+    CONFIG_SCHEMA, CONFIG_SET_SCHEMA, LOCAL_LIMITS_TOOL, PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
 )
 
 
@@ -29,7 +29,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                grant_state: Callable[[], bool | None] | None = None,
                sleep: Callable[[float], None] = time.sleep,
                config_release_sha: str | None = None,
-               config_bundle_sha256: str | None = None) -> str:
+               config_bundle_sha256: str | None = None,
+               session_settings_factory: Callable[[], Any] | None = None) -> str:
     """Run one bounded session; an external supervisor may reconnect later.
 
     The supplied callbacks and arguments must come from protected local state,
@@ -47,8 +48,10 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                 (config_bundle_sha256 is not None and (type(config_bundle_sha256) is not str or
                  re.fullmatch(r'[a-f0-9]{64}', config_bundle_sha256) is None)) or
                 (grant_state is not None and not callable(grant_state)) or not callable(sleep) or
+                (session_settings_factory is not None and not callable(session_settings_factory)) or
                 is_active() is not True or verify_bundle() is not True):
             raise ValueError()
+        session_settings = session_settings_factory() if session_settings_factory is not None else None
         result_cache = PersonalResultCache()
         if additional_projects:
             process = start(project, bundle, ['/opt/commander/run'], additional_projects=additional_projects)
@@ -70,20 +73,26 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
         while True:
             try:
                 result = run_session(target=target, device_id=device_id, bearer=bearer,
-                                     tools=advertised_tools(bridge.tools) + [RECOVERY_SCHEMA, CONFIG_SCHEMA], connector=connector,
+                                     tools=advertised_tools(bridge.tools) + [RECOVERY_SCHEMA, CONFIG_SCHEMA]
+                                     + ([CONFIG_SET_SCHEMA] if session_settings is not None else []), connector=connector,
                                      dispatch=dispatch, is_active=is_active,
                                      claim_call=claim_call, result_cache=result_cache,
                                      config_roots=('/workspace', *('/projects/' + name for name, _ in additional_projects)),
                                      config_original_roots=(project, *(path for _, path in additional_projects)),
                                      config_limits=lambda: bridge.dispatch(LOCAL_LIMITS_TOOL, {}),
-                                     config_release_sha=config_release_sha, config_bundle_sha256=config_bundle_sha256)
+                                     config_release_sha=config_release_sha, config_bundle_sha256=config_bundle_sha256,
+                                     session_settings=session_settings)
             except PersonalTransportDenied:
                 if grant_state is None or dispatcher_failed:
                     raise
+                # A corrupt private settings store cannot be repaired by
+                # reconnecting the same worker or replaying a claimed call.
+                if session_settings is not None:
+                    session_settings.read()
                 result = 'disconnected'
             if grant_state is None:
                 return result
-            if result not in ('idle_timeout', 'call_budget_exhausted', 'disconnected'):
+            if result not in ('idle_timeout', 'call_budget_exhausted', 'settings_reload_requested', 'disconnected'):
                 raise ValueError()
             # Never replay a call: the durable claim remains across sessions.
             # Keep the same sandbox so a reconnect does not kill terminals.

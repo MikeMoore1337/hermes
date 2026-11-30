@@ -1,15 +1,24 @@
 """Offline personal Commander session and durable call-claim contracts."""
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from device_fabric import windows_personal_commander_transport as transport
+from device_fabric.personal_replay import PersonalReplay
+from device_fabric.personal_session_settings import PersonalSessionSettings
 
 DEVICE = "h454-win-personal-" + "a" * 32
 TOKEN = "brc_dev_" + "b" * 64
 TOOLS = [{"name": name, "description": "synthetic", "inputSchema": {"type": "object"}}
          for name in sorted(transport.TOOLS)]
 WELCOME = {"type": "welcome", "protocol": 1, "relayVersion": "test", "serverTime": 1}
+
+
+def make_settings(directory):
+    replay=PersonalReplay(directory,create=True)
+    return PersonalSessionSettings(directory,DEVICE,marker_exists=replay.contains,marker_claim=replay.claim),replay
 
 
 class Socket:
@@ -77,6 +86,132 @@ class PersonalTransportTests(unittest.TestCase):
         self.assertEqual(limits['max_calls_per_connection'],2)
         self.assertEqual(limits['idle_receive_timeout_seconds'],7)
         self.assertTrue(socket.timeouts and all(timeout == 7 for timeout in socket.timeouts))
+
+    def test_versioned_session_limit_applies_on_next_connection(self):
+        with tempfile.TemporaryDirectory(prefix='h1063-session-limit-') as temporary:
+            settings,_ = make_settings(Path(temporary).resolve())
+            tools = TOOLS + [transport.CONFIG_SCHEMA, transport.CONFIG_SET_SCHEMA]
+            socket = Socket([WELCOME,
+                {'type':'call','id':'set-1','tool':transport.CONFIG_SET_TOOL,
+                 'args':{'expected_revision':0,'value':2}},
+                {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}}])
+            common = dict(device_id=DEVICE,bearer=TOKEN,tools=tools,dispatch=lambda *_:{'content':[]},
+                          is_active=lambda:True,claim_call=lambda _:True,
+                          config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:socket,**common),'settings_reload_requested')
+            change = json.loads(socket.sent[1]['result']['content'][0]['text'])
+            self.assertEqual(change['status'],'changed')
+            self.assertEqual(change['revision'],1)
+            self.assertEqual(change['active_max_calls_per_connection'],64)
+            self.assertTrue(change['applies_after_reconnect'])
+            self.assertEqual(settings.read(),{'revision':1,'max_calls_per_connection':2,
+                                               'previous_max_calls_per_connection':64})
+            self.assertEqual(len(socket.sent),2)
+            next_socket = Socket([WELCOME,
+                {'type':'call','id':'inspect-2','tool':transport.CONFIG_TOOL,'args':{}},
+                {'type':'call','id':'write-1','tool':'write_file','args':{}},
+                {'type':'call','id':'write-2','tool':'write_file','args':{}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:next_socket,**common),
+                             'call_budget_exhausted')
+            next_config = json.loads(next_socket.sent[1]['result']['content'][0]['text'])
+            self.assertEqual(next_config['session_settings'],{'revision':1,'max_calls_per_connection':2,
+                                                               'previous_max_calls_per_connection':64})
+            self.assertEqual(next_config['transport_limits']['max_calls_per_connection'],2)
+            self.assertNotIn(transport.CONFIG_SET_TOOL,next_config['operations'])
+            self.assertEqual(len(next_socket.sent),3)
+
+    def test_stale_session_setting_does_not_change_state(self):
+        with tempfile.TemporaryDirectory(prefix='h1063-session-limit-') as temporary:
+            settings,_ = make_settings(Path(temporary).resolve())
+            settings.set_max_calls(expected_revision=0,value=3,request_id='prior')
+            socket = Socket([WELCOME,{'type':'call','id':'stale','tool':transport.CONFIG_SET_TOOL,
+                                      'args':{'expected_revision':0,'value':4}}])
+            outcome=transport.run_session(device_id=DEVICE,bearer=TOKEN,
+                tools=TOOLS + [transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA],
+                connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[]},
+                is_active=lambda:True,claim_call=lambda _:True,
+                config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            self.assertEqual(outcome,'settings_reload_requested')
+            result=socket.sent[-1]['result']
+            self.assertTrue(result['isError'])
+            self.assertEqual(json.loads(result['content'][0]['text'])['status'],'conflict')
+            self.assertEqual(settings.read(),{'revision':1,'max_calls_per_connection':3,
+                                               'previous_max_calls_per_connection':64})
+
+    def test_committed_setting_with_lost_reply_is_unknown_and_not_reexecuted(self):
+        class LostReplySocket(Socket):
+            def send(self, data):
+                frame=json.loads(data)
+                if frame.get('id') == 'lost-setting':
+                    raise OSError('synthetic disconnected client')
+                super().send(data)
+        with tempfile.TemporaryDirectory(prefix='h1063-session-limit-') as temporary:
+            directory=Path(temporary).resolve()
+            settings,replay=make_settings(directory)
+            tools=TOOLS + [transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA]
+            call={'type':'call','id':'lost-setting','tool':transport.CONFIG_SET_TOOL,
+                  'args':{'expected_revision':0,'value':3}}
+            socket=LostReplySocket([WELCOME,call])
+            common=dict(device_id=DEVICE,bearer=TOKEN,tools=tools,dispatch=lambda *_:{'content':[]},
+                        is_active=lambda:True,claim_call=replay.claim,
+                        config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            with self.assertRaises(transport.PersonalTransportDenied):
+                transport.run_session(connector=lambda *_a,**_k:socket,**common)
+            reopened=PersonalReplay(directory)
+            settings=PersonalSessionSettings(directory,DEVICE,marker_exists=reopened.contains,marker_claim=reopened.claim)
+            common['session_settings']=settings
+            common['claim_call']=reopened.claim
+            self.assertEqual(settings.read(),{'revision':1,'max_calls_per_connection':3,
+                                               'previous_max_calls_per_connection':64})
+            duplicate=Socket([WELCOME,call])
+            with self.assertRaises(transport.PersonalTransportDenied):
+                transport.run_session(connector=lambda *_a,**_k:duplicate,**common)
+            self.assertEqual(settings.read()['revision'],1)
+            retry=Socket([WELCOME,{'type':'call','id':'new-id','tool':transport.CONFIG_SET_TOOL,
+                                   'args':{'expected_revision':0,'value':3}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:retry,**common),'settings_reload_requested')
+            reply=retry.sent[-1]['result']
+            self.assertTrue(reply['isError'])
+            self.assertEqual(json.loads(reply['content'][0]['text'])['status'],'conflict')
+            self.assertEqual(settings.read()['revision'],1)
+
+    def test_uncertain_local_setting_failure_never_reports_success(self):
+        with tempfile.TemporaryDirectory(prefix='h1063-session-limit-') as temporary:
+            settings,_=make_settings(Path(temporary).resolve())
+            class CommittedWithoutReceipt:
+                def read(self): return settings.read()
+                def set_max_calls(self, **args):
+                    settings.set_max_calls(**args)
+                    raise OSError('synthetic failure after commit')
+            socket=Socket([WELCOME,{'type':'call','id':'unknown-setting','tool':transport.CONFIG_SET_TOOL,
+                                    'args':{'expected_revision':0,'value':3}}])
+            outcome=transport.run_session(device_id=DEVICE,bearer=TOKEN,
+                tools=TOOLS + [transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA],
+                connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[]},
+                is_active=lambda:True,claim_call=lambda _:True,
+                config_roots=(r'D:\Pet-projects\fixture',),session_settings=CommittedWithoutReceipt())
+            self.assertEqual(outcome,'settings_reload_requested')
+            result=socket.sent[-1]['result']
+            self.assertTrue(result['isError'])
+            self.assertEqual(json.loads(result['content'][0]['text'])['reason'],
+                             'settings_write_unknown_do_not_retry')
+            self.assertEqual(settings.read()['revision'],1)
+
+    def test_revocation_after_setting_commit_suppresses_reply_and_keeps_claim(self):
+        with tempfile.TemporaryDirectory(prefix='h1063-session-limit-') as temporary:
+            settings,replay=make_settings(Path(temporary).resolve())
+            states=iter((True,True,True,True,False))
+            socket=Socket([WELCOME,{'type':'call','id':'revoked-setting','tool':transport.CONFIG_SET_TOOL,
+                                    'args':{'expected_revision':0,'value':3}}])
+            with self.assertRaises(transport.PersonalTransportDenied):
+                transport.run_session(device_id=DEVICE,bearer=TOKEN,
+                    tools=TOOLS + [transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA],
+                    connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[]},
+                    is_active=lambda:next(states),claim_call=replay.claim,
+                    config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            self.assertTrue(replay.contains('revoked-setting'))
+            self.assertEqual(settings.read()['revision'],1)
+            self.assertFalse(any(frame.get('id')=='revoked-setting' for frame in socket.sent))
 
     def test_config_snapshot_includes_validated_local_limits(self):
         socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}}])

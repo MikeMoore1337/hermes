@@ -1,0 +1,205 @@
+"""Offline contracts for the owner-scoped personal session setting."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from threading import Barrier
+import unittest
+from unittest.mock import patch
+
+from device_fabric.personal_session_settings import PersonalSessionSettings, SettingsConflict, SettingsDenied
+from device_fabric.personal_replay import PersonalReplay
+
+
+class PersonalSessionSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='h1063-settings-')
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name).resolve()
+        self.device = 'h454-win-personal-' + 'a' * 32
+        self.replay = PersonalReplay(self.directory, create=True)
+
+    def store(self):
+        return PersonalSessionSettings(self.directory, self.device,
+                                       marker_exists=self.replay.contains, marker_claim=self.replay.claim)
+
+    def test_persist_change_and_restore_after_restart_with_private_audit(self):
+        store = self.store()
+        self.assertEqual(store.read(), {'revision': 0, 'max_calls_per_connection': 64,
+                                        'previous_max_calls_per_connection': None})
+        changed = store.set_max_calls(expected_revision=0, value=4, request_id='synthetic-request-1')
+        self.assertEqual(changed, {'revision': 1, 'max_calls_per_connection': 4,
+                                   'previous_max_calls_per_connection': 64})
+        restarted = self.store()
+        self.assertEqual(restarted.read(), {'revision': 1, 'max_calls_per_connection': 4,
+                                            'previous_max_calls_per_connection': 64})
+        restored = restarted.set_max_calls(expected_revision=1, value=64, request_id='synthetic-request-2')
+        self.assertEqual(restored['previous_max_calls_per_connection'], 4)
+        self.assertEqual(self.store().read(), {'revision': 2, 'max_calls_per_connection': 64,
+                                               'previous_max_calls_per_connection': 4})
+        self.assertNotIn(b'synthetic-request', store.path.read_bytes())
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('SELECT revision,old_value,new_value FROM changes ORDER BY revision').fetchall(),
+                             [(1, 64, 4), (2, 4, 64)])
+
+    def test_stale_revision_and_duplicate_request_cannot_apply_twice(self):
+        store = self.store()
+        store.set_max_calls(expected_revision=0, value=5, request_id='request-1')
+        with self.assertRaises(SettingsConflict):
+            store.set_max_calls(expected_revision=0, value=5, request_id='request-1')
+        with self.assertRaises(SettingsDenied):
+            store.set_max_calls(expected_revision=1, value=6, request_id='request-1')
+        self.assertEqual(store.read(), {'revision': 1, 'max_calls_per_connection': 5,
+                                        'previous_max_calls_per_connection': 64})
+
+    def test_simultaneous_updates_with_same_revision_have_one_winner(self):
+        first, second = self.store(), self.store()
+        def update(item):
+            store, value = item
+            try:
+                return store.set_max_calls(expected_revision=0, value=value, request_id='request-' + str(value))
+            except SettingsConflict:
+                return 'conflict'
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(update, [(first, 2), (second, 3)]))
+        self.assertEqual(sum(result == 'conflict' for result in outcomes), 1)
+        self.assertIn(first.read()['max_calls_per_connection'], (2, 3))
+        self.assertEqual(first.read()['revision'], 1)
+
+    def test_invalid_values_and_wrong_device_are_refused(self):
+        store = self.store()
+        for value in (0, 65, True, 1.5, '5'):
+            with self.subTest(value=value), self.assertRaises(SettingsDenied):
+                store.set_max_calls(expected_revision=0, value=value, request_id='request-1')
+        with self.assertRaises(SettingsDenied):
+            store.set_max_calls(expected_revision=True, value=2, request_id='request-1')
+        with self.assertRaises(SettingsDenied):
+            store.set_max_calls(expected_revision=0, value=2, request_id='request\n')
+        with self.assertRaises(SettingsDenied):
+            PersonalSessionSettings(self.directory, 'different-device',
+                                    marker_exists=self.replay.contains, marker_claim=self.replay.claim)
+        self.assertEqual(store.read(), {'revision': 0, 'max_calls_per_connection': 64,
+                                        'previous_max_calls_per_connection': None})
+
+    def test_committed_update_survives_process_exit_without_response(self):
+        store = self.store()
+        code = ('import os,sys; from pathlib import Path; from device_fabric.personal_replay import PersonalReplay; '
+                'from device_fabric.personal_session_settings import PersonalSessionSettings; '
+                'j=PersonalReplay(Path(sys.argv[1])); '
+                's=PersonalSessionSettings(Path(sys.argv[1]),sys.argv[2],marker_exists=j.contains,marker_claim=j.claim); '
+                's.set_max_calls(expected_revision=0,value=7,request_id="lost-response"); os._exit(17)')
+        child = subprocess.run([sys.executable, '-B', '-c', code, str(self.directory), self.device],
+                               capture_output=True, timeout=15)
+        self.assertEqual(child.returncode, 17, child.stderr.decode(errors='replace'))
+        self.assertEqual(store.read(), {'revision': 1, 'max_calls_per_connection': 7,
+                                        'previous_max_calls_per_connection': 64})
+        with self.assertRaises(SettingsConflict):
+            store.set_max_calls(expected_revision=0, value=7, request_id='lost-response')
+
+    def test_interrupted_uncommitted_update_recovers_previous_version(self):
+        store=self.store()
+        code=('import os,sqlite3,sys; db=sqlite3.connect(sys.argv[1],isolation_level=None); '
+              'db.execute("PRAGMA synchronous=FULL"); db.execute("BEGIN IMMEDIATE"); '
+              'db.execute("UPDATE settings SET revision=1,max_calls=2 WHERE id=1"); '
+              'db.execute("INSERT INTO changes VALUES (1,64,2,?,1)",(bytes(32),)); os._exit(19)')
+        child=subprocess.run([sys.executable,'-B','-c',code,str(store.path)],capture_output=True,timeout=15)
+        self.assertEqual(child.returncode,19,child.stderr.decode(errors='replace'))
+        reopened=self.store()
+        self.assertEqual(reopened.read(),{'revision':0,'max_calls_per_connection':64,
+                                          'previous_max_calls_per_connection':None})
+
+    def test_hardlinked_database_and_corrupt_schema_are_refused(self):
+        store = self.store()
+        link = self.directory / 'additional-hardlink'
+        os.link(store.path, link)
+        with self.assertRaises(SettingsDenied):
+            store.read()
+        link.unlink()
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('CREATE TABLE unexpected (value TEXT)')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+
+    def test_history_is_bounded_and_inconsistent_history_is_refused(self):
+        store = self.store()
+        for revision in range(130):
+            store.set_max_calls(expected_revision=revision, value=(revision % 63) + 1,
+                                request_id='request-' + str(revision))
+        self.assertEqual(store.read()['revision'], 130)
+        with closing(sqlite3.connect(store.path)) as db:
+            rows = db.execute('SELECT revision FROM changes ORDER BY revision').fetchall()
+            self.assertEqual(len(rows),128)
+            self.assertEqual(rows[0],(3,))
+            db.execute('UPDATE changes SET old_value=99 WHERE revision=3')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            store.read()
+
+    def test_unversioned_change_is_refused(self):
+        store = self.store()
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('UPDATE settings SET max_calls=2 WHERE id=1')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            store.read()
+
+    def test_missing_provisioned_store_is_never_reinitialized_to_default(self):
+        store = self.store()
+        store.set_max_calls(expected_revision=0,value=2,request_id='request-1')
+        store.path.unlink()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+        self.assertFalse(store.path.exists())
+
+    def test_existing_unprovisioned_file_is_not_adopted(self):
+        from device_fabric.personal_session_settings import PROVISION_MARKER
+        foreign = self.directory/'worker-session-settings.sqlite3'
+        foreign.write_bytes(b'unknown')
+        for _ in range(2):
+            with self.assertRaises(SettingsDenied):
+                self.store()
+            self.assertFalse(self.replay.contains(PROVISION_MARKER))
+            self.assertEqual(foreign.read_bytes(),b'unknown')
+
+    def test_interrupted_first_provision_fails_closed_on_restart(self):
+        from device_fabric.personal_session_settings import PROVISION_MARKER
+        target=self.directory/'worker-session-settings.sqlite3'
+        original_open=os.open
+        def fail_settings(path,*args,**kwargs):
+            if Path(path) == target:
+                raise OSError('synthetic interruption')
+            return original_open(path,*args,**kwargs)
+        with patch('device_fabric.personal_session_settings.os.open',side_effect=fail_settings):
+            with self.assertRaises(SettingsDenied):
+                self.store()
+        self.assertTrue(self.replay.contains(PROVISION_MARKER))
+        self.assertFalse(target.exists())
+        with self.assertRaises(SettingsDenied):
+            self.store()
+        self.assertFalse(target.exists())
+
+    def test_simultaneous_first_provision_has_one_creator_and_no_reset(self):
+        barrier=Barrier(2)
+        def claim(marker):
+            barrier.wait(timeout=5)
+            return self.replay.claim(marker)
+        def provision(_):
+            try:
+                return PersonalSessionSettings(self.directory,self.device,
+                    marker_exists=self.replay.contains,marker_claim=claim)
+            except SettingsDenied:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes=list(executor.map(provision,range(2)))
+        self.assertEqual(sum(value is not None for value in outcomes),1)
+        self.assertEqual(self.store().read()['revision'],0)
+        self.assertEqual(self.store().read()['max_calls_per_connection'],64)
+
+
+if __name__ == '__main__':
+    unittest.main()

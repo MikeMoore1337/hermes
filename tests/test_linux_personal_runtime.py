@@ -18,6 +18,9 @@ class PersonalLinuxRuntimeTests(unittest.TestCase):
 
     def test_current_grant_verified_bundle_and_durable_claim_are_connected(self):
         trust, connector, replay = object(), object(), MagicMock()
+        settings=object()
+        factory=MagicMock(return_value=settings)
+        self.options['session_settings_factory']=factory
         replay.claim.return_value = True
         def serve(**kwargs):
             self.assertIs(kwargs['connector'], connector)
@@ -26,6 +29,7 @@ class PersonalLinuxRuntimeTests(unittest.TestCase):
             self.assertIs(kwargs['claim_call']('fixture-call'), True)
             self.assertEqual(kwargs['config_release_sha'], 'c' * 40)
             self.assertEqual(kwargs['config_bundle_sha256'], 'a' * 64)
+            self.assertIs(kwargs['session_settings_factory'](),settings)
             return 'idle_timeout'
         with patch.object(runtime.private, 'load_private_relay', return_value=trust), \
              patch.object(runtime.private, 'private_websocket_connector', return_value=connector), \
@@ -35,6 +39,7 @@ class PersonalLinuxRuntimeTests(unittest.TestCase):
              patch.object(runtime.linux_personal_worker, 'serve_once', side_effect=serve):
             self.assertEqual(runtime.run_once(**self.options), 'idle_timeout')
         replay.claim.assert_called_once_with('fixture-call')
+        factory.assert_called_once_with(replay.contains,replay.claim)
         replay.close.assert_called_once_with()
 
     def test_project_cannot_contain_replay_journal(self):

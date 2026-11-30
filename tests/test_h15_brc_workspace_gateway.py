@@ -51,7 +51,7 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         def bounded_stat(path, *args, **kwargs):
             result = real_stat(path, *args, **kwargs)
             if path.name == 'hermes-operations.template.ts':
-                return SimpleNamespace(st_mode=result.st_mode, st_size=26 * 1024 + 1)
+                return SimpleNamespace(st_mode=result.st_mode, st_size=36 * 1024 + 1)
             return result
         with patch.object(Path, 'stat', bounded_stat):
             with self.assertRaisesRegex(AuditError, 'unsafe_operation_template'):
@@ -68,6 +68,19 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         with patch.object(Path, 'stat', bounded_stat):
             with self.assertRaisesRegex(AuditError, 'unsafe_workspace_template'):
                 apply(self.root, REGISTRY)
+        self.assertFalse(self.module.exists())
+
+    def test_missing_config_update_handler_is_denied_before_write(self):
+        real_read=Path.read_text
+        def altered_read(path,*args,**kwargs):
+            content=real_read(path,*args,**kwargs)
+            if path.name == 'hermes-operations.template.ts':
+                return content.replace('export async function updatePersonalConfig',
+                                       'export async function missingPersonalConfig')
+            return content
+        with patch.object(Path,'read_text',altered_read):
+            with self.assertRaisesRegex(AuditError,'operation_template_drift'):
+                apply(self.root,REGISTRY)
         self.assertFalse(self.module.exists())
 
     def test_source_drift_denied(self):
@@ -195,6 +208,12 @@ const ambiguousAudit=api.recentToolCalls({},ambiguousStore,'owner');
 assert.equal(ambiguousAudit.entries[0].status,'unknown');
 assert.equal(ambiguousAudit.entries[0].error_category,'UNKNOWN_TOOL');
 assert.equal(api.usageSnapshot({},ambiguousStore,'owner',[]).calls.unknown,1);
+const conflictStore={...auditStore,recentAudit:()=>[
+ {device_id:'mine',tool:'set_config_value',ts:16,ok:0,ms:2,error:'RESULT_UNKNOWN_DO_NOT_RETRY'}]};
+const conflict=api.recentToolCalls({},conflictStore,'owner');
+assert.equal(conflict.entries[0].tool,'set_config_value');
+assert.equal(conflict.entries[0].status,'unknown');
+assert.equal(conflict.entries[0].error_category,'RESULT_UNKNOWN_DO_NOT_RETRY');
 assert.equal(stats.availability.online,1); assert.equal(stats.availability.uptime,'NO_DATA');
 assert.equal(stats.model_quota,'NOT_MEASURED');
 const connectedAt=Date.now()-5000;

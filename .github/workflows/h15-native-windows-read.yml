@@ -44,6 +44,8 @@ on:
       - device_fabric/windows_personal_terminal_sessions.py
       - device_fabric/windows_personal_job.py
       - device_fabric/personal_replay.py
+      - device_fabric/personal_session_settings.py
+      - tests/test_personal_session_settings.py
       - device_fabric/personal_session_alias.py
       - device_fabric/personal_process_snapshot.py
       - tests/test_personal_session_alias.py
@@ -227,7 +229,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          python -B -m unittest -v tests.test_personal_session_alias tests.test_personal_process_snapshot tests.test_h1063_personal_git_inspect
+          python -B -m unittest -v tests.test_personal_session_alias tests.test_personal_session_settings tests.test_personal_process_snapshot tests.test_h1063_personal_git_inspect
           if ($LASTEXITCODE -ne 0) { throw 'H454_SESSION_ALIAS_DENIED' }
           python -B -m unittest -v tests.test_windows_personal_project_registration tests.test_windows_personal_registration_task
           if ($LASTEXITCODE -ne 0) { throw 'H454_PROJECT_REGISTRATION_DENIED' }

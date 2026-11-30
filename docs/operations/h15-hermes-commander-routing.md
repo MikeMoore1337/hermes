@@ -78,6 +78,31 @@ size limits, a lifetime call quota, process execution timeouts, or OS CPU and
 memory ceilings. Older workers report these values as `NO_DATA`.
 Deploy a relay that accepts these optional fields before a worker that sends
 them; an older strict relay may refuse the configuration snapshot.
+The source candidate exposes `set_config_value` only for
+`max_calls_per_connection`, from 1 through the pre-existing maximum of 64.
+Read `worker_session_settings.revision` with `get_config`, then provide it as
+`expected_revision` with the desired value. The worker persists a new revision
+and its previous value in its owner-protected local state, then requests a new
+connection. The returned active value describes the old connection; use a
+later `get_config` to observe the new connection. This is a per-connection
+transport limit, not a hard lifetime quota, file permission or OS limit.
+The prior value can be restored by a new versioned change. Local history is
+limited to 128 changes and stores numeric values, timestamps and hashed request
+IDs, not call contents. Relay audit stores only a fixed outcome code. If a
+response is lost, malformed, or the device reports a conflict, the relay marks
+the outcome unknown and must not automatically retry; inspect current settings
+before an owner decides what to do. A corrupt or incomplete settings database
+fails closed and requires local owner recovery; do not delete it automatically.
+First provisioning records a reserved marker in the existing durable replay
+journal before creating the settings database. A missing database after that
+marker is not recreated, because that would silently reset a previous limit.
+The private state directory is a trusted host boundary. Database files with
+reparse points or multiple hard links are refused; this does not prove safety
+against an independently privileged process racing path or link changes.
+Rollback to a worker predating this setting can silently restore its built-in
+64-call limit. Verify and preserve the settings and replay journals together,
+and block such a rollback while a narrower value would be lost unless a
+separately approved compatible recovery procedure has been proven.
 An older agent without the internal read capability returns unavailable.
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. An article can include an owner-scoped relay snapshot:

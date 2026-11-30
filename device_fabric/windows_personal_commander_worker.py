@@ -14,7 +14,7 @@ from device_fabric import windows_personal_commander_config as config
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe, PersonalPipeDenied
 from device_fabric.windows_personal_commander_transport import (
-    CONFIG_SCHEMA, LOCAL_LIMITS_TOOL, PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
+    CONFIG_SCHEMA, CONFIG_SET_SCHEMA, LOCAL_LIMITS_TOOL, PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
 )
 from device_fabric.windows_personal_terminal_sessions import TOOLS as TERMINAL_TOOLS
 from device_fabric.windows_personal_project_import import NAME as IMPORT_TOOL, SCHEMA as IMPORT_SCHEMA
@@ -36,7 +36,8 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
           claim_call: Callable[[str], bool], pause: Callable[[float], Any] = time.sleep,
           decrypt: Callable[..., str] | None = None, terminal_broker: Any | None = None,
           bridge_factory: Callable[..., Any] | None = None, import_broker: Any | None = None,
-          vps_broker: Any | None = None, project_broker: Any | None = None) -> str:
+          vps_broker: Any | None = None, project_broker: Any | None = None,
+          session_settings_factory: Callable[[], Any] | None = None) -> str:
     """Run bounded sessions in a dedicated, job-owned worker process.
 
     Owner, CA, installed bundle and independently enforced OS confinement are
@@ -52,7 +53,8 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
         if (not all(callable(value) for value in (current_sid, verify_bundle, isolation_verified, attach_job,
                 start_dispatcher, connector, status_factory, claim_call, pause))
             or (decrypt is not None and not callable(decrypt))
-            or (bridge_factory is not None and not callable(bridge_factory))):
+            or (bridge_factory is not None and not callable(bridge_factory))
+            or (session_settings_factory is not None and not callable(session_settings_factory))):
             raise ValueError()
         if terminal_broker is not None and (not callable(getattr(terminal_broker, "dispatch", None))
                                             or not callable(getattr(terminal_broker, "close", None))):
@@ -81,6 +83,7 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
             return "reconnect_exhausted"
         if initial_status is not True:
             raise ValueError()
+        session_settings = session_settings_factory() if session_settings_factory is not None else None
         result_cache = PersonalResultCache()
         attach_job()
         process = start_dispatcher()
@@ -116,16 +119,18 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                 outcome = run_session(device_id=candidate.device_id, bearer=bearer,
                     tools=advertised_tools(bridge.tools) + ([IMPORT_SCHEMA] if import_broker is not None else [])
                     + ([VPS_SCHEMA] if vps_broker is not None else [])
-                    + ([PROJECT_SCHEMA] if project_broker is not None else []) + [RECOVERY_SCHEMA, CONFIG_SCHEMA], connector=connector, dispatch=dispatch,
+                    + ([PROJECT_SCHEMA] if project_broker is not None else []) + [RECOVERY_SCHEMA, CONFIG_SCHEMA]
+                    + ([CONFIG_SET_SCHEMA] if session_settings is not None else []), connector=connector, dispatch=dispatch,
                     is_active=lambda: isolation_verified() is True and status() is True,
                     claim_call=claim_call,
                     reload_pending=project_broker.reload_pending if project_broker is not None else None,
                     result_cache=result_cache, config_roots=config.roots_for(candidate.profile, roots=candidate.roots),
                     config_limits=lambda: bridge.dispatch(LOCAL_LIMITS_TOOL, {}),
-                    config_release_sha=candidate.release_sha, config_bundle_sha256=bundle)
+                    config_release_sha=candidate.release_sha, config_bundle_sha256=bundle,
+                    session_settings=session_settings)
                 if outcome == 'reload_requested' and project_broker is not None and project_broker.reload_pending():
                     return 'reload_requested'
-                if outcome not in ("idle_timeout", "call_budget_exhausted"):
+                if outcome not in ("idle_timeout", "call_budget_exhausted", "settings_reload_requested"):
                     raise ValueError()
                 failures = 0
                 pause(1)

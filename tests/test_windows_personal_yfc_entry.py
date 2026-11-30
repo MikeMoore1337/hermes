@@ -78,7 +78,7 @@ if os.name == "nt":
             sync.__path__ = []
             client = types.ModuleType("websockets.sync.client")
             client.connect = lambda *_a, **_k: None
-            replay = types.SimpleNamespace(claim=lambda _id: True)
+            replay = types.SimpleNamespace(claim=lambda _id: True,contains=lambda _id: False)
             modules = {"websockets": package, "websockets.sync": sync, "websockets.sync.client": client}
             with patch.dict(sys.modules, modules), patch.object(sys, "path", list(sys.path)), \
                  patch.object(entry, "load_ca", return_value=CA), patch.object(entry.bundle, "verify", return_value=DIGEST), \
@@ -99,7 +99,7 @@ if os.name == "nt":
             sync.__path__ = []
             client = types.ModuleType("websockets.sync.client")
             client.connect = lambda *_a, **_k: None
-            replay = types.SimpleNamespace(claim=lambda _id: True)
+            replay = types.SimpleNamespace(claim=lambda _id: True,contains=lambda _id: False)
             modules = {"websockets": package, "websockets.sync": sync, "websockets.sync.client": client}
             with patch.dict(sys.modules, modules), patch.object(sys, "path", list(sys.path)), \
                  patch.object(entry, "load_ca", return_value=CA), patch.object(entry.bundle, "verify", return_value=DIGEST), \
@@ -113,6 +113,7 @@ if os.name == "nt":
                 self.assertEqual(run.call_count, 2)
                 self.assertIs(run.call_args_list[0].kwargs['claim_call'], replay.claim)
                 self.assertIs(run.call_args_list[1].kwargs['claim_call'], replay.claim)
+                self.assertIs(run.call_args_list[0].kwargs['claim_exists'], replay.contains)
                 sleep.assert_called_once_with(60)
 
         def test_registration_reloads_changed_config_and_restores_on_startup_failure(self):
@@ -143,7 +144,7 @@ if os.name == "nt":
             with patch.dict(sys.modules, modules), patch.object(sys, 'path', list(sys.path)), \
                  patch.object(entry, 'load_ca', return_value=CA), patch.object(entry.bundle, 'verify', return_value=DIGEST), \
                  patch.object(entry.private_tls, 'private_websocket_connector', return_value=lambda *_a, **_k: None), \
-                 patch.object(entry, 'PersonalReplay', return_value=types.SimpleNamespace(claim=lambda _id: True)), \
+                 patch.object(entry, 'PersonalReplay', return_value=types.SimpleNamespace(claim=lambda _id: True,contains=lambda _id: False)), \
                  patch.object(entry, 'current_sid', return_value=SID), patch.object(entry.config, 'unseal', return_value=TOKEN), \
                  patch.object(entry, 'attach_current_worker'), patch.object(entry, 'commit_config', side_effect=restore) as rollback, \
                  patch.object(entry, 'run', side_effect=fake_run), patch.object(entry.time, 'sleep'):
@@ -180,7 +181,7 @@ if os.name == "nt":
             with patch.dict(sys.modules, modules), patch.object(sys, 'path', list(sys.path)), \
                  patch.object(entry, 'load_ca', return_value=CA), patch.object(entry.bundle, 'verify', return_value=DIGEST), \
                  patch.object(entry.private_tls, 'private_websocket_connector', return_value=lambda *_a, **_k: None), \
-                 patch.object(entry, 'PersonalReplay', return_value=types.SimpleNamespace(claim=lambda _id: True)), \
+                 patch.object(entry, 'PersonalReplay', return_value=types.SimpleNamespace(claim=lambda _id: True,contains=lambda _id: False)), \
                  patch.object(entry, 'current_sid', return_value=SID), patch.object(entry.config, 'unseal', return_value=TOKEN), \
                  patch.object(entry, 'attach_current_worker'), patch.object(entry, 'run', side_effect=fake_run):
                 self.assertEqual(entry.main(['--run']), 0)

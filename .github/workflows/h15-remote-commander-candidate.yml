@@ -21,6 +21,9 @@ on:
       - scripts/h454_linux_personal_dispatcher.mjs
       - scripts/h454_linux_personal_service.py
       - device_fabric/linux_personal_worker.py
+      - device_fabric/personal_session_settings.py
+      - tests/test_personal_session_settings.py
+      - tests/test_h1063_personal_settings_roundtrip.py
       - device_fabric/linux_personal_runtime.py
       - tests/test_linux_personal_worker.py
       - tests/test_linux_personal_runtime.py
@@ -249,6 +252,9 @@ on:
       - scripts/h454_linux_personal_dispatcher.mjs
       - scripts/h454_linux_personal_service.py
       - device_fabric/linux_personal_worker.py
+      - device_fabric/personal_session_settings.py
+      - tests/test_personal_session_settings.py
+      - tests/test_h1063_personal_settings_roundtrip.py
       - device_fabric/linux_personal_runtime.py
       - tests/test_linux_personal_worker.py
       - tests/test_linux_personal_runtime.py
@@ -313,7 +319,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest -v tests.test_h15_workspace_router tests.test_h15_brc_workspace_gateway tests.test_h1063_personal_git_inspect tests.test_h15_sandbox_projects tests.test_h15_brc_upgrade_preflight tests.test_h15_brc_transactional_upgrade tests.test_h15_brc_owner_artifact_stage tests.test_h15_brc_owner_handoff tests.test_h15_brc_native_read_gateway tests.test_h15_native_windows_relay_contract tests.test_h454_brc_native_three_tool_cutover tests.test_h454_native_brc_enrollment tests.test_windows_personal_commander_enrollment tests.test_h454_native_owner_pair tests.test_h454_native_pair_relay_patch tests.test_h454_native_three_read_route_patch tests.test_h454_native_brc_status tests.test_h454_native_brc_status_patch
+          python3 -m unittest -v tests.test_h15_workspace_router tests.test_h15_brc_workspace_gateway tests.test_personal_session_settings tests.test_h1063_personal_git_inspect tests.test_h15_sandbox_projects tests.test_h15_brc_upgrade_preflight tests.test_h15_brc_transactional_upgrade tests.test_h15_brc_owner_artifact_stage tests.test_h15_brc_owner_handoff tests.test_h15_brc_native_read_gateway tests.test_h15_native_windows_relay_contract tests.test_h454_brc_native_three_tool_cutover tests.test_h454_native_brc_enrollment tests.test_windows_personal_commander_enrollment tests.test_h454_native_owner_pair tests.test_h454_native_pair_relay_patch tests.test_h454_native_three_read_route_patch tests.test_h454_native_brc_status tests.test_h454_native_brc_status_patch
 
       - name: WSS relay watchdog failure and recovery contract
         run: node scripts/h454_wss_relay_watchdog_e2e.mjs
@@ -376,7 +382,7 @@ jobs:
           set -euo pipefail
           export PATH="$RUNNER_TEMP/brc-upstream/node_modules/.bin:$PATH"
           command -v tsc >/dev/null
-          python3 -m unittest -v tests.test_h15_brc_workspace_gateway
+          python3 -m unittest -v tests.test_h15_brc_workspace_gateway tests.test_h1063_operations tests.test_h1063_personal_settings_roundtrip
 
       - name: Test the already-paired Windows agent variant without activating it
         shell: bash

@@ -14,6 +14,7 @@ from typing import Any, Callable
 from device_fabric import windows_personal_commander_bundle as bundle
 from device_fabric import windows_personal_commander_config as config
 from device_fabric import windows_personal_commander_worker as worker
+from device_fabric.personal_session_settings import PersonalSessionSettings
 from device_fabric.windows_personal_appcontainer_pipe import PersonalAppContainerPipe
 from device_fabric.windows_personal_project_scan import scan
 from device_fabric.windows_personal_project_import import PublicProjectImport
@@ -41,6 +42,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
         current_sid: Callable[[], str], connector: Callable[..., Any],
         status_factory: Callable[[str, str], Callable[[], bool | None]],
         claim_call: Callable[[str], bool], attach_job: Callable[[], None],
+        claim_exists: Callable[[str], bool] | None = None,
         pause: Callable[[float], Any] = time.sleep,
         decrypt: Callable[..., str] | None = None) -> str:
     """Run one bounded personal device worker in a dedicated process.
@@ -52,7 +54,8 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
     try:
         if (not all(callable(item) for item in
                 (current_sid, connector, status_factory, claim_call, attach_job, pause))
-            or (decrypt is not None and not callable(decrypt))):
+            or (decrypt is not None and not callable(decrypt))
+            or (claim_exists is not None and not callable(claim_exists))):
             raise ValueError()
         candidate = config.parse_config(raw_config)
         if candidate.profile not in ("yfc-dev", "owner-projects"):
@@ -159,6 +162,10 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             # personal workspaces offline; the new tool stays unavailable.
             vps_registration = None
         options = {"decrypt": decrypt} if decrypt is not None else {}
+        if claim_exists is not None:
+            options['session_settings_factory'] = lambda: PersonalSessionSettings(
+                private.resolve(strict=True), candidate.device_id,
+                marker_exists=claim_exists, marker_claim=claim_call)
         return worker.serve(raw_config, ca=ca, current_sid=current_sid,
             verify_bundle=verify_bundle, isolation_verified=isolation_verified,
             attach_job=attach_job, start_dispatcher=start_dispatcher,

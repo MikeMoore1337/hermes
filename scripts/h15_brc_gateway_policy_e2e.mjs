@@ -17,7 +17,7 @@ const { DeviceHub } = await import(pathToFileURL(path.join(root, 'packages/relay
 const pinned = pinnedToolCatalog();
 const pinnedNames = new Set(pinned.map(t => t.name));
 if (!['read_file', 'write_file', 'start_process'].every(t => pinnedNames.has(t)) ||
-    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_local_limits'].some(t => pinnedNames.has(t)) ||
+    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_local_limits'].some(t => pinnedNames.has(t)) ||
     pinned.some(t => !t.inputSchema || typeof t.inputSchema !== 'object')) {
   throw Error('CHATGPT_PRE_PAIR_STABLE_TOOLS_INVALID');
 }
@@ -52,7 +52,7 @@ const device = {
   tools: [
     'get_config', 'get_recent_tool_calls', 'set_config_value',
     'send_file_transfer', 'start_process', 'read_file', 'write_file',
-    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_local_limits'
+    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_local_limits'
   ].map((name) => ({
     name, description: name, inputSchema: { type: 'object', properties: {} },
   })),
@@ -78,7 +78,7 @@ const ctx = { userId: 'test-owner', clientId: 'test-client' };
 const listed = new Set(liveTools(hub, store, ctx.userId).tools.map((t) => t.name));
 for (const name of [
   'get_config', 'get_recent_tool_calls', 'set_config_value',
-  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_local_limits',
+  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_local_limits',
 ]) {
   if (listed.has(name) || isPermittedRemoteTool(name, {})) throw Error('UNSAFE_TOOL_ADVERTISED:' + name);
   const before = forwarded;
@@ -375,10 +375,10 @@ try {
       paused:false,name:'H454 Windows personal Commander',platform:'win32'};
     const personalDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:personalGrant.token_hash},
       info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64',agentVersion:'2.0.2'},
-      tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config'].map(name=>({name}))};
+      tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config','hermes_configure_personal_session'].map(name=>({name}))};
     hub.get=id=>id === personalId ? personalDevice : id === 'd-test' ? device : undefined;
     store.getDevice=id=>id === personalId ? personalGrant : id === 'd-test' ? grant : {user_id:'another-owner'};
-    let writes=0, lookups=0;
+    let writes=0, lookups=0, settingsCalls=0, sessionSettings={revision:0,max_calls_per_connection:64,previous_max_calls_per_connection:null};
     hub.call=async (_id,name,args)=>{
       if (name === 'write_file') { writes++; throw Error('DEVICE_DISCONNECTED'); }
       if (name === 'hermes_get_cached_result') {
@@ -391,7 +391,14 @@ try {
           limits:{file_read_lines:1000,file_write_lines:50,telemetry_enabled:false,
             blocked_commands:['shutdown','format'],default_shell:'cmd.exe'},configured_release_sha:'a'.repeat(40),
           startup_verified_manifest_sha256:'b'.repeat(64),transport_limits:{max_message_bytes:1048576,
-            max_calls_per_connection:64,idle_receive_timeout_seconds:50}})}]};
+            max_calls_per_connection:64,idle_receive_timeout_seconds:50},session_settings:sessionSettings})}]};
+      if (name === 'hermes_configure_personal_session') {
+        settingsCalls++;
+        if (args.expected_revision !== 0 || args.value !== 4) throw Error('SETTINGS_ARGUMENT_DRIFT');
+        sessionSettings={revision:1,max_calls_per_connection:4,previous_max_calls_per_connection:64};
+        return {content:[{type:'text',text:JSON.stringify({status:'changed',revision:1,max_calls_per_connection:4,
+          previous_max_calls_per_connection:64,active_max_calls_per_connection:64,applies_after_reconnect:true})}]};
+      }
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
     const lost=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:personalId}})).content[0].text);
@@ -422,10 +429,20 @@ try {
         configValue.dispatcher_limits?.file_read_lines !== 1000 || configValue.dispatcher_limits?.telemetry_enabled !== false ||
         configValue.dispatcher_limits?.default_shell !== 'cmd.exe' || !configValue.dispatcher_limits?.blocked_commands?.includes('shutdown'))
       throw Error('PERSONAL_CONFIG_READ_FAILED');
+    const changed=await nextClient.callTool({name:'set_config_value',arguments:{deviceId:personalId,
+      key:'max_calls_per_connection',value:4,expected_revision:0}});
+    const changedValue=JSON.parse(changed.content[0].text);
+    if (changed.isError || changedValue.status !== 'changed' || changedValue.revision !== 1 ||
+        changedValue.applies_after_reconnect !== true || settingsCalls !== 1) throw Error('PERSONAL_CONFIG_WRITE_FAILED');
+    const afterChange=JSON.parse((await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}})).content[0].text);
+    if (afterChange.worker_session_settings?.revision !== 1 ||
+        afterChange.worker_session_settings?.max_calls_per_connection !== 4) throw Error('PERSONAL_CONFIG_REVISION_MISSING');
     const configDenied=await nextClient.callTool({name:'get_config',arguments:{deviceId:'d-test'}});
     if (!configDenied.isError) throw Error('UNTRUSTED_CONFIG_READ_ACCEPTED');
     const direct=await nextClient.callTool({name:'hermes_inspect_personal_config',arguments:{deviceId:personalId}});
     if (!direct.isError) throw Error('PRIVATE_CONFIG_TOOL_EXPOSED');
+    const directSet=await nextClient.callTool({name:'hermes_configure_personal_session',arguments:{deviceId:personalId}});
+    if (!directSet.isError || settingsCalls !== 1) throw Error('PRIVATE_CONFIG_WRITE_TOOL_EXPOSED');
     // Exercise unqualified project routing through the real MCP handler with
     // a personal device and no sandbox. Roots and replies are synthetic.
     hub.list=()=>[{deviceId:personalId}];

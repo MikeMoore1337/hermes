@@ -88,3 +88,17 @@ class PersonalReplay:
             return True
         except Exception:
             raise ReplayDenied("personal_replay_denied") from None
+
+    def contains(self, request_id: str) -> bool:
+        """Check a durable claim without creating a reservation."""
+        try:
+            if type(request_id) is not str or not 1 <= len(request_id) <= 128:
+                raise ValueError()
+            digest = hashlib.sha256(request_id.encode('utf-8')).digest()
+            self._check_file()
+            with closing(sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=2)) as db:
+                found = db.execute('SELECT 1 FROM claimed WHERE id=?', (digest,)).fetchone() is not None
+            self._check_file()
+            return found
+        except Exception:
+            raise ReplayDenied('personal_replay_denied') from None

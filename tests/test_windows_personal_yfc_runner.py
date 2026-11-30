@@ -48,6 +48,11 @@ if os.name == "nt":
 
         def test_wires_verified_yfc_profile_to_owned_terminal_and_broker(self):
             calls = []
+            private=self.base / runner.APP_NAME / 'worker-private'
+            private.mkdir()
+            exists=lambda _id:False
+            self.args['claim_exists']=exists
+            settings=object()
             class Process:
                 def __init__(self, _root, *, command, writable, readonly):
                     self.command = command
@@ -65,14 +70,18 @@ if os.name == "nt":
                 self.assertFalse(kwargs["isolation_verified"]())
                 self.assertIsNotNone(kwargs["import_broker"])
                 self.assertIsNone(kwargs["vps_broker"])
+                self.assertIs(kwargs['session_settings_factory'](),settings)
                 kwargs["import_broker"].close()
                 kwargs["terminal_broker"].close()
                 return "synthetic"
             with patch.object(runner.bundle, "verify", return_value=DIGEST), \
                  patch.object(runner, "scan"), patch.object(runner, "YfcDevPsecTerminal", Process), \
                  patch.object(runner, "load_vps_registration", side_effect=ValueError('invalid optional config')), \
+                 patch.object(runner, 'PersonalSessionSettings', return_value=settings) as make_settings, \
                  patch.object(runner.worker, "serve", side_effect=serve):
                 self.assertEqual(runner.run(self.raw, **self.args), "synthetic")
+            make_settings.assert_called_once_with(private.resolve(),DEVICE,
+                marker_exists=exists,marker_claim=self.args['claim_call'])
             self.assertEqual(len(calls), 2)
             self.assertEqual(calls[0][0], "exit /b 0")
             self.assertIn("--preserve-symlinks", calls[1][0])

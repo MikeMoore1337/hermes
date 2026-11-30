@@ -1,6 +1,6 @@
 """Personal worker ordering and reconnect behavior with synthetic callbacks."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from device_fabric.native_brc_enrollment import Paired
 from device_fabric import windows_personal_commander_config as config
@@ -57,16 +57,44 @@ class PersonalWorkerTests(unittest.TestCase):
         self.assertTrue(self.bridge.closed)
 
     def test_wrong_bundle_or_inactive_device_never_starts_a_process(self):
+        self.args['session_settings_factory'] = lambda: self.events.append('settings') or object()
         self.args["verify_bundle"] = lambda: "e" * 64
         with self.assertRaises(worker.PersonalWorkerDenied):
             worker.serve(self.raw, **self.args)
         self.assertNotIn("decrypt", self.events)
         self.assertNotIn("job", self.events)
+        self.assertNotIn('settings', self.events)
         self.args["verify_bundle"] = lambda: BUNDLE
         self.args["status_factory"] = lambda _id, _token: lambda: False
         with self.assertRaises(worker.PersonalWorkerDenied):
             worker.serve(self.raw, **self.args)
         self.assertNotIn("job", self.events)
+        self.assertNotIn('settings', self.events)
+
+    def test_session_settings_are_created_after_grant_and_advertised(self):
+        from device_fabric.windows_personal_commander_transport import CONFIG_SET_SCHEMA
+        settings = object()
+        self.args['session_settings_factory'] = lambda: self.events.append('settings') or settings
+        with patch.object(worker, 'PersonalCommanderPipe', return_value=self.bridge), \
+             patch.object(worker, 'run_session', side_effect=PersonalTransportDenied('synthetic')) as session:
+            outcome = worker.serve(self.raw, **self.args)
+        self.assertEqual(outcome,'reconnect_exhausted')
+        self.assertLess(self.events.index('decrypt'),self.events.index('settings'))
+        self.assertIs(session.call_args.kwargs['session_settings'],settings)
+        self.assertIn(CONFIG_SET_SCHEMA,session.call_args.kwargs['tools'])
+
+    def test_setting_change_reconnects_without_restarting_dispatcher(self):
+        settings=object()
+        factory=MagicMock(return_value=settings)
+        self.args['session_settings_factory']=factory
+        outcomes=['settings_reload_requested'] + [PersonalTransportDenied('synthetic')]*worker.MAX_RECONNECTS
+        with patch.object(worker,'PersonalCommanderPipe',return_value=self.bridge), \
+             patch.object(worker,'run_session',side_effect=outcomes) as session:
+            self.assertEqual(worker.serve(self.raw,**self.args),'reconnect_exhausted')
+        self.assertEqual(session.call_count,worker.MAX_RECONNECTS+1)
+        self.assertTrue(all(call.kwargs['session_settings'] is settings for call in session.call_args_list))
+        self.assertEqual(self.events.count('start'),1)
+        factory.assert_called_once()
 
     def test_initial_status_outage_requests_retry_without_starting_dispatcher(self):
         self.args["status_factory"] = lambda _id, _token: lambda: None

@@ -16,7 +16,7 @@ LIST = "      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId
 CALL = "    const out = await invokeTool(hub, store, ctx, name, args as Record<string, unknown> | undefined);"
 NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, OBSERVABILITY_TOOLS, usageSnapshot, viewerIdentity, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, preferPersonalWorkspace, addPersonalGitObservation, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
 SUPPORT_IMPORT = "import { SUPPORT_TOOLS, supportAction } from './hermes-support.js';"
-OPERATION_IMPORT = "import { OPERATION_TOOLS, operationAction, readPersonalConfig } from './hermes-operations.js';"
+OPERATION_IMPORT = "import { OPERATION_TOOLS, operationAction, readPersonalConfig, updatePersonalConfig } from './hermes-operations.js';"
 NEWLIST = ("      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) })),\n"
            "      RECENT_CALLS_TOOL, ...OBSERVABILITY_TOOLS, ...SUPPORT_TOOLS, ...OPERATION_TOOLS,\n"
            "      LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL] };")
@@ -87,6 +87,12 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
       catch { result = {status:'refused', reason:'config_unavailable'}; }
       return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
     }
+    if (name === 'set_config_value') {
+      let result: Record<string, unknown>;
+      try { result = await updatePersonalConfig(args ?? {}, hub, store, ctx); }
+      catch { result = {status:'unknown', reason:'settings_result_unknown_do_not_retry', do_not_retry:true}; }
+      return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'changed'};
+    }
     if (name === 'prepare_remote_tool_call' || name === 'start_remote_tool_call' || name === 'get_tool_result' || name === 'list_remote_tool_calls' || name === 'cancel_remote_tool_call') {
       let result: Record<string, unknown>;
       try { result = operationAction(name, args ?? {}, hub, store, ctx, invokeTool); }
@@ -134,12 +140,12 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     if any(support_code.count(marker) != 1 for marker in ("export const SUPPORT_TOOLS", "export function supportAction")):
         raise AuditError("support_template_drift")
     operation_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-operations.template.ts"
-    # The reviewed operations template has grown past 24 KiB. Keep a fixed
-    # 26 KiB limit so an unexpectedly large input is still rejected.
-    if operation_file.is_symlink() or not operation_file.is_file() or operation_file.stat().st_size > 26 * 1024:
+    # Keep a fixed source bound while accommodating versioned configuration.
+    if operation_file.is_symlink() or not operation_file.is_file() or operation_file.stat().st_size > 36 * 1024:
         raise AuditError("unsafe_operation_template")
     operation_code = operation_file.read_text(encoding="utf-8")
-    if any(operation_code.count(marker) != 1 for marker in ("export const OPERATION_TOOLS", "export function operationAction")):
+    if any(operation_code.count(marker) != 1 for marker in ("export const OPERATION_TOOLS", "export function operationAction",
+            "export async function readPersonalConfig", "export async function updatePersonalConfig")):
         raise AuditError("operation_template_drift")
     if any(template.count(marker) != 1 for marker in ("__HERMES_CATALOG__", "__HERMES_DEVICE_NAME__", "__HERMES_SANDBOX_HELPER__", "__HERMES_PERSONAL_GIT_HELPER__", "__HERMES_WINDOWS_GIT_HELPER__")):
         raise AuditError("workspace_template_drift")

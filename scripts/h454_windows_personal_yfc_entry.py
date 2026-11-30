@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         while True:
             try:
                 outcome = run(raw, ca=ca, expected_manifest=expected, current_sid=current_sid,
-                    connector=connector, status_factory=status_factory, claim_call=replay.claim,
+                    connector=connector, status_factory=status_factory, claim_call=replay.claim, claim_exists=replay.contains,
                     attach_job=lambda: None)
             except Exception:
                 if previous_raw is None:

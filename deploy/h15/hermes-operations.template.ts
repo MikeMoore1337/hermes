@@ -17,6 +17,7 @@ const MAX_RESULT_BYTES = 64 * 1024;
 const MAX_ARGS_BYTES = 128 * 1024;
 const MAX_RUNNING_PER_DEVICE = 4;
 const CONFIG_TOOL = 'hermes_inspect_personal_config';
+const CONFIG_SET_TOOL = 'hermes_configure_personal_session';
 const RECOVERY_TOOL = 'hermes_get_cached_result';
 const RECOVERY_RETRY_MS = 15_000;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -54,6 +55,10 @@ const operationId = {type:'string',minLength:36,maxLength:36};
 export const OPERATION_TOOLS = [
   {name:'get_config',description:'Read the selected personal device worker’s declared roots and advertised operations. Effective OS permissions and other settings are not inferred.',
     inputSchema:properties({deviceId:{type:'string',maxLength:128}}),annotations:{readOnlyHint:true}},
+  {name:'set_config_value',description:'Change the personal worker calls-per-connection setting within its existing ceiling. Read get_config first and supply its revision; the new value applies after reconnect. Never retry an unknown outcome automatically.',
+    inputSchema:{...properties({deviceId:{type:'string',maxLength:128},key:{type:'string',enum:['max_calls_per_connection']},
+      value:{type:'integer',minimum:1,maximum:64},expected_revision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER-1}}),
+      required:['key','value','expected_revision']},annotations:{readOnlyHint:false,destructiveHint:true}},
   {name:'prepare_remote_tool_call',description:'For a recoverable call, reserve an operation ID, then pass it to start_remote_tool_call and later get_tool_result. Never executes the call itself.',
     inputSchema:properties({deviceId:{type:'string',maxLength:128}})},
   {name:'start_remote_tool_call',description:'Start an approved remote tool once using a previously reserved operation ID. Reusing an ID never starts another call.',
@@ -135,9 +140,10 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
   try {
     const reply = await hub.call(id,CONFIG_TOOL,{}, {timeoutMs:8000});
     const current = store.getDevice(id), live = hub.get(id);
+    // A one-call session can close immediately after its socket-bound reply.
     if (!current || current.user_id !== ctx.userId || current.device_id !== id || current.paused ||
         current.token_hash !== tokenHash || current.name !== profile.name || current.platform !== profile.platform ||
-        !live || live.socket !== socket || live.ownerId !== ctx.userId)
+        (live && (live.socket !== socket || live.ownerId !== ctx.userId)))
       return {status:'refused',reason:'device_unavailable'};
     if (reply.isError || !Array.isArray(reply.content) || reply.content.length !== 1 ||
         reply.content[0].type !== 'text' || typeof reply.content[0].text !== 'string' ||
@@ -145,7 +151,7 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
         /brc_dev_[A-Za-z0-9_-]{40,256}/.test(reply.content[0].text)) throw Error('invalid_config');
     const body = JSON.parse(reply.content[0].text) as Record<string,unknown>;
     if (!body || Array.isArray(body) || Object.keys(body).some(key=>
-        !['schema','roots','operations','limits','configured_release_sha','startup_verified_manifest_sha256','transport_limits'].includes(key)) ||
+        !['schema','roots','operations','limits','configured_release_sha','startup_verified_manifest_sha256','transport_limits','session_settings'].includes(key)) ||
         body.schema !== 'hermes-personal-config-v1' || !Array.isArray(body.roots) ||
         body.roots.length < 1 || body.roots.length > 16 || body.roots.some(root => {
           if (!root || typeof root !== 'object' || Array.isArray(root) ||
@@ -168,6 +174,17 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
           !Number.isSafeInteger(t.idle_receive_timeout_seconds) || (t.idle_receive_timeout_seconds as number)<1 || (t.idle_receive_timeout_seconds as number)>3600)
         throw Error('invalid_config');
     }
+    if (body.session_settings !== undefined) {
+      const s=body.session_settings as Record<string,unknown>;
+      if (!s || typeof s !== 'object' || Array.isArray(s) ||
+          Object.keys(s).sort().join(',') !== 'max_calls_per_connection,previous_max_calls_per_connection,revision' ||
+          !Number.isSafeInteger(s.revision) || (s.revision as number)<0 ||
+          !Number.isSafeInteger(s.max_calls_per_connection) || (s.max_calls_per_connection as number)<1 ||
+          (s.max_calls_per_connection as number)>64 ||
+          (s.previous_max_calls_per_connection !== null && (!Number.isSafeInteger(s.previous_max_calls_per_connection) ||
+            (s.previous_max_calls_per_connection as number)<1 || (s.previous_max_calls_per_connection as number)>64)) ||
+          ((s.revision === 0) !== (s.previous_max_calls_per_connection === null))) throw Error('invalid_config');
+    }
     if (body.limits !== undefined) {
       const limits=body.limits as Record<string,unknown>;
       if (!limits || typeof limits !== 'object' || Array.isArray(limits) ||
@@ -186,9 +203,10 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
     }
     store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'get_config',
       args_hash:null,ok:1,ms:Date.now()-started,error:null});
-    const reportedVersion = typeof live.info.agentVersion === 'string' &&
-      /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(live.info.agentVersion)
-      ? live.info.agentVersion : null;
+    const observed = live ?? dev;
+    const reportedVersion = typeof observed.info.agentVersion === 'string' &&
+      /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(observed.info.agentVersion)
+      ? observed.info.agentVersion : null;
     return {status:'ok',deviceId:id,reported_agent_version:reportedVersion,
       version_scope:'self_reported_not_release_sha',configured_release_sha:body.configured_release_sha ?? null,
       release_scope:'configured_not_installed_code_attestation',roots:body.roots,advertised_operations:body.operations,
@@ -196,10 +214,82 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
       manifest_scope:'worker_self_reported_startup_only_not_current_code_attestation',
       worker_transport_limits:body.transport_limits ?? 'NO_DATA',
       transport_limits_scope:'worker_self_reported_message_and_connection_limits_not_os_or_file_limits',
+      worker_session_settings:body.session_settings ?? 'NO_DATA',
+      session_settings_scope:'worker_self_reported_configured_value_applies_on_next_connection',
       dispatcher_limits:body.limits ?? 'NO_DATA',
       limits_scope:'dispatcher_configuration_not_os_or_hard_cap',
       scope:'worker_declared_not_effective_os_permissions',other_settings:'NO_DATA'};
   } catch { return {status:'refused',reason:'config_unavailable'}; }
+  finally { pending.delete(id); }
+}
+export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
+    ctx:InvokeContext):Promise<Record<string,unknown>> {
+  const args=inputObject(raw,['deviceId','key','value','expected_revision']);
+  if (!args || args.key !== 'max_calls_per_connection' ||
+      !Number.isSafeInteger(args.value) || (args.value as number)<1 || (args.value as number)>64 ||
+      !Number.isSafeInteger(args.expected_revision) || (args.expected_revision as number)<0 ||
+      (args.expected_revision as number)>=Number.MAX_SAFE_INTEGER ||
+      (args.deviceId !== undefined && (typeof args.deviceId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(args.deviceId)))) return {status:'refused',reason:'invalid_arguments'};
+  const id=(args.deviceId as string|undefined) ?? hub.resolveDefault(ctx.userId);
+  if (!id) return {status:'refused',reason:'device_required'};
+  const profile=personalProfile(id), grant=store.getDevice(id), dev=hub.get(id);
+  if (!profile || !grant || grant.device_id !== id || grant.user_id !== ctx.userId || grant.paused || !dev ||
+      dev.ownerId !== ctx.userId || grant.name !== profile.name || grant.platform !== profile.platform ||
+      dev.info.deviceId !== id || dev.info.name !== profile.name || dev.info.platform !== profile.platform ||
+      !['x64','arm64'].includes(dev.info.arch) ||
+      (dev.socket as typeof dev.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== grant.token_hash)
+    return {status:'refused',reason:'device_unavailable'};
+  if (!dev.tools.some(tool=>tool.name === CONFIG_SET_TOOL))
+    return {status:'refused',reason:'agent_capability_unavailable'};
+  let pending=configRequests.get(store);
+  if (!pending) { pending=new Map(); configRequests.set(store,pending); }
+  if (pending.has(id) || pending.size >= 128 || [...pending.values()].filter(owner=>owner === ctx.userId).length >= 4)
+    return {status:'refused',reason:'config_busy'};
+  pending.set(id,ctx.userId);
+  const started=Date.now(), socket=dev.socket, tokenHash=grant.token_hash;
+  const unknown=(reportedReason?:string):Record<string,unknown> => {
+    try { store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'set_config_value',
+      args_hash:null,ok:0,ms:Date.now()-started,error:'RESULT_UNKNOWN_DO_NOT_RETRY'}); } catch { /* No secret or payload in audit. */ }
+    return {status:'unknown',reason:'settings_result_unknown_do_not_retry',do_not_retry:true,
+      ...(reportedReason ? {device_reported_reason:reportedReason} : {})};
+  };
+  try {
+    // One dispatch only. A lost response is ambiguous even if the grant changes.
+    const reply=await hub.call(id,CONFIG_SET_TOOL,
+      {expected_revision:args.expected_revision,value:args.value},{timeoutMs:8000});
+    const current=store.getDevice(id), live=hub.get(id);
+    // DeviceHub binds each reply to its original socket; the worker can close
+    // that socket immediately after replying to apply the new session limit.
+    if (!current || current.device_id !== id || current.user_id !== ctx.userId || current.paused ||
+        current.token_hash !== tokenHash || current.name !== profile.name || current.platform !== profile.platform ||
+        (live && (live.socket !== socket || live.ownerId !== ctx.userId))) return unknown();
+    if ((reply.isError !== undefined && typeof reply.isError !== 'boolean') ||
+        !Array.isArray(reply.content) || reply.content.length !== 1 || reply.content[0].type !== 'text' ||
+        typeof reply.content[0].text !== 'string' || Buffer.byteLength(reply.content[0].text,'utf8') > 4096)
+      return unknown();
+    const body=JSON.parse(reply.content[0].text) as Record<string,unknown>;
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        JSON.stringify(body) !== reply.content[0].text) return unknown();
+    if (reply.isError === true && Object.keys(body).sort().join(',') === 'reason,status' &&
+        body.status === 'conflict' && body.reason === 'settings_revision_changed') {
+      // A device response is not independent proof that no effect occurred.
+      return unknown('settings_revision_changed');
+    }
+    if (reply.isError === true || Object.keys(body).sort().join(',') !==
+        'active_max_calls_per_connection,applies_after_reconnect,max_calls_per_connection,previous_max_calls_per_connection,revision,status' ||
+        body.status !== 'changed' || body.applies_after_reconnect !== true ||
+        body.revision !== (args.expected_revision as number)+1 || body.max_calls_per_connection !== args.value ||
+        !Number.isSafeInteger(body.previous_max_calls_per_connection) || (body.previous_max_calls_per_connection as number)<1 ||
+        (body.previous_max_calls_per_connection as number)>64 || !Number.isSafeInteger(body.active_max_calls_per_connection) ||
+        (body.active_max_calls_per_connection as number)<1 || (body.active_max_calls_per_connection as number)>64) return unknown();
+    store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'set_config_value',
+      args_hash:null,ok:1,ms:Date.now()-started,error:null});
+    return {status:'changed',deviceId:id,key:'max_calls_per_connection',revision:body.revision,
+      value:body.max_calls_per_connection,previous_value:body.previous_max_calls_per_connection,
+      active_value:body.active_max_calls_per_connection,applies_after_reconnect:true,
+      scope:'worker_self_reported_session_limit_not_os_or_quota'};
+  } catch { return unknown(); }
   finally { pending.delete(id); }
 }
 function recover(row:Row, hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, now:number):boolean {
