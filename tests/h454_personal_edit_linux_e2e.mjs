@@ -31,7 +31,10 @@ const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
   {type:'call',id:'binary-multiple',name:'read_multiple_files',args:{paths:[file,'/workspace/fixture.bin']}},
   {type:'call',id:'macro-edit',name:'edit_block',args:{file_path:'/workspace/macro.xlsm',range:'Sheet1!A1:A1',content:[['after']]}},
   {type:'call',id:'macro-write',name:'write_file',args:{path:'/workspace/macro.xlsm',mode:'rewrite',content:'[["after"]]'}},
-  {type:'call',id:'xlsx-edit',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1',content:[['after']]}}];
+  {type:'call',id:'xlsx-edit',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1',content:[['after']]}},
+  {type:'call',id:'docx-create',name:'write_file',args:{path:'/workspace/sample.docx',mode:'rewrite',content:'# \u041f\u0440\u0438\u0432\u0435\u0442\n\nSYNTHETIC_DOCX_BEFORE'}},
+  {type:'call',id:'docx-edit',name:'edit_block',args:{file_path:'/workspace/sample.docx',old_string:'SYNTHETIC_DOCX_BEFORE',new_string:'SYNTHETIC_DOCX_AFTER'}},
+  {type:'call',id:'docx-read',name:'read_file',args:{path:'/workspace/sample.docx'}}];
 const child=spawnSync(process.execPath,['/e2e/adapter.mjs'],{
   input:frames.map(frame=>JSON.stringify(frame)).join('\n')+'\n',encoding:'utf8',timeout:30000});
 assert.equal(child.status,0,child.stderr);
@@ -62,6 +65,11 @@ assert.notEqual(results['xlsx-edit'].isError,true);
 const edited=new Excel.Workbook();
 await edited.xlsx.readFile('/workspace/ordinary.xlsx');
 assert.equal(edited.getWorksheet('Sheet1').getCell('A1').value,'after');
+for (const id of ['docx-create','docx-edit','docx-read']) assert.notEqual(results[id].isError,true);
+const docx=JSON.stringify(results['docx-read']);
+assert.ok(docx.includes('\u041f\u0440\u0438\u0432\u0435\u0442'));
+assert.ok(docx.includes('SYNTHETIC_DOCX_AFTER'));
+assert.ok(!docx.includes('SYNTHETIC_DOCX_BEFORE'));
 assert.equal(await readFile(file,'utf8'),original);
 let logged=true;
 try { await access('/tmp/brc/logs/fuzzy-search.log'); } catch (err) {
