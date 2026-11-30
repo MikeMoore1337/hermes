@@ -280,6 +280,11 @@ try {
     throw Error('SUPPORT_SEARCH_FAILED');
   const read = await client.callTool({name:'read_remote_support_article',arguments:{articleId:'unknown-result'}});
   if (read.isError || JSON.parse(read.content[0].text).diagnosis !== 'not_performed') throw Error('SUPPORT_READ_FAILED');
+  const normalDeviceList=store.listDevices;
+  store.listDevices=()=>{throw Error('synthetic device store unavailable')};
+  const offlineArticle=await client.callTool({name:'read_remote_support_article',arguments:{articleId:'unknown-result'}});
+  store.listDevices=normalDeviceList;
+  if (offlineArticle.isError) throw Error('SUPPORT_ARTICLE_UNAVAILABLE_WITHOUT_DEVICE_STORE');
   const observed=await client.callTool({name:'read_remote_support_article',arguments:{articleId:'device-offline',deviceId:'d-test'}});
   const observation=JSON.parse(observed.content[0].text).observation;
   if (observed.isError || observation?.state !== 'connected' || observation.cause !== 'unknown' ||
