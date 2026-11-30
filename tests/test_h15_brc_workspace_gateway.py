@@ -162,6 +162,12 @@ const multiStats=api.usageSnapshot({},multiStore,'owner',[]);
 assert.deepEqual(multiStats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2},
  {deviceId:'second',total:1,success:1,error:0,unknown:0}]);
 assert.ok(!JSON.stringify(multiStats.calls_by_device).includes('transferred'));
+const ambiguousStore={...auditStore,recentAudit:()=>[
+ {device_id:'mine',tool:'write_file',ts:15,ok:0,ms:2,error:'UNKNOWN_TOOL'}]};
+const ambiguousAudit=api.recentToolCalls({},ambiguousStore,'owner');
+assert.equal(ambiguousAudit.entries[0].status,'unknown');
+assert.equal(ambiguousAudit.entries[0].error_category,'UNKNOWN_TOOL');
+assert.equal(api.usageSnapshot({},ambiguousStore,'owner',[]).calls.unknown,1);
 assert.equal(stats.availability.online,1); assert.equal(stats.availability.uptime,'NO_DATA');
 assert.equal(stats.model_quota,'NOT_MEASURED');
 const connectedAt=Date.now()-5000;

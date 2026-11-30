@@ -57,6 +57,8 @@ const AUDIT_TOOLS = new Set(['get_config', 'start_process', 'read_process_output
 const AUDIT_ERRORS = new Set(['UNKNOWN_TOOL', 'CALL_TIMEOUT', 'DEVICE_REPLACED',
   'DEVICE_DISCONNECTED', 'DEVICE_HEARTBEAT_EXPIRED', 'RELAY_SHUTDOWN', 'REMOTE_TOOL_FAILED',
   'RESULT_UNKNOWN_DO_NOT_RETRY']);
+// The same audit code can also come from a device result after dispatch.
+// Even UNKNOWN_TOOL therefore does not establish that no side effect occurred.
 
 export function recentToolCalls(args: unknown, store: AuditReader, userId: string): Record<string, unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused', reason:'invalid_arguments'};
