@@ -114,7 +114,9 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     if (typeof d.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(d.deviceId) ||
         typeof d.online !== 'boolean' || typeof d.paused !== 'boolean' || seen.has(d.deviceId)) return false;
     const grant = store.getDevice(d.deviceId);
-    if (!grant || grant.user_id !== userId || !!grant.paused !== d.paused) return false;
+    if (!grant || grant.user_id !== userId ||
+        (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true) ||
+        !!grant.paused !== d.paused) return false;
     seen.add(d.deviceId);
     return true;
   });

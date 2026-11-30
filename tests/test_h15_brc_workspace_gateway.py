@@ -168,7 +168,7 @@ const auditRows=[
  {device_id:'mine',tool:'write_file',ts:17,ok:0,ms:8,error:'RESULT_UNKNOWN_DO_NOT_RETRY'},
 ];
 const auditStore={recentAudit:(user,limit)=>{assert.equal(user,'owner');assert.equal(limit,100);return auditRows},
- getDevice:id=>id==='mine'?{user_id:'owner'}:id==='paused'?{user_id:'owner',paused:1}:
+ getDevice:id=>id==='mine'?{user_id:'owner',paused:0}:id==='paused'?{user_id:'owner',paused:1}:
   id==='transferred'?{user_id:'another'}:undefined,
  getUser:id=>id==='owner'?{id,username:'owner-name',password_hash:'SECRET_PASSWORD_HASH'}:undefined};
 const recent=api.recentToolCalls({},auditStore,'owner');
@@ -222,6 +222,10 @@ const pausedRace=api.usageSnapshot({},pausedStore,'owner',[{deviceId:'mine',onli
 assert.equal(pausedRace.availability.current_connections.length,0);
 assert.equal(pausedRace.availability.paired,0);
 assert.equal(pausedRace.availability.snapshot_omissions,1);
+const malformedStore={...auditStore,getDevice:()=>({user_id:'owner',paused:'false'})};
+const malformed=api.usageSnapshot({},malformedStore,'owner',[{deviceId:'mine',online:true,paused:true}]);
+assert.equal(malformed.availability.paired,0);
+assert.equal(malformed.availability.snapshot_omissions,1);
 const identity=api.viewerIdentity({},auditStore,'owner',[
  {deviceId:'mine',name:'Mine',online:true,paused:false},
  {deviceId:'transferred',name:'Other owner',online:true,paused:false},
