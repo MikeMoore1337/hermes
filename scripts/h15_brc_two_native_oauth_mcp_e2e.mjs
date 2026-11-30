@@ -126,7 +126,7 @@ must(tools.has('read_file') && tools.has('write_file') &&
      tools.has('start_process') && tools.has('list_devices'),
      'TWO_NATIVE_MCP_REAL_FILE_AND_PROCESS_TOOLS');
 must(!tools.has('get_config') && !tools.has('send_file_transfer') &&
-     !tools.has('set_config_value') && !tools.has('get_recent_tool_calls'),
+     !tools.has('set_config_value') && tools.has('get_recent_tool_calls'),
      'TWO_NATIVE_MCP_RESTRICTED_TOOLSET');
 const call = (name, args) => rpc('tools/call', { name, arguments: args });
 
@@ -201,6 +201,35 @@ const readBack = await call('read_file', {
 must(readBack.isError !== true &&
      JSON.stringify(readBack).includes('owner-approved-ephemeral-mcp-file'),
      'TWO_NATIVE_WRITTEN_FILE_READ_BACK');
+
+// Relay-owned history exposes only bounded metadata, not agent history or file contents.
+const history = await call('get_recent_tool_calls', {});
+const historyBody = JSON.parse(history.content?.[0]?.text ?? '{}');
+must(history.isError !== true && historyBody.status === 'ok' && Array.isArray(historyBody.entries) &&
+     !JSON.stringify(historyBody).includes('owner-approved-ephemeral-mcp-file') &&
+     historyBody.entries.every(row => !('args_hash' in row) && !('client' in row)),
+     'TWO_NATIVE_RELAY_HISTORY_REDACTED');
+
+// Actual OAuth MCP -> relay -> real sandbox agent, with one reserved ID and no replay.
+const prepared = await call('prepare_remote_tool_call', {deviceId:'ci-native-one'});
+const operation = JSON.parse(prepared.content?.[0]?.text ?? '{}');
+must(prepared.isError !== true && operation.state === 'waiting', 'TWO_NATIVE_OPERATION_PREPARED');
+const startArgs = {operationId:operation.operationId,tool:'read_file',arguments:{path:'/workspace/identity.txt'}};
+const started = await call('start_remote_tool_call', startArgs);
+must(started.isError !== true, 'TWO_NATIVE_OPERATION_STARTED');
+let completed;
+for (let attempt=0; attempt<30; attempt++) {
+  const result = await call('get_tool_result', {operationId:operation.operationId});
+  const body = JSON.parse(result.content?.[0]?.text ?? '{}');
+  if (body.state !== 'running' && body.state !== 'waiting') { completed=body; break; }
+  await new Promise(resolve => setTimeout(resolve,100));
+}
+must(completed?.state === 'success' && completed.result_available === true &&
+     JSON.stringify(completed.result).includes('real-ci-agent-one'), 'TWO_NATIVE_OPERATION_RESULT');
+const duplicateOperation = await call('start_remote_tool_call', startArgs);
+must(duplicateOperation.isError === true &&
+     JSON.parse(duplicateOperation.content?.[0]?.text ?? '{}').reason === 'operation_already_started_or_finished_do_not_retry',
+     'TWO_NATIVE_OPERATION_NO_REPLAY');
 
 const deniedPath = await call('write_file', {
   deviceId: 'ci-native-two', path: '/opt/brc/package.json',

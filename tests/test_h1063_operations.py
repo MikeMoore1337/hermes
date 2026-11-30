@@ -129,7 +129,9 @@ assert.equal(restarted.operationAction('start_remote_tool_call',{operationId:siz
 await new Promise(resolve=>setImmediate(resolve));
 const count=Number(db.prepare('SELECT count(*) AS n FROM hermes_remote_calls').get().n);
 const insert=db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)');
-for(let i=count;i<256;i++) insert.run('fixture-'+i,'owner','device-1','hash','waiting',null,Date.now(),Date.now());
+for(let i=count;i<64;i++) insert.run('fixture-'+i,'owner','device-1','hash','waiting',null,Date.now(),Date.now());
+assert.equal(restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,invoke).reason,'operation_owner_capacity');
+for(let i=64;i<256;i++) insert.run('fixture-'+i,'other','device-1','hash','waiting',null,Date.now(),Date.now());
 assert.equal(restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,invoke).reason,'operation_capacity');
 db.close();
 })().catch(error=>{console.error(error);process.exitCode=1});

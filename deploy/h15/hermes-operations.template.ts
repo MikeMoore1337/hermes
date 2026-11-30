@@ -10,6 +10,7 @@ const RETENTION_MS = 24 * 60 * 60 * 1000;
 const RESULT_MS = 15 * 60 * 1000;
 const RUN_MS = 120_000;
 const MAX_RECORDS = 256;
+const MAX_OWNER_RECORDS = 64;
 const MAX_RESULT_BYTES = 64 * 1024;
 const MAX_ARGS_BYTES = 128 * 1024;
 const MAX_RUNNING_PER_DEVICE = 4;
@@ -96,6 +97,9 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
     try {
       const count = store.db.prepare('SELECT count(*) AS n FROM hermes_remote_calls').get() as {n:number};
       if (count.n >= MAX_RECORDS) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_capacity'}; }
+      const ownerCount = store.db.prepare('SELECT count(*) AS n FROM hermes_remote_calls WHERE owner_id=?')
+        .get(ctx.userId) as {n:number};
+      if (ownerCount.n >= MAX_OWNER_RECORDS) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_owner_capacity'}; }
       const id = randomUUID();
       store.db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)')
         .run(id,ctx.userId,deviceId,hashGrant(grant.token_hash),'waiting',null,now,now);

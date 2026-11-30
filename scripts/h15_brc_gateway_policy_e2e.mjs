@@ -295,6 +295,9 @@ try {
   const prepared = await client.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:'d-test'}});
   const operation = JSON.parse(prepared.content[0].text);
   if (prepared.isError || operation.state !== 'waiting') throw Error('OPERATION_PREPARE_FAILED');
+  const forbidden = await client.callTool({name:'start_remote_tool_call',arguments:{
+    operationId:operation.operationId,tool:'set_config_value',arguments:{key:'fixture',value:'fixture'}}});
+  if (!forbidden.isError || invoked !== 0) throw Error('OPERATION_POLICY_BYPASS');
   const startArgs = {operationId:operation.operationId,tool:'write_file',arguments:{path:'/workspace/test',content:'SYNTHETIC_PRIVATE_INPUT'}};
   const started = await client.callTool({name:'start_remote_tool_call',arguments:startArgs});
   if (started.isError) throw Error('OPERATION_START_FAILED');

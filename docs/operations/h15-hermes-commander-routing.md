@@ -12,7 +12,8 @@ interrupted or expired operation must not be repeated automatically.
 
 The existing relay SQLite database gains a `hermes_remote_calls` metadata
 table when the operation tools are first used. It contains no arguments or
-tool result bodies. At most 256 operation records are accepted; inactive
+tool result bodies. At most 256 operation records are accepted, with at most
+64 per owner; inactive
 records older than 24 hours are removed opportunistically. The result body is
 held only in relay process memory for at most 15 minutes and at most 64 KiB
 per operation; an oversized or expired result is explicitly unavailable.
