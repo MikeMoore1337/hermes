@@ -3,14 +3,15 @@ $ErrorActionPreference = 'Stop'
 
 # This runs only inside the existing personal AppContainer. No PATH lookup,
 # Python launcher, install, network command, or Git trust grant is introduced.
-$git = 'C:\Program Files\Git\mingw64\bin\git.exe'
+$git = @('C:\Program Files\Git\mingw64\bin\git.exe', 'C:\Program Files\Git\bin\git.exe',
+         'C:\Program Files\Git\cmd\git.exe') | Where-Object { [IO.File]::Exists($_) } | Select-Object -First 1
 $result = @{schema=1; status='unavailable'}
 try {
     if ($EncodedRoot.Length -gt 6000) { throw 'denied' }
     $root = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($EncodedRoot))
     if ($root.Length -lt 3 -or $root.Length -gt 2048 -or $root -match '[\x00-\x1f"*?<>|]') { throw 'denied' }
     $root = [IO.Path]::GetFullPath($root).TrimEnd('\')
-    if (-not [IO.Directory]::Exists($root) -or -not [IO.File]::Exists($git)) { throw 'denied' }
+    if (-not [IO.Directory]::Exists($root) -or [string]::IsNullOrEmpty($git)) { throw 'denied' }
 
     $matchingGrant = $false
     $count = 0

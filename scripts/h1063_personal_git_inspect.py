@@ -43,7 +43,12 @@ def _git(root: Path, *args: str, allow_missing: bool = False) -> str | None:
             env.update({'GIT_CONFIG_COUNT':'1', 'GIT_CONFIG_KEY_0':'safe.directory',
                         'GIT_CONFIG_VALUE_0':str(root)})
     # Never search the working directory or PATH for a project-supplied git.
-    git = r'C:\Program Files\Git\mingw64\bin\git.exe' if os.name == 'nt' else '/usr/bin/git'
+    candidates = (r'C:\Program Files\Git\mingw64\bin\git.exe',
+                  r'C:\Program Files\Git\bin\git.exe',
+                  r'C:\Program Files\Git\cmd\git.exe') if os.name == 'nt' else ('/usr/bin/git',)
+    git = next((value for value in candidates if os.path.isfile(value)), None)
+    if git is None:
+        raise ProbeDenied()
     command = [git, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + os.devnull,
                '-C', str(root), *args]
     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}

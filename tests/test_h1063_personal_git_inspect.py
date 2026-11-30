@@ -113,7 +113,9 @@ class PersonalGitInspectionTests(unittest.TestCase):
         with patch.dict(os.environ,base,clear=True), patch('subprocess.Popen',return_value=FakeChild()) as popen:
             self.assertEqual(_git(self.root,'rev-parse','HEAD'),'fixture')
             env=popen.call_args.kwargs['env']
-            expected_git = r'C:\Program Files\Git\mingw64\bin\git.exe' if os.name == 'nt' else '/usr/bin/git'
+            candidates = (r'C:\Program Files\Git\mingw64\bin\git.exe', r'C:\Program Files\Git\bin\git.exe',
+                          r'C:\Program Files\Git\cmd\git.exe') if os.name == 'nt' else ('/usr/bin/git',)
+            expected_git = next(path for path in candidates if os.path.isfile(path))
             self.assertEqual(popen.call_args.args[0][0], expected_git)
             self.assertEqual(env['GIT_CONFIG_COUNT'],'1')
             self.assertEqual(env['GIT_CONFIG_VALUE_0'],str(self.root))
@@ -149,12 +151,27 @@ class PersonalGitInspectionTests(unittest.TestCase):
                 str(self.root),'a'*40,'main',None,'b'*40]):
             self.assertEqual(inspect(str(self.root)),{'schema':1,'status':'unavailable'})
 
-    def windows_command(self, root_path):
+    @unittest.skipUnless(os.name == 'nt', 'Windows system Git diagnostic')
+    def test_windows_system_git_can_read_synthetic_repository(self):
+        candidates = (r'C:\Program Files\Git\mingw64\bin\git.exe', r'C:\Program Files\Git\bin\git.exe',
+                      r'C:\Program Files\Git\cmd\git.exe')
+        present = [path for path in candidates if os.path.isfile(path)]
+        self.assertTrue(present,'No Git executable in the fixed Program Files allowlist')
+        result=subprocess.run([present[0],'-c','core.fsmonitor=false','-c','core.hooksPath=NUL',
+                               '-C',str(self.root),'rev-parse','--show-toplevel'],env=self.env,
+                              capture_output=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
+        category='dubious_ownership' if b'dubious ownership' in result.stderr.lower() else 'other'
+        self.assertEqual(result.returncode,0,'Fixed system Git failed; category='+category)
+        self.assertEqual(os.path.normcase(os.path.normpath(result.stdout.decode().strip())),
+                         os.path.normcase(str(self.root)))
+
+    def windows_command(self, root_path, source_override=None):
         executable = Path(r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe')
         if not executable.is_file():
             self.skipTest('system PowerShell unavailable')
         script = Path(__file__).resolve().parents[1] / 'scripts/h1063_personal_git_windows.ps1'
-        payload = base64.b64encode(gzip.compress(script.read_bytes(),compresslevel=9,mtime=0)).decode('ascii')
+        source_bytes=script.read_bytes() if source_override is None else source_override
+        payload = base64.b64encode(gzip.compress(source_bytes,compresslevel=9,mtime=0)).decode('ascii')
         root = base64.b64encode(str(root_path).encode('utf-8')).decode('ascii')
         source = (f"$b=[Convert]::FromBase64String('{payload}');$m=New-Object IO.MemoryStream(,$b);"
                   "$g=New-Object IO.Compression.GZipStream($m,[IO.Compression.CompressionMode]::Decompress);"
@@ -163,8 +180,8 @@ class PersonalGitInspectionTests(unittest.TestCase):
         self.assertLessEqual(len(command),4096)
         return command
 
-    def windows_probe(self, root_path):
-        command=self.windows_command(root_path)
+    def windows_probe(self, root_path, source_override=None):
+        command=self.windows_command(root_path,source_override)
         env={**self.env,'PATH':str(root_path)+os.pathsep+self.env.get('PATH','')}
         run = subprocess.run(command,shell=True,capture_output=True,text=True,timeout=25,env=env,cwd=root_path)
         self.assertEqual(run.returncode,0,run.stderr)
@@ -202,6 +219,18 @@ class PersonalGitInspectionTests(unittest.TestCase):
         data,run=self.windows_probe(self.root)
         self.assertEqual(data,{'schema':1,'status':'unavailable'})
         self.assertNotIn('SYNTHETIC_SECRET_',run.stdout+run.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell probe')
+    def test_windows_probe_uses_fixed_fallback_if_direct_git_is_missing(self):
+        self.git('remote','add','origin','https://github.com/example/project.git')
+        script = Path(__file__).resolve().parents[1] / 'scripts/h1063_personal_git_windows.ps1'
+        original=b'C:\\Program Files\\Git\\mingw64\\bin\\git.exe'
+        replacement=b'C:\\Program Files\\Git\\h1063-missing\\git.exe'
+        source=script.read_bytes()
+        self.assertEqual(source.count(original),1)
+        data,_=self.windows_probe(self.root,source.replace(original,replacement,1))
+        self.assertEqual(data['status'],'observed')
+        self.assertEqual(data['origin'],'https://github.com/example/project.git')
 
     @unittest.skipUnless(os.name == 'nt' and os.environ.get('H1063_SYNTHETIC_PSEC') == '1',
                          'explicit synthetic Windows PSEC verification')
