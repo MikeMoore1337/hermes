@@ -123,8 +123,8 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     if "hermes-workspaces.js" in original:
         raise AuditError("already_patched")
     template_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-workspaces.template.ts"
-    # Retain a fixed source bound while accommodating personal-first routing.
-    if template_file.is_symlink() or not template_file.is_file() or template_file.stat().st_size > 57344:
+    # Keep a fixed bound while accommodating reviewed routing and reporting.
+    if template_file.is_symlink() or not template_file.is_file() or template_file.stat().st_size > 60 * 1024:
         raise AuditError("unsafe_workspace_template")
     template = template_file.read_text(encoding="utf-8")
     support_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-support.template.ts"

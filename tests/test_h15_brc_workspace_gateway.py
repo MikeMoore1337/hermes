@@ -58,6 +58,18 @@ class H15WorkspaceMcpTests(unittest.TestCase):
                 apply(self.root, REGISTRY)
         self.assertFalse(self.module.exists())
 
+    def test_oversized_workspace_template_is_denied_before_write(self):
+        real_stat = Path.stat
+        def bounded_stat(path, *args, **kwargs):
+            result = real_stat(path, *args, **kwargs)
+            if path.name == 'hermes-workspaces.template.ts':
+                return SimpleNamespace(st_mode=result.st_mode, st_size=60 * 1024 + 1)
+            return result
+        with patch.object(Path, 'stat', bounded_stat):
+            with self.assertRaisesRegex(AuditError, 'unsafe_workspace_template'):
+                apply(self.root, REGISTRY)
+        self.assertFalse(self.module.exists())
+
     def test_source_drift_denied(self):
         self.server.write_text(self.server.read_text().replace("const out = await invokeTool", "const bad = await invokeTool"))
         with self.assertRaisesRegex(AuditError, "gateway_source_marker_drift"):
@@ -156,7 +168,8 @@ const auditRows=[
  {device_id:'mine',tool:'write_file',ts:17,ok:0,ms:8,error:'RESULT_UNKNOWN_DO_NOT_RETRY'},
 ];
 const auditStore={recentAudit:(user,limit)=>{assert.equal(user,'owner');assert.equal(limit,100);return auditRows},
- getDevice:id=>id==='mine'?{user_id:'owner'}:id==='transferred'?{user_id:'another'}:undefined,
+ getDevice:id=>id==='mine'?{user_id:'owner'}:id==='paused'?{user_id:'owner',paused:1}:
+  id==='transferred'?{user_id:'another'}:undefined,
  getUser:id=>id==='owner'?{id,username:'owner-name',password_hash:'SECRET_PASSWORD_HASH'}:undefined};
 const recent=api.recentToolCalls({},auditStore,'owner');
 assert.equal(recent.status,'ok'); assert.equal(recent.entries.length,3);
@@ -165,7 +178,8 @@ assert.equal(recent.entries[0].error_category,'CALL_TIMEOUT');
 assert.equal(recent.entries[0].status,'unknown');
 assert.equal(recent.entries[1].tool,'other'); assert.equal(recent.entries[1].error_category,'OTHER');
 assert.equal(recent.entries[2].status,'unknown');
-const stats=api.usageSnapshot({},auditStore,'owner',[{online:true,paused:false},{online:true,paused:true}]);
+const stats=api.usageSnapshot({},auditStore,'owner',[
+ {deviceId:'mine',online:true,paused:false},{deviceId:'paused',online:true,paused:true}]);
 assert.deepEqual(stats.calls,{total:3,success:0,error:1,unknown:2});
 assert.deepEqual(stats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2}]);
 const multiRows=[...auditRows,{device_id:'second',tool:'read_file',ts:16,ok:1,ms:1,error:null}];
@@ -192,11 +206,22 @@ assert.equal(connections.availability.current_connections.length,1);
 assert.equal(connections.availability.current_connections[0].deviceId,'mine');
 assert.equal(connections.availability.current_connections[0].connected_since_ms,connectedAt);
 assert.ok(connections.availability.current_connections[0].continuous_connection_ms>=5000);
+assert.equal(connections.availability.paired,1);
+assert.equal(connections.availability.online,1);
+assert.equal(connections.availability.paused,0);
+assert.equal(connections.availability.snapshot_omissions,2);
+assert.equal(connections.availability.counts_scope,'rechecked_owner_grants_matching_snapshot');
 assert.equal(connections.availability.uptime,'NO_DATA');
+const duplicate=api.usageSnapshot({},auditStore,'owner',[
+ {deviceId:'mine',online:true,paused:false},{deviceId:'mine',online:true,paused:false}]);
+assert.equal(duplicate.availability.paired,1);
+assert.equal(duplicate.availability.online,1);
 const pausedStore={...auditStore,getDevice:id=>id==='mine'?{user_id:'owner',paused:1}:undefined};
 const pausedRace=api.usageSnapshot({},pausedStore,'owner',[{deviceId:'mine',online:true,paused:false}],
  {get:id=>({ownerId:'owner',connectedAt})});
 assert.equal(pausedRace.availability.current_connections.length,0);
+assert.equal(pausedRace.availability.paired,0);
+assert.equal(pausedRace.availability.snapshot_omissions,1);
 const identity=api.viewerIdentity({},auditStore,'owner',[
  {deviceId:'mine',name:'Mine',online:true,paused:false},
  {deviceId:'transferred',name:'Other owner',online:true,paused:false},

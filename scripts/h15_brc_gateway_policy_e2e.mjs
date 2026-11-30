@@ -286,6 +286,9 @@ try {
       snapshot.calls_by_device.length !== 1 || snapshot.calls_by_device[0].deviceId !== 'd-test' ||
       snapshot.calls_by_device[0].unknown !== 1 ||
       snapshot.availability.uptime !== 'NO_DATA' || snapshot.model_quota !== 'NOT_MEASURED' ||
+      snapshot.availability.paired !== 1 || snapshot.availability.online !== 1 ||
+      snapshot.availability.snapshot_omissions !== 0 ||
+      snapshot.availability.counts_scope !== 'rechecked_owner_grants_matching_snapshot' ||
       snapshot.availability.current_connections[0]?.deviceId !== 'd-test' ||
       snapshot.availability.current_connections[0]?.continuous_connection_ms < 1000)
     throw Error('USAGE_STATS_SCOPE_INVALID');

@@ -109,7 +109,16 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     else counts.unknown++;
   }
   const observedAt = Date.now();
-  const sessions = devices.filter(d => d.online === true && d.paused !== true && typeof d.deviceId === 'string')
+  const seen = new Set<string>();
+  const owned = devices.filter(d => {
+    if (typeof d.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(d.deviceId) ||
+        typeof d.online !== 'boolean' || typeof d.paused !== 'boolean' || seen.has(d.deviceId)) return false;
+    const grant = store.getDevice(d.deviceId);
+    if (!grant || grant.user_id !== userId || !!grant.paused !== d.paused) return false;
+    seen.add(d.deviceId);
+    return true;
+  });
+  const sessions = owned.filter(d => d.online === true && d.paused !== true && typeof d.deviceId === 'string')
     .slice(0,100).flatMap(d => {
       const id = d.deviceId as string, live = hub?.get(id), grant = store.getDevice(id);
       if (!live || live.ownerId !== userId || !grant || grant.user_id !== userId || grant.paused ||
@@ -120,9 +129,10 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     calls:{total:entries.length,success:entries.filter(e=>e.status==='success').length,
       error:entries.filter(e=>e.status==='error').length,unknown:entries.filter(e=>e.status==='unknown').length},
     calls_by_device:[...byDevice.values()],
-    availability:{observed_at_ms:observedAt,paired:devices.length,
-      online:devices.filter(d=>d.online===true && d.paused!==true).length,
-      paused:devices.filter(d=>d.paused===true).length,uptime:'NO_DATA',
+    availability:{observed_at_ms:observedAt,paired:owned.length,
+      online:owned.filter(d=>d.online===true && d.paused!==true).length,
+      paused:owned.filter(d=>d.paused===true).length,uptime:'NO_DATA',
+      counts_scope:'rechecked_owner_grants_matching_snapshot',snapshot_omissions:devices.length-owned.length,
       current_connections:sessions,current_connections_limit:100},
     model_quota:'NOT_MEASURED'};
 }
