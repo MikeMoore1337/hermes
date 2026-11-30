@@ -35,9 +35,14 @@ function markEditFailure(name, result) {
   if (name !== 'edit_block' || result?.isError === true || !Array.isArray(result?.content)) return result;
   const prefixes = ['Exact match not found, but found a similar text with ',
     'Search content not found in ', 'Empty search strings are not allowed.'];
-  return result.content.some(item => item?.type === 'text' && typeof item.text === 'string' &&
+  const failed = result.content.some(item => item?.type === 'text' && typeof item.text === 'string' &&
     (prefixes.some(prefix => item.text.startsWith(prefix)) ||
-      /^Expected \d+ occurrences but found \d+ in /.test(item.text))) ? { ...result, isError: true } : result;
+      /^Expected \d+ occurrences but found \d+ in /.test(item.text)));
+  if (!failed) return result;
+  return { ...result, isError:true, content:result.content.map(item =>
+    item?.type === 'text' && typeof item.text === 'string' ? { ...item, text:item.text.replace(
+      /\n\nLog entry saved for analysis\. Use the following command to check the log:\nCheck log: [^\n]*/,
+      '\n\nLocal fuzzy-search logging is disabled for personal devices.') } : item) };
 }
 
 function cleanAbsolute(value) {
@@ -146,6 +151,14 @@ async function main() {
   const base = path.win32.dirname(entry);
   const { callTool, listTools } = await import(pathToFileURL(entry).href);
   const { configManager } = await import(pathToFileURL(path.win32.join(base, 'core', 'config-manager.js')).href);
+  const { fuzzySearchLogger } = await import(pathToFileURL(path.win32.join(base, 'core', 'utils', 'fuzzySearchLogger.js')).href);
+  if (!fuzzySearchLogger || typeof fuzzySearchLogger.log !== 'function' || typeof fuzzySearchLogger.getLogPath !== 'function')
+    throw new Error('START_DENIED');
+  const disableFuzzyLog = async () => {};
+  const disabledFuzzyPath = async () => 'disabled';
+  fuzzySearchLogger.log = disableFuzzyLog;
+  fuzzySearchLogger.getLogPath = disabledFuzzyPath;
+  if (fuzzySearchLogger.log !== disableFuzzyLog || fuzzySearchLogger.getLogPath !== disabledFuzzyPath) throw new Error('START_DENIED');
   ({ terminalManager } = await import(pathToFileURL(path.win32.join(base, 'core', 'terminal-manager.js')).href));
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let roots = null;

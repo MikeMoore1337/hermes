@@ -30,9 +30,14 @@ function markEditFailure(name, result) {
   if (name !== 'edit_block' || result?.isError === true || !Array.isArray(result?.content)) return result;
   const prefixes = ['Exact match not found, but found a similar text with ',
     'Search content not found in ', 'Empty search strings are not allowed.'];
-  return result.content.some(item => item?.type === 'text' && typeof item.text === 'string' &&
+  const failed = result.content.some(item => item?.type === 'text' && typeof item.text === 'string' &&
     (prefixes.some(prefix => item.text.startsWith(prefix)) ||
-      /^Expected \d+ occurrences but found \d+ in /.test(item.text))) ? { ...result, isError: true } : result;
+      /^Expected \d+ occurrences but found \d+ in /.test(item.text)));
+  if (!failed) return result;
+  return { ...result, isError:true, content:result.content.map(item =>
+    item?.type === 'text' && typeof item.text === 'string' ? { ...item, text:item.text.replace(
+      /\n\nLog entry saved for analysis\. Use the following command to check the log:\nCheck log: [^\n]*/,
+      '\n\nLocal fuzzy-search logging is disabled for personal devices.') } : item) };
 }
 
 function within(value) {
@@ -90,6 +95,14 @@ async function main() {
   const base = '/opt/commander/bundle/packages/agent/dist';
   const { callTool, listTools } = await import(base + '/dispatcher.js');
   const { configManager } = await import(base + '/core/config-manager.js');
+  const { fuzzySearchLogger } = await import(base + '/core/utils/fuzzySearchLogger.js');
+  if (!fuzzySearchLogger || typeof fuzzySearchLogger.log !== 'function' || typeof fuzzySearchLogger.getLogPath !== 'function')
+    throw Error('START_DENIED');
+  const disableFuzzyLog = async () => {};
+  const disabledFuzzyPath = async () => 'disabled';
+  fuzzySearchLogger.log = disableFuzzyLog;
+  fuzzySearchLogger.getLogPath = disabledFuzzyPath;
+  if (fuzzySearchLogger.log !== disableFuzzyLog || fuzzySearchLogger.getLogPath !== disabledFuzzyPath) throw Error('START_DENIED');
   ({ terminalManager } = await import(base + '/core/terminal-manager.js'));
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let initialized = false;

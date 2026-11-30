@@ -46,12 +46,14 @@ class PersonalDispatcherTests(unittest.TestCase):
         (bundle / "package.json").write_text('{"type":"module"}', encoding="utf-8")
         (bundle / "dispatcher.js").write_text(
             "import {writeFile} from 'node:fs/promises';\n"
+            "import {fuzzySearchLogger} from './core/utils/fuzzySearchLogger.js';\n"
             "export const listTools=()=>" + json.dumps([{"name": name} for name in TOOLS]) + ";\n"
             "export async function callTool(name,args){\n"
             " process.stdout.write('UNTRUSTED_LOG_MUST_NOT_ENTER_PROTOCOL\\n');\n"
             " if(name==='start_process'&&args.command==='synthetic_wait')"
             "await new Promise(r=>setTimeout(r,1300));\n"
-            " if(name==='edit_block'&&args.old_string==='fuzzy')return {content:[{type:'text',text:'Exact match not found, but found a similar text with 75% similarity'}]};\n"
+            " if(name==='edit_block'&&args.old_string==='fuzzy'){await fuzzySearchLogger.log({});const p=await fuzzySearchLogger.getLogPath();"
+            "return {content:[{type:'text',text:'Exact match not found, but found a similar text with 75% similarity\\n\\nLog entry saved for analysis. Use the following command to check the log:\\nCheck log: '+p}]};}\n"
             " if(name==='edit_block'&&args.old_string==='missing')return {content:[{type:'text',text:'Search content not found in fixture'}]};\n"
             " if(name==='edit_block'&&args.old_string==='empty')return {content:[{type:'text',text:'Empty search strings are not allowed. Please provide a non-empty string to search for.'}]};\n"
             " if(name==='edit_block'&&args.old_string==='duplicate')return {content:[{type:'text',text:'Expected 1 occurrences but found 2 in fixture. Double check'}]};\n"
@@ -66,6 +68,10 @@ class PersonalDispatcherTests(unittest.TestCase):
             "blockedCommands:['shutdown','format'],defaultShell:'C:\\\\Windows\\\\cmd.exe',token:'SECRET_FIXTURE'};}};\n", encoding="utf-8")
         (core / "terminal-manager.js").write_text(
             "export const terminalManager={listActiveSessions(){return []},forceTerminate(){}};\n", encoding="utf-8")
+        (core / "utils").mkdir()
+        (core / "utils" / "fuzzySearchLogger.js").write_text(
+            "export const fuzzySearchLogger={async log(){throw Error('private log called')},async getLogPath(){throw Error('private path called')}};\n",
+            encoding="utf-8")
         return bundle / "dispatcher.js"
 
     def run_adapter(self, base: Path, frames):
@@ -114,6 +120,8 @@ class PersonalDispatcherTests(unittest.TestCase):
             by_id = {item['id']: item['result'] for item in result[1:]}
             for value in ('fuzzy', 'missing', 'empty', 'duplicate'):
                 self.assertTrue(by_id[value]['isError'], value)
+            self.assertIn('Local fuzzy-search logging is disabled', by_id['fuzzy']['content'][0]['text'])
+            self.assertNotIn('Log entry saved', by_id['fuzzy']['content'][0]['text'])
             self.assertFalse(by_id['success']['isError'])
             self.assertEqual(target.read_text(encoding='utf-8'), 'original')
 

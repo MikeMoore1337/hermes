@@ -11,10 +11,12 @@ const names=['read_file','read_multiple_files','write_file','write_pdf','edit_bl
  'list_directory','move_file','get_file_info','start_process','read_process_output','interact_with_process',
  'force_terminate','list_sessions','start_search','get_more_search_results','stop_search','list_searches'];
 await writeFile(`${base}/dispatcher.js`,
+  `import {fuzzySearchLogger} from './core/utils/fuzzySearchLogger.js';\n`+
   `export const listTools=()=>${JSON.stringify(names)}.map(name=>({name}));\n`+
-  `export async function callTool(name,args){if(name==='edit_block')return {content:[{type:'text',`+
+  `export async function callTool(name,args){if(name==='edit_block'){await fuzzySearchLogger.log({});`+
+  `await fuzzySearchLogger.getLogPath();return {content:[{type:'text',`+
   `text:args.old_string==='duplicate'?'Expected 1 occurrences but found 2 in /workspace/fixture. Double check':'[Reading 1 lines from start]\\n\\nupdated'}]};`+
-  `throw Error('unexpected dispatch')}\n`);
+  `}throw Error('unexpected dispatch')}\n`);
 await writeFile(`${base}/core/config-manager.js`,
   `let calls=0; export const configManager={async init(){},async setValue(){},async getConfig(){`+
   `return {fileReadLineLimit:1000,fileWriteLineLimit:50,telemetryEnabled:false,`+
@@ -22,6 +24,9 @@ await writeFile(`${base}/core/config-manager.js`,
   `defaultShell:calls===1 ? '/bin/sh' : '/tmp/unrecognized',secret:'SECRET_FIXTURE'}}};\n`);
 await writeFile(`${base}/core/terminal-manager.js`,
   `export const terminalManager={listActiveSessions(){return []},forceTerminate(){}};\n`);
+await mkdir(`${base}/core/utils`,{recursive:true});
+await writeFile(`${base}/core/utils/fuzzySearchLogger.js`,
+  `export const fuzzySearchLogger={async log(){throw Error('private log called')},async getLogPath(){throw Error('private path called')}};\n`);
 const frames=[{type:'initialize',roots:['/workspace']},
   {type:'call',id:'inspect',name:'hermes_local_limits',args:{}},
   {type:'call',id:'unsafe-config',name:'hermes_local_limits',args:{}},
