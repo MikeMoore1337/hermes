@@ -134,9 +134,9 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     if any(support_code.count(marker) != 1 for marker in ("export const SUPPORT_TOOLS", "export function supportAction")):
         raise AuditError("support_template_drift")
     operation_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-operations.template.ts"
-    # The recovery implementation extends this bounded source template past
-    # 16 KiB; retain a fixed limit while allowing the reviewed 17 KiB module.
-    if operation_file.is_symlink() or not operation_file.is_file() or operation_file.stat().st_size > 24576:
+    # The reviewed operations template has grown past 24 KiB. Keep a fixed
+    # 26 KiB limit so an unexpectedly large input is still rejected.
+    if operation_file.is_symlink() or not operation_file.is_file() or operation_file.stat().st_size > 26 * 1024:
         raise AuditError("unsafe_operation_template")
     operation_code = operation_file.read_text(encoding="utf-8")
     if any(operation_code.count(marker) != 1 for marker in ("export const OPERATION_TOOLS", "export function operationAction")):

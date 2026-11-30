@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 from scripts.h15_brc_workspace_gateway import apply, AuditError
 REGISTRY = Path(__file__).resolve().parents[1] / "deploy/h15/workspace-registry.json"
 
@@ -44,6 +45,18 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         with self.assertRaises(AuditError):
             apply(self.root, REGISTRY)
         self.assertEqual(prior, self.server.read_bytes())
+
+    def test_oversized_operation_template_is_denied_before_write(self):
+        real_stat = Path.stat
+        def bounded_stat(path, *args, **kwargs):
+            result = real_stat(path, *args, **kwargs)
+            if path.name == 'hermes-operations.template.ts':
+                return SimpleNamespace(st_mode=result.st_mode, st_size=26 * 1024 + 1)
+            return result
+        with patch.object(Path, 'stat', bounded_stat):
+            with self.assertRaisesRegex(AuditError, 'unsafe_operation_template'):
+                apply(self.root, REGISTRY)
+        self.assertFalse(self.module.exists())
 
     def test_source_drift_denied(self):
         self.server.write_text(self.server.read_text().replace("const out = await invokeTool", "const bad = await invokeTool"))
