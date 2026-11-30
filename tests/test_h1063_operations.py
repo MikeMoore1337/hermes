@@ -148,7 +148,7 @@ const {pathToFileURL}=require('node:url');
 (async()=>{
 const url=pathToFileURL(process.argv[1]).href, api=await import(url);
 let grant={user_id:'owner',token_hash:'SYNTHETIC_TOKEN_HASH',paused:0};
-const db=new DatabaseSync(':memory:'), store={db,getDevice:id=>id==='device-1'?grant:undefined};
+const db=new DatabaseSync(':memory:'), store={db,getDevice:id=>['device-1','device-2'].includes(id)?grant:undefined};
 const hub={resolveDefault:()=> 'device-1',get:id=>id==='device-1'?
  {ownerId:'owner',socket:{hermesAuthTokenHash:grant.token_hash}}:undefined};
 const ctx={userId:'owner',clientId:'client-a'}, other={userId:'other',clientId:'client-b'};
@@ -158,6 +158,15 @@ const invoke=(_hub,_store,_ctx,_tool,_args,opts)=>{
 };
 const call=(name,args,who=ctx)=>api.operationAction(name,args,hub,store,who,invoke);
 const prep=call('prepare_remote_tool_call',{}); assert.equal(prep.state,'waiting');
+const grantHash=require('node:crypto').createHash('sha256').update(grant.token_hash).digest('hex');
+db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)').run(
+ 'second-fixture','owner','device-2',grantHash,'waiting',null,Date.now()+1,Date.now());
+assert.deepEqual(call('list_remote_tool_calls',{deviceId:'device-1'}).operations.map(x=>x.operationId),[prep.operationId]);
+assert.deepEqual(call('list_remote_tool_calls',{deviceId:'device-2',limit:1}).operations.map(x=>x.operationId),['second-fixture']);
+db.prepare('DELETE FROM hermes_remote_calls WHERE id=?').run('second-fixture');
+assert.equal(call('list_remote_tool_calls',{deviceId:'other-device'}).reason,'device_unavailable');
+assert.equal(call('list_remote_tool_calls',{deviceId:'device-1'},other).reason,'device_unavailable');
+assert.equal(call('list_remote_tool_calls',{deviceId:'../bad'}).reason,'invalid_arguments');
 assert.equal(call('start_remote_tool_call',{operationId:prep.operationId,tool:'set_config_value',arguments:{}}).status,'refused');
 assert.equal(call('start_remote_tool_call',{operationId:prep.operationId,tool:'write_file',arguments:{deviceId:'foreign'}}).status,'refused');
 const input={content:'SECRET_CONTENT'};
@@ -181,6 +190,7 @@ grant={...grant,user_id:'other'};
 assert.equal(call('get_tool_result',{operationId:prep.operationId}).status,'refused');
 grant={...grant,user_id:'owner',token_hash:'ROTATED'};
 assert.equal(call('get_tool_result',{operationId:prep.operationId}).status,'refused');
+assert.deepEqual(call('list_remote_tool_calls',{deviceId:'device-1'}).operations,[]);
 grant={...grant,token_hash:'SYNTHETIC_TOKEN_HASH'};
 const waiting=call('prepare_remote_tool_call',{});
 assert.equal(call('cancel_remote_tool_call',{operationId:waiting.operationId}).state,'cancelled');

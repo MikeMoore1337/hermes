@@ -6,6 +6,8 @@ This section describes a **source candidate**, not an installed runtime or
 production acceptance. A client can reserve an ID with
 `prepare_remote_tool_call`, start it once with `start_remote_tool_call`, and
 use `get_tool_result` or `list_remote_tool_calls` after a client disconnect.
+The operation list can be filtered by a currently owned device without exposing
+records for foreign devices or a rotated grant.
 The reserved ID is passed through the relay to the device's existing replay
 protection. An operation can be cancelled only before it starts. A started,
 interrupted or expired operation must not be repeated automatically.

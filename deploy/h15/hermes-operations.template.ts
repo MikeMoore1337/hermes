@@ -60,8 +60,8 @@ export const OPERATION_TOOLS = [
     inputSchema:{...properties({operationId,tool:{type:'string',maxLength:64},arguments:{type:'object'}}),required:['operationId','tool','arguments']}},
   {name:'get_tool_result',description:'Get the state and, briefly, the result of an owned remote operation. Running means dispatch was initiated, not that device execution was confirmed. Success reflects the device response. An unknown or expired result must not be retried automatically.',
     inputSchema:{...properties({operationId}),required:['operationId']},annotations:{readOnlyHint:true}},
-  {name:'list_remote_tool_calls',description:'List recent operations for currently owned devices; arguments and results are excluded.',
-    inputSchema:properties({limit:{type:'integer',minimum:1,maximum:100}}),annotations:{readOnlyHint:true}},
+  {name:'list_remote_tool_calls',description:'List recent operations for currently owned devices, optionally filtering by device; arguments and results are excluded.',
+    inputSchema:properties({limit:{type:'integer',minimum:1,maximum:100},deviceId:{type:'string',maxLength:128}}),annotations:{readOnlyHint:true}},
   {name:'cancel_remote_tool_call',description:'Cancel an operation that has not started. Running operations are not silently cancelled or retried.',
     inputSchema:{...properties({operationId}),required:['operationId']}},
 ];
@@ -263,12 +263,16 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
     } catch { store.db.exec('ROLLBACK'); throw Error('operation_store_unavailable'); }
   }
   if (name === 'list_remote_tool_calls') {
-    const args = inputObject(raw,['limit']);
-    if (!args || (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || (args.limit as number)<1 || (args.limit as number)>100)))
+    const args = inputObject(raw,['limit','deviceId']);
+    if (!args || (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || (args.limit as number)<1 || (args.limit as number)>100)) ||
+        (args.deviceId !== undefined && (typeof args.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(args.deviceId))))
       return {status:'refused',reason:'invalid_arguments'};
+    if (typeof args.deviceId === 'string' && store.getDevice(args.deviceId)?.user_id !== ctx.userId)
+      return {status:'refused',reason:'device_unavailable'};
     const rows = store.db.prepare('SELECT * FROM hermes_remote_calls WHERE owner_id=? ORDER BY created_at DESC LIMIT 1024')
       .all(ctx.userId) as unknown as Row[];
-    return {status:'ok',operations:rows.filter(row => visible(store,row,ctx.userId)).slice(0,(args.limit as number|undefined) ?? 25).map(view)};
+    return {status:'ok',operations:rows.filter(row => (!args.deviceId || row.device_id === args.deviceId) &&
+      visible(store,row,ctx.userId)).slice(0,(args.limit as number|undefined) ?? 25).map(view)};
   }
   const args = inputObject(raw,name === 'start_remote_tool_call' ? ['operationId','tool','arguments'] : ['operationId']);
   if (!args || typeof args.operationId !== 'string' || !ID.test(args.operationId)) return {status:'refused',reason:'invalid_arguments'};
