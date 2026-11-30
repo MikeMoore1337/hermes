@@ -14,12 +14,15 @@ await writeFile(`${base}/dispatcher.js`,
   `export const listTools=()=>${JSON.stringify(names)}.map(name=>({name}));\n`+
   `export async function callTool(){throw Error('unexpected dispatch')}\n`);
 await writeFile(`${base}/core/config-manager.js`,
-  `export const configManager={async init(){},async setValue(){},async getConfig(){`+
-  `return {fileReadLineLimit:1000,fileWriteLineLimit:50,telemetryEnabled:false,secret:'SECRET_FIXTURE'}}};\n`);
+  `let calls=0; export const configManager={async init(){},async setValue(){},async getConfig(){`+
+  `return {fileReadLineLimit:1000,fileWriteLineLimit:50,telemetryEnabled:false,`+
+  `blockedCommands:calls++ ? ['bad; SECRET_FIXTURE'] : ['shutdown','format'],`+
+  `defaultShell:calls===1 ? '/bin/sh' : '/tmp/unrecognized',secret:'SECRET_FIXTURE'}}};\n`);
 await writeFile(`${base}/core/terminal-manager.js`,
   `export const terminalManager={listActiveSessions(){return []},forceTerminate(){}};\n`);
 const frames=[{type:'initialize',roots:['/workspace']},
   {type:'call',id:'inspect',name:'hermes_local_limits',args:{}},
+  {type:'call',id:'unsafe-config',name:'hermes_local_limits',args:{}},
   {type:'call',id:'denied',name:'set_config_value',args:{key:'allowedDirectories',value:[]}}];
 const child=spawnSync(process.execPath,['/e2e/adapter.mjs'],{
   input:frames.map(frame=>JSON.stringify(frame)).join('\n')+'\n',encoding:'utf8',timeout:15000});
@@ -29,6 +32,8 @@ const result=child.stdout.trim().split('\n').map(line=>JSON.parse(line));
 assert.equal(result[0].type,'ready');
 assert.ok(!result[0].tools.some(tool=>tool.name==='hermes_local_limits'));
 assert.deepEqual(JSON.parse(result[1].result.content[0].text),
-  {file_read_lines:1000,file_write_lines:50,telemetry_enabled:false});
-assert.equal(result[2].result.isError,true);
+  {file_read_lines:1000,file_write_lines:50,telemetry_enabled:false,blocked_commands:['shutdown','format'],default_shell:'sh'});
+assert.deepEqual(JSON.parse(result[2].result.content[0].text),
+  {file_read_lines:1000,file_write_lines:50,telemetry_enabled:false,blocked_commands:null,default_shell:null});
+assert.equal(result[3].result.isError,true);
 console.log('H454_LINUX_PRIVATE_CONFIG_LIMITS=PASS');

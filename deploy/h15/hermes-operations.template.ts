@@ -160,10 +160,18 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
     if (body.limits !== undefined) {
       const limits=body.limits as Record<string,unknown>;
       if (!limits || typeof limits !== 'object' || Array.isArray(limits) ||
-          Object.keys(limits).sort().join(',') !== 'file_read_lines,file_write_lines,telemetry_enabled' ||
+          !['file_read_lines,file_write_lines,telemetry_enabled',
+            'blocked_commands,default_shell,file_read_lines,file_write_lines,telemetry_enabled'].includes(Object.keys(limits).sort().join(',')) ||
           ['file_read_lines','file_write_lines'].some(key=>limits[key] !== null &&
             (!Number.isSafeInteger(limits[key]) || (limits[key] as number) < 1 || (limits[key] as number) > 1_000_000)) ||
           (limits.telemetry_enabled !== null && typeof limits.telemetry_enabled !== 'boolean')) throw Error('invalid_config');
+      if ('blocked_commands' in limits &&
+          ((limits.blocked_commands !== null && (!Array.isArray(limits.blocked_commands) ||
+            limits.blocked_commands.length > 128 || limits.blocked_commands.some(name=>typeof name !== 'string' ||
+              !/^[a-z0-9._+_-]{1,64}$/i.test(name)))) ||
+           (limits.default_shell !== null && (typeof limits.default_shell !== 'string' ||
+            !['cmd.exe','powershell.exe','pwsh.exe','sh','bash','zsh','fish'].includes(limits.default_shell)))))
+        throw Error('invalid_config');
     }
     store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'get_config',
       args_hash:null,ok:1,ms:Date.now()-started,error:null});

@@ -125,8 +125,13 @@ async function main() {
       try {
         const config = await configManager.getConfig();
         const lineLimit = value => Number.isSafeInteger(value) && value >= 1 && value <= 1_000_000 ? value : null;
+        const commands = Array.isArray(config.blockedCommands) && config.blockedCommands.length <= 128 &&
+          config.blockedCommands.every(name => typeof name === 'string' && /^[a-z0-9._+_-]{1,64}$/i.test(name))
+          ? config.blockedCommands : null;
+        const shell = typeof config.defaultShell === 'string' ? config.defaultShell.split(/[\\/]/).pop()?.toLowerCase() : null;
         const limits = {file_read_lines:lineLimit(config.fileReadLineLimit), file_write_lines:lineLimit(config.fileWriteLineLimit),
-          telemetry_enabled:typeof config.telemetryEnabled === 'boolean' ? config.telemetryEnabled : null};
+          telemetry_enabled:typeof config.telemetryEnabled === 'boolean' ? config.telemetryEnabled : null,
+          blocked_commands:commands, default_shell:['cmd.exe','powershell.exe','pwsh.exe','sh','bash','zsh','fish'].includes(shell) ? shell : null};
         send({type:'result',id:frame.id,result:{content:[{type:'text',text:JSON.stringify(limits)}]}});
       } catch { send({type:'result',id:frame.id,result:{isError:true,content:[{type:'text',text:'H454_PERSONAL_CALL_DENIED'}]}}); }
       continue;

@@ -276,14 +276,22 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                         if (type(local) is not dict or local.get('isError') is True or
                                 type(local.get('content')) is not list or len(local['content']) != 1 or
                                 type(local['content'][0]) is not dict or local['content'][0].get('type') != 'text' or
-                                type(local['content'][0].get('text')) is not str or len(local['content'][0]['text']) > 4096):
+                                type(local['content'][0].get('text')) is not str or len(local['content'][0]['text']) > 16384):
                             raise ValueError()
                         limits = json.loads(local['content'][0]['text'], object_pairs_hook=_unique)
-                        if (type(limits) is not dict or set(limits) != {'file_read_lines', 'file_write_lines', 'telemetry_enabled'} or
+                        required = {'file_read_lines', 'file_write_lines', 'telemetry_enabled'}
+                        if (type(limits) is not dict or set(limits) not in (required, required | {'blocked_commands', 'default_shell'}) or
                                 any(limits[key] is not None and (type(limits[key]) is not int or not 1 <= limits[key] <= 1_000_000)
                                     for key in ('file_read_lines', 'file_write_lines')) or
                                 limits['telemetry_enabled'] is not None and type(limits['telemetry_enabled']) is not bool):
                             raise ValueError()
+                        if 'blocked_commands' in limits:
+                            commands = limits['blocked_commands']
+                            if (commands is not None and (type(commands) is not list or len(commands) > 128 or
+                                any(type(name) is not str or re.fullmatch(r'[A-Za-z0-9._+_-]{1,64}', name) is None for name in commands)) or
+                                limits['default_shell'] is not None and limits['default_shell'] not in
+                                ('cmd.exe', 'powershell.exe', 'pwsh.exe', 'sh', 'bash', 'zsh', 'fish')):
+                                raise ValueError()
                         body['limits'] = limits
                     result = {'content': [{'type': 'text', 'text': json.dumps(body, ensure_ascii=True, separators=(',', ':'))}]}
                 elif name == RECOVERY_TOOL:

@@ -50,7 +50,8 @@ class PersonalTransportTests(unittest.TestCase):
 
     def test_config_snapshot_includes_validated_local_limits(self):
         socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}}])
-        limits = {'file_read_lines':1000,'file_write_lines':50,'telemetry_enabled':False}
+        limits = {'file_read_lines':1000,'file_write_lines':50,'telemetry_enabled':False,
+                  'blocked_commands':['shutdown','format'],'default_shell':'cmd.exe'}
         self.assertEqual(transport.run_session(device_id=DEVICE,bearer=TOKEN,
             tools=TOOLS + [transport.CONFIG_SCHEMA],connector=lambda *_a,**_k:socket,
             dispatch=lambda *_:{'content':[]},is_active=lambda:True,claim_call=lambda _:True,

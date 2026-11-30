@@ -59,6 +59,12 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
   assert.equal(logs.length,1);
   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+    roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],
+    limits:{file_read_lines:1000,file_write_lines:50,telemetry_enabled:false,
+      blocked_commands:['shutdown; echo secret'],default_shell:'cmd.exe'}})}]});
+  assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
+  assert.equal(logs.length,1);
+  hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],configured_release_sha:'BAD'})}]});
   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
   assert.equal(logs.length,1);
