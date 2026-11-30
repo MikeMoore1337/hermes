@@ -170,8 +170,15 @@ const pausedStore={...auditStore,getDevice:id=>id==='mine'?{user_id:'owner',paus
 const pausedRace=api.usageSnapshot({},pausedStore,'owner',[{deviceId:'mine',online:true,paused:false}],
  {get:id=>({ownerId:'owner',connectedAt})});
 assert.equal(pausedRace.availability.current_connections.length,0);
-const identity=api.viewerIdentity({},auditStore,'owner');
+const identity=api.viewerIdentity({},auditStore,'owner',[
+ {deviceId:'mine',name:'Mine',online:true,paused:false},
+ {deviceId:'transferred',name:'Other owner',online:true,paused:false},
+ {deviceId:'mine',name:'Invalid\\nname',online:true,paused:false}]);
 assert.equal(identity.user.username,'owner-name'); assert.ok(!JSON.stringify(identity).includes('SECRET_'));
+assert.equal(identity.device_grants.length,1); assert.equal(identity.device_grants[0].deviceId,'mine');
+assert.equal(identity.grant_scope,'registered_devices_not_effective_os_permissions');
+assert.equal(api.viewerIdentity({},pausedStore,'owner',[
+ {deviceId:'mine',name:'Mine',online:true,paused:false}]).device_grants.length,0);
 assert.equal(api.viewerIdentity({extra:'SECRET'},auditStore,'owner').reason,'invalid_arguments');
 assert.ok(!JSON.stringify(recent).includes('SECRET_'));
 assert.equal(api.recentToolCalls({deviceId:'transferred'},auditStore,'owner').reason,'device_unavailable');

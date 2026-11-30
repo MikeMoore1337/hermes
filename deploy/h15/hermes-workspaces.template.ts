@@ -109,14 +109,28 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
       current_connections:sessions,current_connections_limit:100},
     model_quota:'NOT_MEASURED'};
 }
-export function viewerIdentity(args:unknown, store:{getUser(id:string):{id:string;username:string}|undefined}, userId:string):Record<string,unknown> {
+export function viewerIdentity(args:unknown, store:{getUser(id:string):{id:string;username:string}|undefined;
+    getDevice(id:string):{user_id:string;paused?:number|boolean}|undefined}, userId:string,
+    devices:Device[] = []):Record<string,unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
     return {status:'refused',reason:'invalid_arguments'};
   const user = store.getUser(userId);
   if (!user || user.id !== userId || typeof user.username !== 'string' || user.username.length > 200)
     return {status:'refused',reason:'identity_unavailable'};
+  const grants:{deviceId:string;name:string;online:boolean;paused:boolean}[]=[];
+  for (const device of devices) {
+    if (typeof device.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(device.deviceId) ||
+        typeof device.name !== 'string' || device.name.length > 128 || /[\x00-\x1f]/.test(device.name) ||
+        typeof device.online !== 'boolean' || typeof device.paused !== 'boolean') continue;
+    const grant=store.getDevice(device.deviceId);
+    if (!grant || grant.user_id !== userId || !!grant.paused !== device.paused) continue;
+    grants.push({deviceId:device.deviceId,name:device.name,online:device.online,paused:device.paused});
+    if (grants.length > 100) break;
+  }
   return {status:'ok',user:{id:user.id,username:user.username},
-    permissions:'Device grants, relay policy and OS permissions are checked separately per call; effective OS permissions are not verified here.'};
+    permissions:'Device grants, relay policy and OS permissions are checked separately per call; effective OS permissions are not verified here.',
+    device_grants:grants.slice(0,100),device_grants_truncated:grants.length>100,
+    grant_scope:'registered_devices_not_effective_os_permissions'};
 }
 export const LIST_WORKSPACES_TOOL = {
   name: 'list_workspaces',

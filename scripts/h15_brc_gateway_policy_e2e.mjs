@@ -49,7 +49,7 @@ const hub = {
     return { isError: false, content: [{ type: 'text', text: 'fake-' + name }] };
   },
 };
-const validGrant = {device_id: 'd-test', user_id: 'test-owner', token_hash: 'ci-token-hash',
+const validGrant = {device_id: 'd-test', user_id: 'test-owner', name:'fixture-device', token_hash: 'ci-token-hash',
   paused: false, platform: 'linux/docker'};
 let grant = { ...validGrant };
 const store = {
@@ -271,7 +271,10 @@ try {
       snapshot.availability.current_connections[0]?.continuous_connection_ms < 1000)
     throw Error('USAGE_STATS_SCOPE_INVALID');
   const identity = await client.callTool({name:'who_am_i',arguments:{}});
-  if (identity.isError || JSON.parse(identity.content[0].text).user.username !== 'fixture-owner' ||
+  const identityValue=JSON.parse(identity.content[0].text);
+  if (identity.isError || identityValue.user.username !== 'fixture-owner' ||
+      identityValue.device_grants?.[0]?.deviceId !== 'd-test' ||
+      identityValue.grant_scope !== 'registered_devices_not_effective_os_permissions' ||
       JSON.stringify(identity).includes(syntheticSecret)) throw Error('IDENTITY_DISCLOSURE_INVALID');
   for (const name of ['search_remote_support','read_remote_support_article','report_remote_support_outcome'])
     if (!catalog.tools.some(tool => tool.name === name)) throw Error('SUPPORT_TOOL_NOT_ADVERTISED');

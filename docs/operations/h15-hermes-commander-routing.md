@@ -45,6 +45,8 @@ apply. No result body is written to the replay journal or SQLite.
 entries for currently owned devices; it is not the operation result store.
 `get_usage_stats` can report the age of an owner's current relay connection;
 this is a connection snapshot, not responsiveness or historical uptime.
+`who_am_i` lists up to 100 currently owned device grants; these do not attest
+effective OS permissions or permission to perform a particular operation.
 `get_config` reads the connected personal worker's declared project roots,
 their original host paths and advertised operations after owner, grant and
 socket checks. Linux access paths are the worker's `/workspace` or

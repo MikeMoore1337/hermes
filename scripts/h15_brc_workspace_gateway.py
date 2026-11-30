@@ -54,7 +54,7 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
     }
     if (name === 'get_usage_stats' || name === 'who_am_i') {
       let result: Record<string, unknown>;
-      try { result = name === 'who_am_i' ? viewerIdentity(args ?? {}, store, ctx.userId)
+      try { result = name === 'who_am_i' ? viewerIdentity(args ?? {}, store, ctx.userId, listUserDevices(hub, store, ctx.userId))
         : usageSnapshot(args ?? {}, store, ctx.userId, listUserDevices(hub, store, ctx.userId), hub); }
       catch { result = {status:'refused', reason:'observability_unavailable'}; }
       return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
