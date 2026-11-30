@@ -17,7 +17,7 @@ const { DeviceHub } = await import(pathToFileURL(path.join(root, 'packages/relay
 const pinned = pinnedToolCatalog();
 const pinnedNames = new Set(pinned.map(t => t.name));
 if (!['read_file', 'write_file', 'start_process'].every(t => pinnedNames.has(t)) ||
-    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config'].some(t => pinnedNames.has(t)) ||
+    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_local_limits'].some(t => pinnedNames.has(t)) ||
     pinned.some(t => !t.inputSchema || typeof t.inputSchema !== 'object')) {
   throw Error('CHATGPT_PRE_PAIR_STABLE_TOOLS_INVALID');
 }
@@ -35,7 +35,7 @@ const device = {
   tools: [
     'get_config', 'get_recent_tool_calls', 'set_config_value',
     'send_file_transfer', 'start_process', 'read_file', 'write_file',
-    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config'
+    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_local_limits'
   ].map((name) => ({
     name, description: name, inputSchema: { type: 'object', properties: {} },
   })),
@@ -61,7 +61,7 @@ const ctx = { userId: 'test-owner', clientId: 'test-client' };
 const listed = new Set(liveTools(hub, store, ctx.userId).tools.map((t) => t.name));
 for (const name of [
   'get_config', 'get_recent_tool_calls', 'set_config_value',
-  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config',
+  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_local_limits',
 ]) {
   if (listed.has(name) || isPermittedRemoteTool(name, {})) throw Error('UNSAFE_TOOL_ADVERTISED:' + name);
   const before = forwarded;
@@ -357,7 +357,8 @@ try {
       }
       if (name === 'hermes_inspect_personal_config')
         return {content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
-          roots:[{access_path:'D:\\fixture',original_path:'D:\\fixture'}],operations:['read_file','write_file']})}]};
+          roots:[{access_path:'D:\\fixture',original_path:'D:\\fixture'}],operations:['read_file','write_file'],
+          limits:{file_read_lines:1000,file_write_lines:50,telemetry_enabled:false}})}]};
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
     const lost=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:personalId}})).content[0].text);
@@ -376,7 +377,9 @@ try {
     const config=await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}});
     const configValue=JSON.parse(config.content[0].text);
     if (config.isError || configValue.roots?.[0]?.access_path !== 'D:\\fixture' ||
-        configValue.scope !== 'worker_declared_not_effective_os_permissions' || configValue.other_settings !== 'NO_DATA')
+        configValue.scope !== 'worker_declared_not_effective_os_permissions' || configValue.other_settings !== 'NO_DATA' ||
+        configValue.limits_scope !== 'dispatcher_configuration_not_os_or_hard_cap' ||
+        configValue.dispatcher_limits?.file_read_lines !== 1000 || configValue.dispatcher_limits?.telemetry_enabled !== false)
       throw Error('PERSONAL_CONFIG_READ_FAILED');
     const configDenied=await nextClient.callTool({name:'get_config',arguments:{deviceId:'d-test'}});
     if (!configDenied.isError) throw Error('UNTRUSTED_CONFIG_READ_ACCEPTED');

@@ -119,6 +119,18 @@ async function main() {
     if (!frame || Object.keys(frame).sort().join(',') !== 'args,id,name,type' ||
         frame.type !== 'call' || typeof frame.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(frame.id))
       throw Error('FRAME_DENIED');
+    if (frame.name === 'hermes_local_limits') {
+      if (!frame.args || typeof frame.args !== 'object' || Array.isArray(frame.args) || Object.keys(frame.args).length)
+        throw Error('FRAME_DENIED');
+      try {
+        const config = await configManager.getConfig();
+        const lineLimit = value => Number.isSafeInteger(value) && value >= 1 && value <= 1_000_000 ? value : null;
+        const limits = {file_read_lines:lineLimit(config.fileReadLineLimit), file_write_lines:lineLimit(config.fileWriteLineLimit),
+          telemetry_enabled:typeof config.telemetryEnabled === 'boolean' ? config.telemetryEnabled : null};
+        send({type:'result',id:frame.id,result:{content:[{type:'text',text:JSON.stringify(limits)}]}});
+      } catch { send({type:'result',id:frame.id,result:{isError:true,content:[{type:'text',text:'H454_PERSONAL_CALL_DENIED'}]}}); }
+      continue;
+    }
     let dispatched = false;
     try {
       const args = await authorize(frame.name, frame.args);

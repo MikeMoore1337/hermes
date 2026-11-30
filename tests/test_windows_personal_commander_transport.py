@@ -48,6 +48,25 @@ class PersonalTransportTests(unittest.TestCase):
         self.assertEqual(dispatched,[])
         self.assertNotIn(TOKEN,json.dumps(body))
 
+    def test_config_snapshot_includes_validated_local_limits(self):
+        socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}}])
+        limits = {'file_read_lines':1000,'file_write_lines':50,'telemetry_enabled':False}
+        self.assertEqual(transport.run_session(device_id=DEVICE,bearer=TOKEN,
+            tools=TOOLS + [transport.CONFIG_SCHEMA],connector=lambda *_a,**_k:socket,
+            dispatch=lambda *_:{'content':[]},is_active=lambda:True,claim_call=lambda _:True,
+            config_roots=(r'D:\Pet-projects\fixture',),
+            config_limits=lambda:{'content':[{'type':'text','text':json.dumps(limits)}]}), 'idle_timeout')
+        body=json.loads(socket.sent[-1]['result']['content'][0]['text'])
+        self.assertEqual(body['limits'],limits)
+
+    def test_config_snapshot_rejects_unexpected_local_limit_fields(self):
+        socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}}])
+        with self.assertRaises(transport.PersonalTransportDenied):
+            transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.CONFIG_SCHEMA],
+                connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[]},
+                is_active=lambda:True,claim_call=lambda _:True,config_roots=(r'D:\Pet-projects\fixture',),
+                config_limits=lambda:{'content':[{'type':'text','text':'{"secret":"fixture"}'}]})
+
     def test_config_snapshot_rejects_untrusted_fields_and_empty_scope(self):
         socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,
                                     'args':{'includeSecrets':True}}])

@@ -51,8 +51,10 @@ socket checks. Linux access paths are the worker's `/workspace` or
 `/projects/...` mounts, not host paths. The host paths describe what the worker
 was configured to mount; they do not attest that a later path lookup still
 resolves to the mounted inode. These declarations
-do not prove the effective OS permissions. Shell settings, resource limits and
-other configuration are reported as `NO_DATA`; this read does not change them.
+do not prove the effective OS permissions. The read and write line limits and
+telemetry flag are read from the local dispatcher. These values are dispatcher
+settings, not proof of hard enforcement or OS resource ceilings. Shell settings, OS resource
+limits and other configuration are reported as `NO_DATA`. This read changes no settings.
 An older agent without the internal read capability returns unavailable.
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. An article can include an owner-scoped relay snapshot:

@@ -13,7 +13,7 @@ import threading
 import uuid
 from typing import Any
 
-from device_fabric.windows_personal_commander_transport import MAX_FRAME, ADAPTER_TOOLS as TOOLS, _unique
+from device_fabric.windows_personal_commander_transport import MAX_FRAME, ADAPTER_TOOLS as TOOLS, LOCAL_LIMITS_TOOL, _unique
 from device_fabric.windows_personal_project_limits import MAX_PROJECT_ROOTS
 
 
@@ -103,7 +103,8 @@ class PersonalCommanderPipe:
     def dispatch(self, name: str, args: dict) -> dict:
         """One serialized request; never retry an ambiguous completed effect."""
         try:
-            if type(name) is not str or name not in TOOLS or type(args) is not dict:
+            if (type(name) is not str or name not in TOOLS | {LOCAL_LIMITS_TOOL} or type(args) is not dict or
+                    (name == LOCAL_LIMITS_TOOL and args)):
                 raise ValueError()
             with self._lock:
                 if self._closed:

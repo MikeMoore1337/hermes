@@ -60,7 +60,8 @@ class PersonalDispatcherTests(unittest.TestCase):
             " return {isError:false,content:[{type:'text',text:'handled:'+name}]};\n"
             "}\n", encoding="utf-8")
         (core / "config-manager.js").write_text(
-            "export const configManager={async init(){},async setValue(){}};\n", encoding="utf-8")
+            "export const configManager={async init(){},async setValue(){},async getConfig(){"
+            "return {fileReadLineLimit:1000,fileWriteLineLimit:50,telemetryEnabled:false,token:'SECRET_FIXTURE'};}};\n", encoding="utf-8")
         (core / "terminal-manager.js").write_text(
             "export const terminalManager={listActiveSessions(){return []},forceTerminate(){}};\n", encoding="utf-8")
         return bundle / "dispatcher.js"
@@ -180,6 +181,10 @@ class PersonalDispatcherTests(unittest.TestCase):
             bridge = PersonalCommanderPipe(process, [str(project)])
             try:
                 self.assertEqual({tool["name"] for tool in bridge.tools}, set(TOOLS))
+                limits = bridge.dispatch('hermes_local_limits', {})
+                self.assertEqual(json.loads(limits['content'][0]['text']),
+                    {'file_read_lines':1000,'file_write_lines':50,'telemetry_enabled':False})
+                self.assertNotIn('SECRET_FIXTURE',json.dumps(limits))
                 target = project / "pipe.txt"
                 self.assertFalse(bridge.dispatch("write_file", {"path": str(target), "content": "synthetic"})["isError"])
                 self.assertTrue(bridge.dispatch("write_file", {"path": str(project / '.env'), "content": "bad"})["isError"])

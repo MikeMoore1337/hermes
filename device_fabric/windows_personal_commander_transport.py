@@ -33,6 +33,7 @@ PROCESS_LIST_IMPORT_TOOLS = ALIASED_IMPORT_TOOLS | {"list_processes"}
 VPS_REGISTRATION_TOOL = "connect_original_vps_project"
 WINDOWS_REGISTRATION_TOOL = "connect_original_windows_project"
 CONFIG_TOOL = "hermes_inspect_personal_config"
+LOCAL_LIMITS_TOOL = "hermes_local_limits"
 CONFIG_SCHEMA = {"name": CONFIG_TOOL,
                  "description": "Internal read of this worker's declared local scope.",
                  "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}
@@ -151,7 +152,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 target: str = 'windows', reload_pending: Callable[[], bool] | None = None,
                 result_cache: PersonalResultCache | None = None,
                 config_roots: tuple[str, ...] | None = None,
-                config_original_roots: tuple[str, ...] | None = None) -> str:
+                config_original_roots: tuple[str, ...] | None = None,
+                config_limits: Callable[[], dict] | None = None) -> str:
     """Run one authenticated session with durable pre-dispatch call claims.
 
     The owner-status callback, local target and claim journal must be
@@ -194,6 +196,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 raise ValueError()
             allowed_tool_sets += tuple(group | {CONFIG_TOOL} for group in allowed_tool_sets)
         elif config_original_roots is not None:
+            raise ValueError()
+        if config_limits is not None and (config_roots is None or not callable(config_limits)):
             raise ValueError()
         if (arch not in ('x64', 'arm64') or type(device_id) is not str or pattern.fullmatch(device_id) is None
             or type(bearer) is not str or TOKEN.fullmatch(bearer) is None
@@ -261,6 +265,20 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                                       for access, original in zip(config_roots, config_original_roots)],
                             'operations': sorted(tool['name'] for tool in tools
                                                  if tool['name'] not in (CONFIG_TOOL, RECOVERY_TOOL))}
+                    if config_limits is not None:
+                        local = config_limits()
+                        if (type(local) is not dict or local.get('isError') is True or
+                                type(local.get('content')) is not list or len(local['content']) != 1 or
+                                type(local['content'][0]) is not dict or local['content'][0].get('type') != 'text' or
+                                type(local['content'][0].get('text')) is not str or len(local['content'][0]['text']) > 4096):
+                            raise ValueError()
+                        limits = json.loads(local['content'][0]['text'], object_pairs_hook=_unique)
+                        if (type(limits) is not dict or set(limits) != {'file_read_lines', 'file_write_lines', 'telemetry_enabled'} or
+                                any(limits[key] is not None and (type(limits[key]) is not int or not 1 <= limits[key] <= 1_000_000)
+                                    for key in ('file_read_lines', 'file_write_lines')) or
+                                limits['telemetry_enabled'] is not None and type(limits['telemetry_enabled']) is not bool):
+                            raise ValueError()
+                        body['limits'] = limits
                     result = {'content': [{'type': 'text', 'text': json.dumps(body, ensure_ascii=True, separators=(',', ':'))}]}
                 elif name == RECOVERY_TOOL:
                     if (result_cache is None or set(args) != {'operationId'} or

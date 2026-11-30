@@ -13,7 +13,7 @@ from device_fabric.linux_personal_sandbox import start
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe
 from device_fabric.windows_personal_commander_transport import (
-    CONFIG_SCHEMA, PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
+    CONFIG_SCHEMA, LOCAL_LIMITS_TOOL, PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
 )
 
 
@@ -66,7 +66,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                                      dispatch=dispatch, is_active=is_active,
                                      claim_call=claim_call, result_cache=result_cache,
                                      config_roots=('/workspace', *('/projects/' + name for name, _ in additional_projects)),
-                                     config_original_roots=(project, *(path for _, path in additional_projects)))
+                                     config_original_roots=(project, *(path for _, path in additional_projects)),
+                                     config_limits=lambda: bridge.dispatch(LOCAL_LIMITS_TOOL, {}))
             except PersonalTransportDenied:
                 if grant_state is None or dispatcher_failed:
                     raise
