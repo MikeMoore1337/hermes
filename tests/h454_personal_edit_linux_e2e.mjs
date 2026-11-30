@@ -1,6 +1,6 @@
 // Disposable no-network test against the compiled pinned upstream agent.
 import assert from 'node:assert/strict';
-import { readFile, writeFile, access, link } from 'node:fs/promises';
+import { readFile, writeFile, access, link, symlink, mkdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
@@ -45,6 +45,9 @@ xlmArchive.file('xl/macrosheets/sheet1.xml','<macrosheet/>');
 const xlmBytes=await xlmArchive.generateAsync({type:'nodebuffer'});
 await writeFile('/workspace/xlm.xlsx',xlmBytes);
 assert.equal(spawnSync('mkfifo',['/workspace/fifo.xlsx']).status,0);
+await writeFile('/tmp/H1063_OUTSIDE_FIXTURE','SYNTHETIC_OUTSIDE');
+await mkdir('/workspace/h1063-outside-container');
+await symlink('/tmp','/workspace/h1063-outside-container/link');
 const call=(id,old_string)=>({type:'call',id,name:'edit_block',
   args:{file_path:file,old_string,new_string:'replacement'}});
 const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
@@ -52,6 +55,13 @@ const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
   {type:'call',id:'partial',name:'read_multiple_files',args:{paths:[file,'/workspace/missing.txt']}},
   {type:'call',id:'missing-dir',name:'list_directory',args:{path:'/workspace/missing-dir',depth:1}},
   {type:'call',id:'existing-dir',name:'list_directory',args:{path:'/workspace',depth:1}},
+  {type:'call',id:'fs-create',name:'create_directory',args:{path:'/workspace/h1063-nested'}},
+  {type:'call',id:'fs-write',name:'write_file',args:{path:'/workspace/h1063-source.txt',content:'SYNTHETIC_CONTENT',mode:'rewrite'}},
+  {type:'call',id:'fs-move',name:'move_file',args:{source:'/workspace/h1063-source.txt',destination:'/workspace/h1063-nested/renamed.txt'}},
+  {type:'call',id:'fs-stat',name:'get_file_info',args:{path:'/workspace/h1063-nested/renamed.txt'}},
+  {type:'call',id:'fs-out',name:'move_file',args:{source:'/workspace/h1063-nested/renamed.txt',destination:'/workspace/h1063-outside-container/link/H1063_MOVE_TARGET'}},
+  {type:'call',id:'fs-out-read',name:'read_file',args:{path:'/workspace/h1063-outside-container/link/H1063_OUTSIDE_FIXTURE'}},
+  {type:'call',id:'fs-missing-move',name:'move_file',args:{source:'/workspace/h1063-not-there',destination:'/workspace/h1063-missing-target'}},
   {type:'call',id:'binary',name:'read_file',args:{path:'/workspace/fixture.bin'}},
   {type:'call',id:'binary-page',name:'read_file',args:{path:'/workspace/fixture.bin',offset:2,length:3}},
   {type:'call',id:'binary-too-large',name:'read_file',args:{path:'/workspace/fixture.bin',offset:0,length:8193}},
@@ -81,6 +91,10 @@ assert.equal(child.status,0,child.stderr);
 const responses=child.stdout.trim().split('\n').map(line=>JSON.parse(line));
 assert.equal(responses[0].type,'ready');
 const results=Object.fromEntries(responses.slice(1).map(frame=>[frame.id,frame.result]));
+for (const id of ['fs-create','fs-write','fs-move','fs-stat']) assert.notEqual(results[id].isError,true,id);
+for (const id of ['fs-out','fs-out-read','fs-missing-move']) assert.equal(results[id].isError,true,id);
+assert.equal(await readFile('/workspace/h1063-nested/renamed.txt','utf8'),'SYNTHETIC_CONTENT');
+assert.equal(await readFile('/tmp/H1063_OUTSIDE_FIXTURE','utf8'),'SYNTHETIC_OUTSIDE');
 assert.equal(results.duplicate.isError,true);
 assert.match(results.duplicate.content[0].text,/^Expected 1 occurrences but found 2 in /);
 assert.equal(results.fuzzy.isError,true);
