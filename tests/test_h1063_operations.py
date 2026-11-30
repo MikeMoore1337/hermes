@@ -321,7 +321,15 @@ grant={...grant,paused:0};
 const now=Date.now; Date.now=()=>now()+16000;
 const stillUnknown=act('get_tool_result',{operationId:op.operationId});
 assert.equal(stillUnknown.state,'unknown'); assert.equal(stillUnknown.recovery_requested,true);
-assert.equal(lookups,2); release(); await new Promise(resolve=>setImmediate(resolve));
+assert.equal(lookups,2);
+// A reply from a replaced connection must not settle the old operation,
+// even when the replacement presents the same still-valid grant.
+dev.socket={hermesAuthTokenHash:'synthetic'};
+release(); await new Promise(resolve=>setImmediate(resolve));
+Date.now=()=>now()+32000;
+const afterReplacement=act('get_tool_result',{operationId:op.operationId});
+assert.equal(afterReplacement.state,'unknown'); assert.equal(afterReplacement.recovery_requested,true);
+assert.equal(lookups,3); release(); await new Promise(resolve=>setImmediate(resolve));
 const recovered=act('get_tool_result',{operationId:op.operationId});
 assert.equal(recovered.state,'success'); assert.equal(recovered.result.content[0].text,'recovered');
 assert.equal(effects,1); assert.ok(!JSON.stringify(db.prepare('SELECT * FROM hermes_remote_calls').all()).includes('recovered'));

@@ -202,6 +202,7 @@ function recover(row:Row, hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, n
   if ((pending.get(row.id) ?? 0) > now) return false;
   // The read-only lookup gets its own device claim and never repeats the effect.
   pending.set(row.id,now + RECOVERY_RETRY_MS);
+  const socket = dev.socket, tokenHash = grant.token_hash;
   void hub.call(row.device_id,RECOVERY_TOOL,{operationId:row.id},{timeoutMs:8000}).then(reply => {
     if (reply.isError || !Array.isArray(reply.content) || reply.content.length !== 1 ||
         reply.content[0].type !== 'text' || typeof reply.content[0].text !== 'string' ||
@@ -211,7 +212,13 @@ function recover(row:Row, hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, n
     const result = body.result as {content?:unknown;isError?:unknown};
     if (!Array.isArray(result.content) || (result.isError !== undefined && typeof result.isError !== 'boolean')) return;
     const serialized = JSON.stringify(result);
-    if (Buffer.byteLength(serialized,'utf8') > MAX_RESULT_BYTES || !visible(store,get(store,row.id),owner)) return;
+    const currentGrant = store.getDevice(row.device_id), live = hub.get(row.device_id);
+    if (Buffer.byteLength(serialized,'utf8') > MAX_RESULT_BYTES || !visible(store,get(store,row.id),owner) ||
+        !currentGrant || currentGrant.token_hash !== tokenHash || currentGrant.name !== profile.name ||
+        currentGrant.platform !== profile.platform || !live || live.socket !== socket || live.ownerId !== owner ||
+        live.info.deviceId !== row.device_id || live.info.name !== profile.name || live.info.platform !== profile.platform ||
+        !['x64','arm64'].includes(live.info.arch) ||
+        (live.socket as typeof live.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== tokenHash) return;
     const unknown = result.isError === true && result.content.some(item => item && typeof item === 'object' &&
       (item as Record<string,unknown>).type === 'text' &&
       (item as Record<string,unknown>).text === 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY');
