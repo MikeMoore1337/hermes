@@ -54,6 +54,7 @@ class PersonalDispatcherTests(unittest.TestCase):
             " if(name==='edit_block'&&args.old_string==='fuzzy')return {content:[{type:'text',text:'Exact match not found, but found a similar text with 75% similarity'}]};\n"
             " if(name==='edit_block'&&args.old_string==='missing')return {content:[{type:'text',text:'Search content not found in fixture'}]};\n"
             " if(name==='edit_block'&&args.old_string==='empty')return {content:[{type:'text',text:'Empty search strings are not allowed. Please provide a non-empty string to search for.'}]};\n"
+            " if(name==='edit_block'&&args.old_string==='duplicate')return {content:[{type:'text',text:'Expected 1 occurrences but found 2 in fixture. Double check'}]};\n"
             " if(name==='write_file'){await writeFile(args.path,args.content);\n"
             "  if(args.content==='effect-before-throw')throw Error('private exception');\n"
             "  if(args.content==='effect-before-large-reply')return {content:[{type:'text',text:'x'.repeat(1100000)}]};}\n"
@@ -106,12 +107,12 @@ class PersonalDispatcherTests(unittest.TestCase):
             target = project / 'fixture.txt'
             target.write_text('original', encoding='utf-8')
             frames = [{'type': 'initialize', 'roots': [str(project)]}]
-            for value in ('fuzzy', 'missing', 'empty', 'success'):
+            for value in ('fuzzy', 'missing', 'empty', 'duplicate', 'success'):
                 frames.append({'type': 'call', 'id': value, 'name': 'edit_block', 'args': {
                     'file_path': str(target), 'old_string': value, 'new_string': 'replacement'}})
             result = self.run_adapter(base, frames)
             by_id = {item['id']: item['result'] for item in result[1:]}
-            for value in ('fuzzy', 'missing', 'empty'):
+            for value in ('fuzzy', 'missing', 'empty', 'duplicate'):
                 self.assertTrue(by_id[value]['isError'], value)
             self.assertFalse(by_id['success']['isError'])
             self.assertEqual(target.read_text(encoding='utf-8'), 'original')

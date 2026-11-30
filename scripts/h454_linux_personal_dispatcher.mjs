@@ -31,7 +31,8 @@ function markEditFailure(name, result) {
   const prefixes = ['Exact match not found, but found a similar text with ',
     'Search content not found in ', 'Empty search strings are not allowed.'];
   return result.content.some(item => item?.type === 'text' && typeof item.text === 'string' &&
-    prefixes.some(prefix => item.text.startsWith(prefix))) ? { ...result, isError: true } : result;
+    (prefixes.some(prefix => item.text.startsWith(prefix)) ||
+      /^Expected \d+ occurrences but found \d+ in /.test(item.text))) ? { ...result, isError: true } : result;
 }
 
 function within(value) {
