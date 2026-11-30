@@ -144,7 +144,8 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
         Buffer.byteLength(reply.content[0].text,'utf8') > 128*1024 ||
         /brc_dev_[A-Za-z0-9_-]{40,256}/.test(reply.content[0].text)) throw Error('invalid_config');
     const body = JSON.parse(reply.content[0].text) as Record<string,unknown>;
-    if (!body || Array.isArray(body) || !['operations,roots,schema','limits,operations,roots,schema'].includes(Object.keys(body).sort().join(',')) ||
+    if (!body || Array.isArray(body) || Object.keys(body).some(key=>
+        !['schema','roots','operations','limits','configured_release_sha'].includes(key)) ||
         body.schema !== 'hermes-personal-config-v1' || !Array.isArray(body.roots) ||
         body.roots.length < 1 || body.roots.length > 16 || body.roots.some(root => {
           if (!root || typeof root !== 'object' || Array.isArray(root) ||
@@ -153,7 +154,9 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
             path.length > 2048 || /[\x00-\x1f]/.test(path));
         }) ||
         !Array.isArray(body.operations) || body.operations.length > 100 || body.operations.some(name =>
-          typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(name))) throw Error('invalid_config');
+          typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(name)) ||
+        (body.configured_release_sha !== undefined && (typeof body.configured_release_sha !== 'string' ||
+          !/^[a-f0-9]{40}$/.test(body.configured_release_sha)))) throw Error('invalid_config');
     if (body.limits !== undefined) {
       const limits=body.limits as Record<string,unknown>;
       if (!limits || typeof limits !== 'object' || Array.isArray(limits) ||
@@ -168,7 +171,8 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
       /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(live.info.agentVersion)
       ? live.info.agentVersion : null;
     return {status:'ok',deviceId:id,reported_agent_version:reportedVersion,
-      version_scope:'self_reported_not_release_sha',roots:body.roots,advertised_operations:body.operations,
+      version_scope:'self_reported_not_release_sha',configured_release_sha:body.configured_release_sha ?? null,
+      release_scope:'configured_not_installed_code_attestation',roots:body.roots,advertised_operations:body.operations,
       dispatcher_limits:body.limits ?? 'NO_DATA',
       limits_scope:'dispatcher_configuration_not_os_or_hard_cap',
       scope:'worker_declared_not_effective_os_permissions',other_settings:'NO_DATA'};

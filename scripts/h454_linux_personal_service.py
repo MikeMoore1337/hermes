@@ -139,7 +139,7 @@ def run(target: str) -> str:
             project=config.project, bundle=config.bundle, expected_manifest=manifest,
             bundle_sha256=config.bundle_sha256, trust_release_sha=config.trust_release_sha,
             journal=state / 'claims', websocket_connect=sync_adapter(connect), keep_available=True,
-            additional_projects=config.additional_projects)
+            additional_projects=config.additional_projects, release_sha=config.release_sha)
     except Exception:
         raise ServiceDenied('personal_linux_service_denied') from None
 

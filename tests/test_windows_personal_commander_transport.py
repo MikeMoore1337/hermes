@@ -55,9 +55,11 @@ class PersonalTransportTests(unittest.TestCase):
             tools=TOOLS + [transport.CONFIG_SCHEMA],connector=lambda *_a,**_k:socket,
             dispatch=lambda *_:{'content':[]},is_active=lambda:True,claim_call=lambda _:True,
             config_roots=(r'D:\Pet-projects\fixture',),
-            config_limits=lambda:{'content':[{'type':'text','text':json.dumps(limits)}]}), 'idle_timeout')
+            config_limits=lambda:{'content':[{'type':'text','text':json.dumps(limits)}]},
+            config_release_sha='a'*40), 'idle_timeout')
         body=json.loads(socket.sent[-1]['result']['content'][0]['text'])
         self.assertEqual(body['limits'],limits)
+        self.assertEqual(body['configured_release_sha'],'a'*40)
 
     def test_config_snapshot_rejects_unexpected_local_limit_fields(self):
         socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}}])
@@ -78,6 +80,11 @@ class PersonalTransportTests(unittest.TestCase):
             transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.CONFIG_SCHEMA],
                 connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[]},
                 is_active=lambda:True,claim_call=lambda _:True,config_roots=())
+        with self.assertRaises(transport.PersonalTransportDenied):
+            transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.CONFIG_SCHEMA],
+                connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[]},
+                is_active=lambda:True,claim_call=lambda _:True,
+                config_roots=(r'D:\Pet-projects\fixture',),config_release_sha='not-a-sha')
 
     def test_result_survives_lost_send_and_reconnect_without_reexecution(self):
         class LostResultSocket(Socket):

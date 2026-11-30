@@ -6,6 +6,7 @@ No configuration or bearer is sent to the project-scoped dispatcher.
 """
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Callable
 
@@ -26,7 +27,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                claim_call: Callable[[str], bool], verify_bundle: Callable[[], bool],
                additional_projects: tuple[tuple[str, str], ...] = (),
                grant_state: Callable[[], bool | None] | None = None,
-               sleep: Callable[[float], None] = time.sleep) -> str:
+               sleep: Callable[[float], None] = time.sleep,
+               config_release_sha: str | None = None) -> str:
     """Run one bounded session; an external supervisor may reconnect later.
 
     The supplied callbacks and arguments must come from protected local state,
@@ -38,6 +40,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
     try:
         if (target not in ('hermes-vps', 'yfc-vps') or
                 not all(callable(value) for value in (connector, is_active, claim_call, verify_bundle)) or
+                (config_release_sha is not None and (type(config_release_sha) is not str or
+                 re.fullmatch(r'[a-f0-9]{40}', config_release_sha) is None)) or
                 (grant_state is not None and not callable(grant_state)) or not callable(sleep) or
                 is_active() is not True or verify_bundle() is not True):
             raise ValueError()
@@ -67,7 +71,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                                      claim_call=claim_call, result_cache=result_cache,
                                      config_roots=('/workspace', *('/projects/' + name for name, _ in additional_projects)),
                                      config_original_roots=(project, *(path for _, path in additional_projects)),
-                                     config_limits=lambda: bridge.dispatch(LOCAL_LIMITS_TOOL, {}))
+                                     config_limits=lambda: bridge.dispatch(LOCAL_LIMITS_TOOL, {}),
+                                     config_release_sha=config_release_sha)
             except PersonalTransportDenied:
                 if grant_state is None or dispatcher_failed:
                     raise

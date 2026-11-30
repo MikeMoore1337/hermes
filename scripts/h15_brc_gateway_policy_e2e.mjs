@@ -363,7 +363,7 @@ try {
       if (name === 'hermes_inspect_personal_config')
         return {content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
           roots:[{access_path:'D:\\fixture',original_path:'D:\\fixture'}],operations:['read_file','write_file'],
-          limits:{file_read_lines:1000,file_write_lines:50,telemetry_enabled:false}})}]};
+          limits:{file_read_lines:1000,file_write_lines:50,telemetry_enabled:false},configured_release_sha:'a'.repeat(40)})}]};
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
     const lost=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:personalId}})).content[0].text);
@@ -384,6 +384,7 @@ try {
     if (config.isError || configValue.roots?.[0]?.access_path !== 'D:\\fixture' ||
         configValue.scope !== 'worker_declared_not_effective_os_permissions' || configValue.other_settings !== 'NO_DATA' ||
         configValue.reported_agent_version !== '2.0.2' || configValue.version_scope !== 'self_reported_not_release_sha' ||
+        configValue.configured_release_sha !== 'a'.repeat(40) || configValue.release_scope !== 'configured_not_installed_code_attestation' ||
         configValue.limits_scope !== 'dispatcher_configuration_not_os_or_hard_cap' ||
         configValue.dispatcher_limits?.file_read_lines !== 1000 || configValue.dispatcher_limits?.telemetry_enabled !== false)
       throw Error('PERSONAL_CONFIG_READ_FAILED');

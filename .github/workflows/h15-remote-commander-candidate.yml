@@ -16,6 +16,11 @@ on:
       - tests/test_h15_devtools_contract.py
       - scripts/h15_brc_sandbox_linux_e2e.mjs
       - scripts/h454_linux_personal_dispatcher.mjs
+      - scripts/h454_linux_personal_service.py
+      - device_fabric/linux_personal_worker.py
+      - device_fabric/linux_personal_runtime.py
+      - tests/test_linux_personal_worker.py
+      - tests/test_linux_personal_runtime.py
       - tests/h454_personal_limits_linux_e2e.mjs
       - tests/test_h15_brc_apply_policy_patch.py
       - scripts/h454_agent_no_auto_pair.py
@@ -234,6 +239,11 @@ on:
       - tests/test_h15_brc_zero_device_oauth_pilot.py
       - scripts/h15_brc_sandbox_linux_e2e.mjs
       - scripts/h454_linux_personal_dispatcher.mjs
+      - scripts/h454_linux_personal_service.py
+      - device_fabric/linux_personal_worker.py
+      - device_fabric/linux_personal_runtime.py
+      - tests/test_linux_personal_worker.py
+      - tests/test_linux_personal_runtime.py
       - tests/h454_personal_limits_linux_e2e.mjs
       - scripts/h15_brc_oci_relay_smoke.mjs
       - scripts/h15_brc_oci_receipt.py

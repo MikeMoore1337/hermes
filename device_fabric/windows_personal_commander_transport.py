@@ -153,7 +153,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 result_cache: PersonalResultCache | None = None,
                 config_roots: tuple[str, ...] | None = None,
                 config_original_roots: tuple[str, ...] | None = None,
-                config_limits: Callable[[], dict] | None = None) -> str:
+                config_limits: Callable[[], dict] | None = None,
+                config_release_sha: str | None = None) -> str:
     """Run one authenticated session with durable pre-dispatch call claims.
 
     The owner-status callback, local target and claim journal must be
@@ -198,6 +199,9 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
         elif config_original_roots is not None:
             raise ValueError()
         if config_limits is not None and (config_roots is None or not callable(config_limits)):
+            raise ValueError()
+        if config_release_sha is not None and (config_roots is None or type(config_release_sha) is not str or
+                                               re.fullmatch(r'[a-f0-9]{40}', config_release_sha) is None):
             raise ValueError()
         if (arch not in ('x64', 'arm64') or type(device_id) is not str or pattern.fullmatch(device_id) is None
             or type(bearer) is not str or TOKEN.fullmatch(bearer) is None
@@ -265,6 +269,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                                       for access, original in zip(config_roots, config_original_roots)],
                             'operations': sorted(tool['name'] for tool in tools
                                                  if tool['name'] not in (CONFIG_TOOL, RECOVERY_TOOL))}
+                    if config_release_sha is not None:
+                        body['configured_release_sha'] = config_release_sha
                     if config_limits is not None:
                         local = config_limits()
                         if (type(local) is not dict or local.get('isError') is True or

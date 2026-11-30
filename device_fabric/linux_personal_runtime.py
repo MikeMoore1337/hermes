@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Callable
 
@@ -38,7 +39,8 @@ def run_once(*, target: str, device_id: str, bearer: str, project: str, bundle: 
              expected_manifest: bytes, bundle_sha256: str, trust_release_sha: str,
              journal: Path, websocket_connect: Callable[..., Any],
              keep_available: bool = False, sleep: Callable[[float], None] = time.sleep,
-             additional_projects: tuple[tuple[str, str], ...] = ()) -> str:
+             additional_projects: tuple[tuple[str, str], ...] = (),
+             release_sha: str | None = None) -> str:
     """Run one session using current-bearer status and a persistent call log.
 
     The caller must load these arguments from root-owned trusted local state,
@@ -49,7 +51,8 @@ def run_once(*, target: str, device_id: str, bearer: str, project: str, bundle: 
         if (target not in ('hermes-vps', 'yfc-vps') or type(project) is not str or
             type(bundle) is not str or not isinstance(journal, Path) or not journal.is_absolute() or
             not callable(websocket_connect) or type(keep_available) is not bool or not callable(sleep) or
-            not os.path.isabs(project) or not os.path.isabs(bundle) or
+                not os.path.isabs(project) or not os.path.isabs(bundle) or
+                (release_sha is not None and (type(release_sha) is not str or re.fullmatch(r'[a-f0-9]{40}', release_sha) is None)) or
             os.path.commonpath((project, str(journal))) == project or
             os.path.commonpath((bundle, str(journal))) == bundle):
             raise ValueError()
@@ -82,7 +85,8 @@ def run_once(*, target: str, device_id: str, bearer: str, project: str, bundle: 
                 extra = {'additional_projects': additional_projects} if additional_projects else {}
                 result = linux_personal_worker.serve_once(target=target, device_id=device_id, bearer=bearer,
                     project=project, bundle=bundle, connector=connector, is_active=active,
-                    claim_call=replay.claim, verify_bundle=verified, grant_state=grant_state, **extra)
+                    claim_call=replay.claim, verify_bundle=verified, grant_state=grant_state,
+                    config_release_sha=release_sha, **extra)
             except linux_personal_worker.LinuxPersonalWorkerDenied:
                 state = grant_state() if keep_available else True
                 if state is not False and state is not None:

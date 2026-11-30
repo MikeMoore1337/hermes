@@ -47,10 +47,11 @@ class PersonalWorkerTests(unittest.TestCase):
 
     def test_checks_bundle_before_unseal_and_attaches_job_before_launch(self):
         with patch.object(worker, "PersonalCommanderPipe", return_value=self.bridge), \
-             patch.object(worker, "run_session", side_effect=PersonalTransportDenied("synthetic")):
+             patch.object(worker, "run_session", side_effect=PersonalTransportDenied("synthetic")) as session:
             outcome = worker.serve(self.raw, **self.args)
         self.assertEqual(outcome, "reconnect_exhausted")
         self.assertEqual(self.events[:5], ["isolation", "verify", "decrypt", "job", "start"])
+        self.assertEqual(session.call_args.kwargs['config_release_sha'], 'd' * 40)
         self.assertEqual(len([item for item in self.events if isinstance(item, tuple)]), worker.MAX_RECONNECTS)
         self.assertTrue(self.bridge.closed)
 
