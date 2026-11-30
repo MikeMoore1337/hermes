@@ -122,7 +122,7 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                     reload_pending=project_broker.reload_pending if project_broker is not None else None,
                     result_cache=result_cache, config_roots=config.roots_for(candidate.profile, roots=candidate.roots),
                     config_limits=lambda: bridge.dispatch(LOCAL_LIMITS_TOOL, {}),
-                    config_release_sha=candidate.release_sha)
+                    config_release_sha=candidate.release_sha, config_bundle_sha256=bundle)
                 if outcome == 'reload_requested' and project_broker is not None and project_broker.reload_pending():
                     return 'reload_requested'
                 if outcome not in ("idle_timeout", "call_budget_exhausted"):

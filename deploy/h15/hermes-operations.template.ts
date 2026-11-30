@@ -145,7 +145,7 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
         /brc_dev_[A-Za-z0-9_-]{40,256}/.test(reply.content[0].text)) throw Error('invalid_config');
     const body = JSON.parse(reply.content[0].text) as Record<string,unknown>;
     if (!body || Array.isArray(body) || Object.keys(body).some(key=>
-        !['schema','roots','operations','limits','configured_release_sha'].includes(key)) ||
+        !['schema','roots','operations','limits','configured_release_sha','startup_verified_manifest_sha256'].includes(key)) ||
         body.schema !== 'hermes-personal-config-v1' || !Array.isArray(body.roots) ||
         body.roots.length < 1 || body.roots.length > 16 || body.roots.some(root => {
           if (!root || typeof root !== 'object' || Array.isArray(root) ||
@@ -156,7 +156,9 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
         !Array.isArray(body.operations) || body.operations.length > 100 || body.operations.some(name =>
           typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(name)) ||
         (body.configured_release_sha !== undefined && (typeof body.configured_release_sha !== 'string' ||
-          !/^[a-f0-9]{40}$/.test(body.configured_release_sha)))) throw Error('invalid_config');
+          !/^[a-f0-9]{40}$/.test(body.configured_release_sha))) ||
+        (body.startup_verified_manifest_sha256 !== undefined && (typeof body.startup_verified_manifest_sha256 !== 'string' || body.startup_verified_manifest_sha256.length !== 64 ||
+          !/^[a-f0-9]{64}$/.test(body.startup_verified_manifest_sha256)))) throw Error('invalid_config');
     if (body.limits !== undefined) {
       const limits=body.limits as Record<string,unknown>;
       if (!limits || typeof limits !== 'object' || Array.isArray(limits) ||
@@ -181,6 +183,8 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
     return {status:'ok',deviceId:id,reported_agent_version:reportedVersion,
       version_scope:'self_reported_not_release_sha',configured_release_sha:body.configured_release_sha ?? null,
       release_scope:'configured_not_installed_code_attestation',roots:body.roots,advertised_operations:body.operations,
+      startup_verified_manifest_sha256:body.startup_verified_manifest_sha256 ?? null,
+      manifest_scope:'worker_self_reported_startup_only_not_current_code_attestation',
       dispatcher_limits:body.limits ?? 'NO_DATA',
       limits_scope:'dispatcher_configuration_not_os_or_hard_cap',
       scope:'worker_declared_not_effective_os_permissions',other_settings:'NO_DATA'};

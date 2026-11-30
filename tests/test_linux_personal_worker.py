@@ -75,6 +75,7 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
 
     def test_session_receives_sandbox_bridge_and_close_always_runs(self):
         events = []
+        self.options['config_bundle_sha256'] = 'a' * 64
         class Bridge:
             tools = [{'name': 'fixture'}, {'name': 'force_terminate', 'inputSchema': {'type': 'object'}}]
             def __init__(self, process, roots):
@@ -90,6 +91,7 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
             self.assertEqual(kwargs['dispatch']('force_terminate', {'pid': 123}), {'content': []})
             self.assertEqual(kwargs['config_roots'], ('/workspace',))
             self.assertEqual(kwargs['config_original_roots'], ('/tmp/project',))
+            self.assertEqual(kwargs['config_bundle_sha256'], 'a' * 64)
             return 'idle_timeout'
         with patch.object(worker, 'start', return_value=process) as launch, \
              patch.object(worker, 'PersonalCommanderPipe', Bridge), \

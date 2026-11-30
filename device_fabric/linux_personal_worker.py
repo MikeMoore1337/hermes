@@ -28,7 +28,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                additional_projects: tuple[tuple[str, str], ...] = (),
                grant_state: Callable[[], bool | None] | None = None,
                sleep: Callable[[float], None] = time.sleep,
-               config_release_sha: str | None = None) -> str:
+               config_release_sha: str | None = None,
+               config_bundle_sha256: str | None = None) -> str:
     """Run one bounded session; an external supervisor may reconnect later.
 
     The supplied callbacks and arguments must come from protected local state,
@@ -43,6 +44,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                 not all(callable(value) for value in (connector, is_active, claim_call, verify_bundle)) or
                 (config_release_sha is not None and (type(config_release_sha) is not str or
                  re.fullmatch(r'[a-f0-9]{40}', config_release_sha) is None)) or
+                (config_bundle_sha256 is not None and (type(config_bundle_sha256) is not str or
+                 re.fullmatch(r'[a-f0-9]{64}', config_bundle_sha256) is None)) or
                 (grant_state is not None and not callable(grant_state)) or not callable(sleep) or
                 is_active() is not True or verify_bundle() is not True):
             raise ValueError()
@@ -73,7 +76,7 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                                      config_roots=('/workspace', *('/projects/' + name for name, _ in additional_projects)),
                                      config_original_roots=(project, *(path for _, path in additional_projects)),
                                      config_limits=lambda: bridge.dispatch(LOCAL_LIMITS_TOOL, {}),
-                                     config_release_sha=config_release_sha)
+                                     config_release_sha=config_release_sha, config_bundle_sha256=config_bundle_sha256)
             except PersonalTransportDenied:
                 if grant_state is None or dispatcher_failed:
                     raise

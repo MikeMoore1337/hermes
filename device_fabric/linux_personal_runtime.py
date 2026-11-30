@@ -86,7 +86,7 @@ def run_once(*, target: str, device_id: str, bearer: str, project: str, bundle: 
                 result = linux_personal_worker.serve_once(target=target, device_id=device_id, bearer=bearer,
                     project=project, bundle=bundle, connector=connector, is_active=active,
                     claim_call=replay.claim, verify_bundle=verified, grant_state=grant_state,
-                    config_release_sha=release_sha, **extra)
+                    config_release_sha=release_sha, config_bundle_sha256=bundle_sha256, **extra)
             except linux_personal_worker.LinuxPersonalWorkerDenied:
                 state = grant_state() if keep_available else True
                 if state is not False and state is not None:

@@ -52,6 +52,7 @@ class PersonalWorkerTests(unittest.TestCase):
         self.assertEqual(outcome, "reconnect_exhausted")
         self.assertEqual(self.events[:5], ["isolation", "verify", "decrypt", "job", "start"])
         self.assertEqual(session.call_args.kwargs['config_release_sha'], 'd' * 40)
+        self.assertEqual(session.call_args.kwargs['config_bundle_sha256'], BUNDLE)
         self.assertEqual(len([item for item in self.events if isinstance(item, tuple)]), worker.MAX_RECONNECTS)
         self.assertTrue(self.bridge.closed)
 

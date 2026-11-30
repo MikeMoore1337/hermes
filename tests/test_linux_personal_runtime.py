@@ -25,6 +25,7 @@ class PersonalLinuxRuntimeTests(unittest.TestCase):
             self.assertIs(kwargs['verify_bundle'](), True)
             self.assertIs(kwargs['claim_call']('fixture-call'), True)
             self.assertEqual(kwargs['config_release_sha'], 'c' * 40)
+            self.assertEqual(kwargs['config_bundle_sha256'], 'a' * 64)
             return 'idle_timeout'
         with patch.object(runtime.private, 'load_private_relay', return_value=trust), \
              patch.object(runtime.private, 'private_websocket_connector', return_value=connector), \

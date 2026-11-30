@@ -60,6 +60,10 @@ proof of hard enforcement, the shell used by a separate terminal broker or OS
 resource ceilings. Other configuration is `NO_DATA`. This read changes no settings.
 The agent version and configured release SHA are self-reported; neither is
 independent evidence of the installed files or their release SHA.
+When available, `startup_verified_manifest_sha256` is the worker's report of
+the bundle manifest digest verified during its startup. It is not a Git commit,
+an independent attestation, or evidence that files remain unchanged afterward.
+Older workers return a null digest.
 An older agent without the internal read capability returns unavailable.
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. An article can include an owner-scoped relay snapshot:
