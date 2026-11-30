@@ -92,6 +92,17 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
                           'hermes_inspect_personal_config'})
         self.assertEqual(events[2], ('close',))
 
+    def test_config_reports_worker_mounts_with_matching_original_projects(self):
+        self.options['additional_projects'] = (('second', '/srv/second'),)
+        bridge = MagicMock()
+        bridge.tools = [{'name': 'force_terminate', 'inputSchema': {'type': 'object'}}]
+        with patch.object(worker, 'start', return_value=object()), \
+             patch.object(worker, 'PersonalCommanderPipe', return_value=bridge), \
+             patch.object(worker, 'run_session', return_value='idle_timeout') as session:
+            self.assertEqual(worker.serve_once(**self.options), 'idle_timeout')
+        self.assertEqual(session.call_args.kwargs['config_roots'], ('/workspace', '/projects/second'))
+        self.assertEqual(session.call_args.kwargs['config_original_roots'], ('/tmp/project', '/srv/second'))
+
     def test_unverified_bundle_never_starts_project_process(self):
         self.options['verify_bundle'] = lambda: False
         with patch.object(worker, 'start') as start:
