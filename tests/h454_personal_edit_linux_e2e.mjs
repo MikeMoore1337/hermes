@@ -1,6 +1,6 @@
 // Disposable no-network test against the compiled pinned upstream agent.
 import assert from 'node:assert/strict';
-import { readFile, writeFile, access } from 'node:fs/promises';
+import { readFile, writeFile, access, link } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
@@ -24,7 +24,25 @@ const archive=await JSZip.loadAsync(workbook);
 archive.file('xl/vbaProject.bin',Buffer.from('SYNTHETIC_MACRO_CONTENT'));
 const macroBytes=await archive.generateAsync({type:'nodebuffer'});
 await writeFile('/workspace/macro.xlsm',macroBytes);
+await writeFile('/workspace/disguised.xlsx',macroBytes);
+await writeFile('/workspace/corrupt.xlsx',Buffer.from('NOT_A_WORKBOOK'));
 await writeFile('/workspace/ordinary.xlsx',workbook);
+await writeFile('/workspace/link-source.xlsx',workbook);
+await link('/workspace/link-source.xlsx','/workspace/hardlink.xlsx');
+const excessive=Buffer.from(workbook), eocd=excessive.lastIndexOf(Buffer.from([0x50,0x4b,0x05,0x06]));
+assert.ok(eocd >= 0);
+excessive.writeUInt16LE(4097,eocd+8);
+excessive.writeUInt16LE(4097,eocd+10);
+await writeFile('/workspace/excessive.xlsx',excessive);
+const falseCount=Buffer.from(workbook);
+falseCount.writeUInt16LE(1,eocd+8);
+falseCount.writeUInt16LE(1,eocd+10);
+await writeFile('/workspace/false-count.xlsx',falseCount);
+const xlmArchive=await JSZip.loadAsync(workbook);
+xlmArchive.file('xl/macrosheets/sheet1.xml','<macrosheet/>');
+const xlmBytes=await xlmArchive.generateAsync({type:'nodebuffer'});
+await writeFile('/workspace/xlm.xlsx',xlmBytes);
+assert.equal(spawnSync('mkfifo',['/workspace/fifo.xlsx']).status,0);
 const call=(id,old_string)=>({type:'call',id,name:'edit_block',
   args:{file_path:file,old_string,new_string:'replacement'}});
 const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
@@ -39,6 +57,11 @@ const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
     old_string:'\u0441\u0442\u0440\u043e\u043a\u0430 \u0434\u0432\u0430',new_string:'\u0441\u0442\u0440\u043e\u043a\u0430 \u0442\u0440\u0438'}},
   {type:'call',id:'macro-edit',name:'edit_block',args:{file_path:'/workspace/macro.xlsm',range:'Sheet1!A1:A1',content:[['after']]}},
   {type:'call',id:'macro-write',name:'write_file',args:{path:'/workspace/macro.xlsm',mode:'rewrite',content:'[["after"]]'}},
+  {type:'call',id:'disguised-edit',name:'edit_block',args:{file_path:'/workspace/disguised.xlsx',range:'Sheet1!A1:A1',content:[['after']]}},
+  {type:'call',id:'disguised-write',name:'write_file',args:{path:'/workspace/disguised.xlsx',mode:'rewrite',content:'[["after"]]'}},
+  {type:'call',id:'corrupt-edit',name:'edit_block',args:{file_path:'/workspace/corrupt.xlsx',range:'Sheet1!A1:A1',content:[['after']]}},
+  ...['hardlink','excessive','false-count','xlm','fifo'].map(id=>({type:'call',id,name:'edit_block',
+    args:{file_path:`/workspace/${id}.xlsx`,range:'Sheet1!A1:A1',content:[['after']]}})),
   {type:'call',id:'xlsx-invalid-range',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1',content:[1]}},
   {type:'call',id:'xlsx-overflow',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1',content:[['after','OVERWRITE']]}},
   {type:'call',id:'xlsx-before',name:'read_file',args:{path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1'}},
@@ -78,6 +101,14 @@ for (const id of ['macro-edit','macro-write']) {
   assert.equal(results[id].content[0].text,'H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED');
 }
 assert.deepEqual(await readFile('/workspace/macro.xlsm'),macroBytes);
+for (const id of ['disguised-edit','disguised-write','corrupt-edit','hardlink','excessive','false-count','xlm','fifo']) {
+  assert.equal(results[id].isError,true);
+  assert.equal(results[id].content[0].text,'H454_PERSONAL_EXCEL_INSPECTION_DENIED');
+}
+assert.deepEqual(await readFile('/workspace/disguised.xlsx'),macroBytes);
+assert.deepEqual(await readFile('/workspace/corrupt.xlsx'),Buffer.from('NOT_A_WORKBOOK'));
+assert.deepEqual(await readFile('/workspace/xlm.xlsx'),xlmBytes);
+assert.deepEqual(await readFile('/workspace/excessive.xlsx'),excessive);
 assert.equal(results['xlsx-invalid-range'].isError,true);
 assert.equal(results['xlsx-invalid-range'].content[0].text,'H454_PERSONAL_RANGE_CONTENT_INVALID');
 assert.equal(results['xlsx-overflow'].isError,true);

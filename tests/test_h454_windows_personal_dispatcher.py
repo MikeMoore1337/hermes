@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe, PersonalPipeDenied
 
@@ -76,6 +77,14 @@ class PersonalDispatcherTests(unittest.TestCase):
         (core / "utils" / "fuzzySearchLogger.js").write_text(
             "export const fuzzySearchLogger={async log(){throw Error('private log called')},async getLogPath(){throw Error('private path called')}};\n",
             encoding="utf-8")
+        # Minimal stand-in for dispatcher integration; the Linux pinned-agent
+        # test exercises the real bundled PizZip implementation with XLSX data.
+        zip_module = bundle / 'node_modules' / 'pizzip'
+        zip_module.mkdir(parents=True)
+        (zip_module / 'index.js').write_text(
+            "module.exports=class{constructor(b){if(b.subarray(0,2).toString()!=='PK')throw Error('invalid');"
+            "this.files=b.includes(Buffer.from('xl/vbaProject.bin'))?{'xl/vbaProject.bin':{}}:{'xl/workbook.xml':{}}}};",
+            encoding='utf-8')
         return bundle / "dispatcher.js"
 
     def run_adapter(self, base: Path, frames):
@@ -128,6 +137,36 @@ class PersonalDispatcherTests(unittest.TestCase):
             self.assertNotIn('Log entry saved', by_id['fuzzy']['content'][0]['text'])
             self.assertFalse(by_id['success']['isError'])
             self.assertEqual(target.read_text(encoding='utf-8'), 'original')
+
+    def test_excel_inspection_denies_disguised_macro_and_invalid_workbooks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            project = base / 'project'
+            project.mkdir()
+            disguised, valid, invalid, large = (project / name for name in
+                ('macro.xlsx', 'valid.xlsx', 'invalid.xlsx', 'large.xlsx'))
+            for path, macro in ((disguised, True), (valid, False)):
+                with zipfile.ZipFile(path, 'w') as archive:
+                    archive.writestr('xl/workbook.xml', '<workbook/>')
+                    if macro:
+                        archive.writestr('xl/vbaProject.bin', 'SYNTHETIC_MACRO')
+            invalid.write_bytes(b'not a zip')
+            with large.open('wb') as file:
+                file.truncate(10 * 1024 * 1024 + 1)
+            before = disguised.read_bytes()
+            frames = [{'type': 'initialize', 'roots': [str(project)]}]
+            for ident, target in (('macro-edit', disguised), ('valid-edit', valid),
+                                  ('invalid-edit', invalid), ('large-edit', large)):
+                frames.append({'type':'call', 'id':ident, 'name':'edit_block',
+                               'args':{'file_path':str(target), 'old_string':'success','new_string':'new'}})
+            frames.append({'type':'call', 'id':'macro-write', 'name':'write_file',
+                           'args':{'path':str(disguised), 'content':'replacement'}})
+            results = {item['id']:item['result'] for item in self.run_adapter(base, frames)[1:]}
+            for ident in ('macro-edit', 'macro-write', 'invalid-edit', 'large-edit'):
+                self.assertTrue(results[ident]['isError'], ident)
+                self.assertEqual(results[ident]['content'][0]['text'], 'H454_PERSONAL_EXCEL_INSPECTION_DENIED')
+            self.assertFalse(results['valid-edit']['isError'])
+            self.assertEqual(disguised.read_bytes(), before)
 
     def test_multiple_read_reports_partial_failure_and_keeps_success_content(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -383,7 +422,8 @@ const end = source.indexOf('\n  }\n}', begin);
 assert.ok(begin >= 0 && end > begin);
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 const handle = new AsyncFunction('frame', 'authorize', 'callTool', 'send',
-  'normalizeToolOutcome', 'roots', 'checkPath', 'checkPdfResource', source.slice(begin, end));
+  'normalizeToolOutcome', 'roots', 'checkPath', 'checkPdfResource',
+  'checkExistingWorkbook', 'entry', 'base', source.slice(begin, end));
 (async () => {
   const frames = [], effects = [];
   const callTool = async (_name, args) => {
@@ -397,10 +437,11 @@ const handle = new AsyncFunction('frame', 'authorize', 'callTool', 'send',
   };
   const allow = async (_name, args) => args;
   for (const value of ['throw', 'oversize', 'success']) {
-    await handle({id:value,name:'write_file',args:{value}}, allow, callTool, send, (_name,r)=>r, [], null, null);
+    await handle({id:value,name:'write_file',args:{value}}, allow, callTool, send, (_name,r)=>r,
+      [], null, null, async()=>{}, '/fixture/dispatcher.js', '/fixture');
   }
   await handle({id:'denied',name:'write_file',args:{}}, async()=>{throw Error('denied')},
-               callTool, send, (_name,r)=>r, [], null, null);
+               callTool, send, (_name,r)=>r, [], null, null, async()=>{}, '/fixture/dispatcher.js', '/fixture');
   assert.deepEqual(effects, ['throw', 'oversize', 'success']);
   for (const frame of frames.slice(0,2)) {
     assert.equal(frame.result.isError, true);

@@ -80,8 +80,14 @@ Personal adapters refuse `write_file` and `edit_block` on `.xls`, `.xlsm`, `.xls
 `.xlsm`: the upstream writer does not establish
 lossless preservation, and a synthetic `.xlsm` archive lost its macro entry
 when edited before this guard. Ordinary `.xlsx` cell edits are supported, but
-preservation of all nonstandard workbook parts is not proven. This extension
-guard does not identify a renamed macro workbook with an `.xlsx` suffix and
+preservation of all nonstandard workbook parts is not proven. The personal
+adapters inspect existing `.xlsx` archives for common VBA and XLM
+parts and reject malformed, oversized, hard-linked or uninspectable workbooks
+before these two tools dispatch. This also detects an `.xlsm` renamed `.xlsx`
+when it contains a conventional `xl/vbaProject.bin` entry. The check cannot
+identify every possible macro representation, and an independent writer can
+still change the workbook between inspection and dispatch. The sandbox handler
+does not perform this archive inspection. The guard
 does not restrict independently permitted terminal commands.
 For XLSX range edits, a supplied cell range is a hard boundary: matrices that
 would spill beyond it are refused before the workbook is saved. Lowercase

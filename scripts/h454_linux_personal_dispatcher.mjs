@@ -1,7 +1,9 @@
 // Stdio adapter for the pinned Commander bundle inside the Linux sandbox.
 // The trusted parent supplies mounted projects; no bearer reaches here.
 import path from 'node:path';
-import { realpath } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 
 const write = process.stdout.write.bind(process.stdout);
@@ -19,6 +21,62 @@ const allowed = new Set([
   'force_terminate', 'list_sessions',
 ]);
 let terminalManager;
+
+function checkZipDirectoryBounds(bytes) {
+  // Reject ZIP64, split archives and excessive entry counts before PizZip
+  // allocates its per-entry objects. EOCD is within the last 65557 bytes.
+  const minimum = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minimum; i--) {
+    if (bytes.readUInt32LE(i) !== 0x06054b50 || i + 22 + bytes.readUInt16LE(i + 20) !== bytes.length) continue;
+    const disk = bytes.readUInt16LE(i + 4), centralDisk = bytes.readUInt16LE(i + 6);
+    const diskCount = bytes.readUInt16LE(i + 8), count = bytes.readUInt16LE(i + 10);
+    const centralSize = bytes.readUInt32LE(i + 12), centralOffset = bytes.readUInt32LE(i + 16);
+    if (disk || centralDisk || count < 1 || count > 4096 || diskCount !== count ||
+        centralOffset + centralSize !== i) break;
+    let cursor = centralOffset, actual = 0;
+    while (cursor < i) {
+      if (cursor + 46 > i || bytes.readUInt32LE(cursor) !== 0x02014b50) break;
+      cursor += 46 + bytes.readUInt16LE(cursor + 28) + bytes.readUInt16LE(cursor + 30) + bytes.readUInt16LE(cursor + 32);
+      if (++actual > count || cursor > i) break;
+    }
+    if (cursor !== i || actual !== count) break;
+    return;
+  }
+  throw Error('H454_PERSONAL_EXCEL_INSPECTION_DENIED');
+}
+
+// Inspect the existing workbook before dispatch. This recognizes common VBA
+// and XLM archive parts; it is not a guarantee that ExcelJS preserves every
+// other workbook feature or that an independent writer cannot race us.
+async function checkExistingWorkbook(name, args, entry) {
+  const target = name === 'write_file' ? args.path : name === 'edit_block' ? args.file_path : null;
+  if (typeof target !== 'string' || !/\.xlsx$/i.test(target)) return;
+  let file;
+  try {
+    try { file = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 10 * 1024 * 1024)
+      throw Error('H454_PERSONAL_EXCEL_INSPECTION_DENIED');
+    const bytes = Buffer.alloc(stat.size);
+    let position = 0;
+    while (position < bytes.length) {
+      const {bytesRead} = await file.read(bytes, position, bytes.length - position, position);
+      if (!bytesRead) throw Error('H454_PERSONAL_EXCEL_INSPECTION_DENIED');
+      position += bytesRead;
+    }
+    const after = await file.stat();
+    if (bytes.length !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs)
+      throw Error('H454_PERSONAL_EXCEL_INSPECTION_DENIED');
+    checkZipDirectoryBounds(bytes);
+    const PizZip = createRequire(entry)('pizzip');
+    const entries = Object.keys(new PizZip(bytes).files);
+    if (entries.length > 4096 || entries.some(item => /^(?:xl\/vba[^/]*\.bin|xl\/macrosheets\/)/i.test(item)))
+      throw Error('H454_PERSONAL_EXCEL_INSPECTION_DENIED');
+  } catch {
+    throw Error('H454_PERSONAL_EXCEL_INSPECTION_DENIED');
+  } finally { if (file) await file.close(); }
+}
 
 function send(frame) {
   const text = JSON.stringify(frame);
@@ -229,6 +287,7 @@ async function main() {
     let dispatched = false;
     try {
       const args = await authorize(frame.name, frame.args);
+      await checkExistingWorkbook(frame.name, args, base + '/dispatcher.js');
       dispatched = true;
       const result = frame.name === 'write_pdf'
         ? await (await import('./scripts/h454_personal_pdf.mjs')).createPersonalPdf(args, checkPdfResource)
@@ -238,7 +297,8 @@ async function main() {
       send({ type: 'result', id: frame.id, result: { isError: true,
         content: [{ type: 'text', text: dispatched ? 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'
           : ['H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED','H454_PERSONAL_RANGE_EDIT_UNSUPPORTED',
-             'H454_PERSONAL_RANGE_CONTENT_INVALID','H454_PERSONAL_RANGE_EXCEEDED'].includes(error?.message) ? error.message
+             'H454_PERSONAL_RANGE_CONTENT_INVALID','H454_PERSONAL_RANGE_EXCEEDED',
+             'H454_PERSONAL_EXCEL_INSPECTION_DENIED'].includes(error?.message) ? error.message
           : error?.message?.startsWith('H454_PDF_') ? error.message : 'H454_PERSONAL_CALL_DENIED' }] } });
     }
   }
