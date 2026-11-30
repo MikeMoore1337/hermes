@@ -17,8 +17,11 @@ class OperationTests(unittest.TestCase):
     def test_source_patch_is_pinned_and_fails_closed_on_drift(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(patcher, 'evaluate'):
             root = Path(temporary)
-            for file, text in ((patcher.HUB, patcher.HUB_OPTIONS + '\n' + patcher.HUB_ID),
-                               (patcher.INVOKE, patcher.INVOKE_OPTIONS + '\n' + patcher.INVOKE_CALL)):
+            for file, text in ((patcher.HUB, '\n'.join((patcher.HUB_OPTIONS, patcher.HUB_ID,
+                                                         patcher.PENDING, patcher.PENDING_SET, patcher.HEARTBEAT,
+                                                         patcher.CONNECTED,patcher.ATTACH,patcher.SET_DEVICE,patcher.HELLO,patcher.INCOMING))),
+                               (patcher.INVOKE, patcher.INVOKE_OPTIONS + '\n' + patcher.INVOKE_CALL),
+                               (patcher.APP, 'hermesAuthTokenHash\n' + patcher.APP_ATTACH)):
                 path = root / file
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding='utf-8')
@@ -29,6 +32,11 @@ class OperationTests(unittest.TestCase):
             with self.assertRaises(AuditError):
                 patcher.apply(root)
             self.assertEqual((root / patcher.HUB).read_bytes(), prior)
+            patcher.apply_heartbeat(root)
+            self.assertIn('now - p.startedAt <= 125_000', (root / patcher.HUB).read_text())
+            self.assertIn('current.token_hash === dev.token_hash && !current.paused', (root / patcher.APP).read_text())
+            with self.assertRaises(AuditError):
+                patcher.apply_heartbeat(root)
 
     def test_durable_claim_isolation_recovery_and_result_bounds(self):
         node = shutil.which('node')
@@ -127,11 +135,22 @@ assert.equal(restarted.operationAction('start_remote_tool_call',{operationId:siz
 assert.equal(restarted.operationAction('start_remote_tool_call',{operationId:sizeTest.operationId,tool:'write_file',
  arguments:{content:'x'.repeat(104211)}},hub,store,ctx,largeInvoke).state,'running');
 await new Promise(resolve=>setImmediate(resolve));
+let firstCached,lastCached;
+const smallInvoke=async()=>({ok:true,result:{content:[{type:'text',text:'small'}]}});
+for(let i=0;i<65;i++) {
+ const item=restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,smallInvoke);
+ if(i===0) firstCached=item.operationId;
+ lastCached=item.operationId;
+ restarted.operationAction('start_remote_tool_call',{operationId:item.operationId,tool:'write_file',arguments:{}},hub,store,ctx,smallInvoke);
+ await new Promise(resolve=>setImmediate(resolve));
+}
+assert.equal(restarted.operationAction('get_tool_result',{operationId:firstCached},hub,store,ctx,smallInvoke).result_available,false);
+assert.equal(restarted.operationAction('get_tool_result',{operationId:lastCached},hub,store,ctx,smallInvoke).result_available,true);
 const count=Number(db.prepare('SELECT count(*) AS n FROM hermes_remote_calls').get().n);
 const insert=db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)');
-for(let i=count;i<64;i++) insert.run('fixture-'+i,'owner','device-1','hash','waiting',null,Date.now(),Date.now());
+for(let i=count;i<1024;i++) insert.run('fixture-'+i,'owner','device-1','hash','waiting',null,Date.now(),Date.now());
 assert.equal(restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,invoke).reason,'operation_owner_capacity');
-for(let i=64;i<256;i++) insert.run('fixture-'+i,'other','device-1','hash','waiting',null,Date.now(),Date.now());
+for(let i=1024;i<4096;i++) insert.run('fixture-'+i,'other','device-1','hash','waiting',null,Date.now(),Date.now());
 assert.equal(restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,invoke).reason,'operation_capacity');
 db.close();
 })().catch(error=>{console.error(error);process.exitCode=1});

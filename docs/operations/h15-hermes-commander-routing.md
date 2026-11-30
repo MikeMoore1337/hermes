@@ -15,13 +15,18 @@ independent verification of any filesystem or process effect.
 
 The existing relay SQLite database gains a `hermes_remote_calls` metadata
 table when the operation tools are first used. It contains no arguments or
-tool result bodies. At most 256 operation records are accepted, with at most
-64 per owner; inactive
+tool result bodies. At most 4096 operation records are accepted, with at most
+1024 per owner; inactive
 records older than 24 hours are removed opportunistically. The result body is
 held only in relay process memory for at most 15 minutes and at most 64 KiB
-per operation; an oversized or expired result is explicitly unavailable.
+per operation. The cache holds at most 128 results, with at most 64 per owner;
+an oversized, expired or evicted result is explicitly unavailable.
 Input arguments are limited to 128 KiB, with at most four running calls per
 device; a busy refusal leaves the reserved operation waiting and unexecuted.
+Because the personal dispatcher handles one request synchronously, relay
+heartbeat expiry can be deferred for a bounded in-flight call on the same
+socket, subject to a fixed maximum silence period. Device and owner grants are
+still checked independently; connection status is not proof of responsiveness.
 Relay restart drops cached bodies and marks in-flight calls `unknown`. These
 limits are not ChatGPT or Codex quotas. A deployment requires the separate
 exact-SHA approval, database backup/migration review and rollback plan.

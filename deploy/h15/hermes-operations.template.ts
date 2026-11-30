@@ -9,8 +9,10 @@ import type { InvokeContext, InvokeOutcome } from './invoke.js';
 const RETENTION_MS = 24 * 60 * 60 * 1000;
 const RESULT_MS = 15 * 60 * 1000;
 const RUN_MS = 120_000;
-const MAX_RECORDS = 256;
-const MAX_OWNER_RECORDS = 64;
+const MAX_RECORDS = 4096;
+const MAX_OWNER_RECORDS = 1024;
+const MAX_CACHED_RESULTS = 128;
+const MAX_OWNER_CACHED_RESULTS = 64;
 const MAX_RESULT_BYTES = 64 * 1024;
 const MAX_ARGS_BYTES = 128 * 1024;
 const MAX_RUNNING_PER_DEVICE = 4;
@@ -24,6 +26,10 @@ function resultStore(store:SqliteStore):Map<string,Cached> {
   let cache = resultStores.get(store);
   if (!cache) { cache = new Map(); resultStores.set(store,cache); }
   return cache;
+}
+function evict(cache:Map<string,Cached>, id:string):void {
+  const item = cache.get(id);
+  if (item) { clearTimeout(item.timer); cache.delete(id); }
 }
 type Invoke = (hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, tool:string,
   args:Record<string,unknown>, opts:{timeoutMs:number;requestId:string}) => Promise<InvokeOutcome>;
@@ -58,7 +64,7 @@ function clean(store:SqliteStore, now:number):void {
     .run(now,now-RUN_MS-30_000);
   store.db.prepare("DELETE FROM hermes_remote_calls WHERE state!='running' AND updated_at<?").run(now-RETENTION_MS);
   const cache = resultStore(store);
-  for (const [id,value] of cache) if (value.expires <= now) { clearTimeout(value.timer); cache.delete(id); }
+  for (const [id,value] of cache) if (value.expires <= now) evict(cache,id);
 }
 function hashGrant(value:string):string { return createHash('sha256').update(value).digest('hex'); }
 function visible(store:SqliteStore, row:Row|undefined, owner:string):row is Row {
@@ -111,7 +117,7 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
     const args = inputObject(raw,['limit']);
     if (!args || (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || (args.limit as number)<1 || (args.limit as number)>100)))
       return {status:'refused',reason:'invalid_arguments'};
-    const rows = store.db.prepare('SELECT * FROM hermes_remote_calls WHERE owner_id=? ORDER BY created_at DESC LIMIT 256')
+    const rows = store.db.prepare('SELECT * FROM hermes_remote_calls WHERE owner_id=? ORDER BY created_at DESC LIMIT 1024')
       .all(ctx.userId) as unknown as Row[];
     return {status:'ok',operations:rows.filter(row => visible(store,row,ctx.userId)).slice(0,(args.limit as number|undefined) ?? 25).map(view)};
   }
@@ -126,7 +132,7 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
     return {status:'ok',...view(row),result_available:available,do_not_retry:row.state !== 'waiting',
       ...(available ? {result:cached.value} : {}),
       ...(!available && (row.state === 'success' || row.state === 'error')
-        ? {result_unavailable_reason:'expired_oversize_or_relay_restart_do_not_retry'} : {})};
+        ? {result_unavailable_reason:'expired_oversize_evicted_or_relay_restart_do_not_retry'} : {})};
   }
   if (name === 'cancel_remote_tool_call') {
     const changed = store.db.prepare("UPDATE hermes_remote_calls SET state='cancelled',updated_at=? WHERE id=? AND owner_id=? AND state='waiting'")
@@ -176,6 +182,9 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
         .run(state,Date.now(),id,principal.userId);
       if (saved.changes === 1 && serialized !== undefined && Buffer.byteLength(serialized,'utf8') <= MAX_RESULT_BYTES) {
         const cache = resultStore(store);
+        const owned = [...cache].filter(([,value]) => value.owner === principal.userId);
+        if (owned.length >= MAX_OWNER_CACHED_RESULTS) evict(cache,owned[0][0]);
+        if (cache.size >= MAX_CACHED_RESULTS) evict(cache,cache.keys().next().value as string);
         const timer = setTimeout(() => cache.delete(id),RESULT_MS);
         timer.unref();
         cache.set(id,{owner:principal.userId,expires:Date.now()+RESULT_MS,value:JSON.parse(serialized),timer});

@@ -360,5 +360,57 @@ actualHub.close();
 if (await pendingRejected !== 'RELAY_SHUTDOWN') throw Error('OPERATION_SHUTDOWN_STATE_INVALID');
 console.log('HERMES_BRC_OPERATION_WIRE_ID=PASS');
 
+// While a synchronous personal call is executing, an application ping can
+// remain unread. Hold the exact socket only within the bounded pending window.
+const busyHub = new DeviceHub('fixture',()=>{});
+let terminated=false;
+const busySocket = {readyState:1,OPEN:1,send:()=>{},close:()=>{},terminate:()=>{terminated=true;}};
+busyHub.devices.set('busy-device',{info:{deviceId:'busy-device'},ownerId:'owner',
+  tools:[{name:'write_file'}],socket:busySocket,lastSeen:Date.now()-60_000});
+const busyId='a2c69827-4d0a-4dd6-99f2-0616d1a4b759';
+const busyPending=busyHub.call('busy-device','write_file',{}, {requestId:busyId,timeoutMs:120000})
+  .catch(error=>error.message);
+busyHub.tick();
+if (terminated) throw Error('ACTIVE_CALL_HEARTBEAT_EXPIRED_EARLY');
+busyHub.pending.get(busyId).startedAt=Date.now()-125_001;
+busyHub.tick();
+if (!terminated || await busyPending !== 'DEVICE_HEARTBEAT_EXPIRED') throw Error('ACTIVE_CALL_HEARTBEAT_NOT_BOUNDED');
+busyHub.close();
+const staleHub = new DeviceHub('fixture',()=>{});
+let staleTerminated=false;
+const oldSocket={readyState:1,OPEN:1,send:()=>{},close:()=>{},terminate:()=>{}};
+const replacement={readyState:1,OPEN:1,send:()=>{},close:()=>{},terminate:()=>{staleTerminated=true;}};
+const staleDevice={info:{deviceId:'stale-device'},ownerId:'owner',tools:[{name:'write_file'}],
+  socket:oldSocket,lastSeen:Date.now()-60_000};
+staleHub.devices.set('stale-device',staleDevice);
+const stalePending=staleHub.call('stale-device','write_file',{}, {requestId:'b2c69827-4d0a-4dd6-99f2-0616d1a4b759',timeoutMs:120000})
+  .catch(error=>error.message);
+staleDevice.socket=replacement;
+staleHub.tick();
+if (!staleTerminated) throw Error('FOREIGN_SOCKET_EXTENDED_HEARTBEAT');
+staleHub.close();
+await stalePending;
+const ceilingHub = new DeviceHub('fixture',()=>{});
+let ceilingTerminated=false;
+const ceilingSocket={readyState:1,OPEN:1,send:()=>{},close:()=>{},terminate:()=>{ceilingTerminated=true;}};
+ceilingHub.devices.set('ceiling-device',{info:{deviceId:'ceiling-device'},ownerId:'owner',
+  tools:[{name:'write_file'}],socket:ceilingSocket,lastSeen:Date.now()-171_000});
+const ceilingPending=ceilingHub.call('ceiling-device','write_file',{}, {requestId:'d2c69827-4d0a-4dd6-99f2-0616d1a4b759',timeoutMs:120000})
+  .catch(error=>error.message);
+ceilingHub.tick();
+if (!ceilingTerminated || await ceilingPending !== 'DEVICE_HEARTBEAT_EXPIRED') throw Error('HEARTBEAT_SILENCE_CEILING_BYPASSED');
+ceilingHub.close();
+const revokedHub = new DeviceHub('fixture',()=>{});
+let revokedTerminated=false;
+const revokedSocket={readyState:1,OPEN:1,send:()=>{},close:()=>{},terminate:()=>{revokedTerminated=true;}};
+revokedHub.devices.set('revoked-device',{info:{deviceId:'revoked-device'},ownerId:'owner',
+  tools:[{name:'write_file'}],socket:revokedSocket,lastSeen:Date.now()-60_000,isCurrentGrant:()=>false});
+const revokedPending=revokedHub.call('revoked-device','write_file',{}, {requestId:'e2c69827-4d0a-4dd6-99f2-0616d1a4b759',timeoutMs:120000})
+  .catch(error=>error.message);
+revokedHub.tick();
+if (!revokedTerminated || await revokedPending !== 'DEVICE_DISCONNECTED') throw Error('REVOKED_BUSY_DEVICE_RETAINED');
+revokedHub.close();
+console.log('HERMES_BRC_BOUNDED_BUSY_HEARTBEAT=PASS');
+
 console.log('HERMES_BRC_LEGITIMATE_TOOLS_AND_AUDIT=PASS');
 console.log('HERMES_BRC_GATEWAY_IMMUTABLE_POLICY_E2E=PASS');
