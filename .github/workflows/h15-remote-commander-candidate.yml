@@ -580,6 +580,9 @@ jobs:
           console.log('H454_COMPILED_NATIVE_TOOLSET_3=PASS');
           JS
           node "$GITHUB_WORKSPACE/scripts/h15_brc_observer_contract.mjs" "$RUNNER_TEMP/brc-upstream/packages/relay/dist/hermes-brc-observer.js"
+          node "$GITHUB_WORKSPACE/scripts/h1063_relay_store_compatibility.mjs" \
+            "$RUNNER_TEMP/brc-upstream/packages/relay/dist/store/sqlite.js" \
+            "$RUNNER_TEMP/brc-upstream/packages/relay/dist/mcp/hermes-operations.js"
           node --input-type=module <<'JS'
           import { listApprovedWorkspaces, resolveApprovedWorkspace } from './packages/relay/dist/mcp/hermes-workspaces.js';
           const dev = { name: 'H15 Windows permanent sandbox', deviceId: 'h15-win-05be75515428', online: true, paused: false };
