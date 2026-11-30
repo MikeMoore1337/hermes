@@ -150,7 +150,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 is_active: Callable[[], bool], claim_call: Callable[[str], bool],
                 target: str = 'windows', reload_pending: Callable[[], bool] | None = None,
                 result_cache: PersonalResultCache | None = None,
-                config_roots: tuple[str, ...] | None = None) -> str:
+                config_roots: tuple[str, ...] | None = None,
+                config_original_roots: tuple[str, ...] | None = None) -> str:
     """Run one authenticated session with durable pre-dispatch call claims.
 
     The owner-status callback, local target and claim journal must be
@@ -184,11 +185,16 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 raise ValueError()
             allowed_tool_sets += tuple(group | {RECOVERY_TOOL} for group in allowed_tool_sets)
         if config_roots is not None:
+            if config_original_roots is None:
+                config_original_roots = config_roots
             if (type(config_roots) is not tuple or not 1 <= len(config_roots) <= 16 or
+                    type(config_original_roots) is not tuple or len(config_roots) != len(config_original_roots) or
                     any(type(root) is not str or not 1 <= len(root) <= 2048 or
-                        any(ord(char) < 32 for char in root) for root in config_roots)):
+                        any(ord(char) < 32 for char in root) for root in config_roots + config_original_roots)):
                 raise ValueError()
             allowed_tool_sets += tuple(group | {CONFIG_TOOL} for group in allowed_tool_sets)
+        elif config_original_roots is not None:
+            raise ValueError()
         if (arch not in ('x64', 'arm64') or type(device_id) is not str or pattern.fullmatch(device_id) is None
             or type(bearer) is not str or TOKEN.fullmatch(bearer) is None
             or type(tools) is not list
@@ -250,7 +256,9 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 if name == CONFIG_TOOL:
                     if config_roots is None or args:
                         raise ValueError()
-                    body = {'schema': 'hermes-personal-config-v1', 'roots': list(config_roots),
+                    body = {'schema': 'hermes-personal-config-v1',
+                            'roots': [{'access_path': access, 'original_path': original}
+                                      for access, original in zip(config_roots, config_original_roots)],
                             'operations': sorted(tool['name'] for tool in tools
                                                  if tool['name'] not in (CONFIG_TOOL, RECOVERY_TOOL))}
                     result = {'content': [{'type': 'text', 'text': json.dumps(body, ensure_ascii=True, separators=(',', ':'))}]}

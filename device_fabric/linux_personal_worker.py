@@ -65,7 +65,8 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                                      tools=advertised_tools(bridge.tools) + [RECOVERY_SCHEMA, CONFIG_SCHEMA], connector=connector,
                                      dispatch=dispatch, is_active=is_active,
                                      claim_call=claim_call, result_cache=result_cache,
-                                     config_roots=(project, *(path for _, path in additional_projects)))
+                                     config_roots=('/workspace', *('/projects/' + name for name, _ in additional_projects)),
+                                     config_original_roots=(project, *(path for _, path in additional_projects)))
             except PersonalTransportDenied:
                 if grant_state is None or dispatcher_failed:
                     raise

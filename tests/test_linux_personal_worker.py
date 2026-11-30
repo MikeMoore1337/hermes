@@ -77,6 +77,8 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
         def session(**kwargs):
             events.append(('session', kwargs['target'], kwargs['tools'], kwargs['dispatch']))
             self.assertEqual(kwargs['dispatch']('force_terminate', {'pid': 123}), {'content': []})
+            self.assertEqual(kwargs['config_roots'], ('/workspace',))
+            self.assertEqual(kwargs['config_original_roots'], ('/tmp/project',))
             return 'idle_timeout'
         with patch.object(worker, 'start', return_value=process) as launch, \
              patch.object(worker, 'PersonalCommanderPipe', Bridge), \

@@ -42,7 +42,7 @@ class PersonalTransportTests(unittest.TestCase):
             dispatch=lambda *args:dispatched.append(args), is_active=lambda:True,
             claim_call=lambda ident:claims.append(ident) or True, config_roots=roots), 'idle_timeout')
         body = json.loads(socket.sent[-1]['result']['content'][0]['text'])
-        self.assertEqual(body['roots'],list(roots))
+        self.assertEqual(body['roots'],[{'access_path': roots[0], 'original_path': roots[0]}])
         self.assertEqual(set(body['operations']),{tool['name'] for tool in TOOLS})
         self.assertEqual(claims,['inspect-1'])
         self.assertEqual(dispatched,[])

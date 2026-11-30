@@ -146,8 +146,12 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
     const body = JSON.parse(reply.content[0].text) as Record<string,unknown>;
     if (!body || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'operations,roots,schema' ||
         body.schema !== 'hermes-personal-config-v1' || !Array.isArray(body.roots) ||
-        body.roots.length < 1 || body.roots.length > 16 || body.roots.some(root =>
-          typeof root !== 'string' || root.length < 1 || root.length > 2048 || /[\x00-\x1f]/.test(root)) ||
+        body.roots.length < 1 || body.roots.length > 16 || body.roots.some(root => {
+          if (!root || typeof root !== 'object' || Array.isArray(root) ||
+              Object.keys(root).sort().join(',') !== 'access_path,original_path') return true;
+          return Object.values(root).some(path => typeof path !== 'string' || path.length < 1 ||
+            path.length > 2048 || /[\x00-\x1f]/.test(path));
+        }) ||
         !Array.isArray(body.operations) || body.operations.length > 100 || body.operations.some(name =>
           typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(name))) throw Error('invalid_config');
     store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'get_config',

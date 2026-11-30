@@ -41,7 +41,7 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
    tools:[{name:'hermes_inspect_personal_config'}]};
   const store={getDevice:key=>key===id?grant:undefined,audit:value=>logs.push(value)};
   const hub={resolveDefault:()=>id,get:key=>key===id?dev:undefined,call:()=>{calls++;return new Promise(resolve=>{
-   release=()=>resolve({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',roots:['/fixture'],operations:['read_file']})}]})})}};
+   release=()=>resolve({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file']})}]})})}};
   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,{...ctx,userId:'other'})).reason,'device_unavailable');
   assert.equal((await api.readPersonalConfig({deviceId:id,extra:'secret'},hub,store,ctx)).reason,'invalid_arguments');
   assert.equal(calls,0);
@@ -50,16 +50,16 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   assert.equal(calls,1); grant={...grant,paused:1}; release();
   assert.equal((await pending).reason,'device_unavailable'); assert.equal(logs.length,0);
   grant={...grant,paused:0}; pending=api.readPersonalConfig({deviceId:id},hub,store,ctx); release();
-  const result=await pending; assert.deepEqual(result.roots,['/fixture']);
+  const result=await pending; assert.deepEqual(result.roots,[{access_path:'/workspace',original_path:'/fixture'}]);
   assert.equal(result.scope,'worker_declared_not_effective_os_permissions');
   assert.equal(result.other_settings,'NO_DATA'); assert.equal(logs.length,1);
   assert.ok(!JSON.stringify(logs).includes('/fixture'));
   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
-    roots:['/fixture'],operations:['read_file'],token:'SECRET_FIXTURE'})}]});
+    roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],token:'SECRET_FIXTURE'})}]});
   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
   assert.equal(logs.length,1);
   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
-    roots:['brc_dev_'+'a'.repeat(64)],operations:['read_file']})}]});
+    roots:[{access_path:'/workspace',original_path:'brc_dev_'+'a'.repeat(64)}],operations:['read_file']})}]});
   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
   assert.equal(logs.length,1);
   dev.tools=[];

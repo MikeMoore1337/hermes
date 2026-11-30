@@ -351,7 +351,7 @@ try {
       }
       if (name === 'hermes_inspect_personal_config')
         return {content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
-          roots:['D:\\fixture'],operations:['read_file','write_file']})}]};
+          roots:[{access_path:'D:\\fixture',original_path:'D:\\fixture'}],operations:['read_file','write_file']})}]};
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
     const lost=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:personalId}})).content[0].text);
@@ -369,7 +369,7 @@ try {
       throw Error('CONFIG_PUBLIC_CATALOG_INVALID');
     const config=await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}});
     const configValue=JSON.parse(config.content[0].text);
-    if (config.isError || configValue.roots?.[0] !== 'D:\\fixture' ||
+    if (config.isError || configValue.roots?.[0]?.access_path !== 'D:\\fixture' ||
         configValue.scope !== 'worker_declared_not_effective_os_permissions' || configValue.other_settings !== 'NO_DATA')
       throw Error('PERSONAL_CONFIG_READ_FAILED');
     const configDenied=await nextClient.callTool({name:'get_config',arguments:{deviceId:'d-test'}});
