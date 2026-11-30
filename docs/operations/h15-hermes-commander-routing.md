@@ -53,7 +53,9 @@ do not prove the effective OS permissions. Shell settings, resource limits and
 other configuration are reported as `NO_DATA`; this read does not change them.
 An older agent without the internal read capability returns unavailable.
 The three local support tools use fixed troubleshooting articles and record
-only fixed outcome codes. They do not diagnose a device or send data to a
+only fixed outcome codes. An article can include an owner-scoped relay snapshot:
+a paused grant is an observed fact, while the cause of an offline or connected
+state remains unknown. They do not test responsiveness or send data to a
 third-party support service.
 
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay

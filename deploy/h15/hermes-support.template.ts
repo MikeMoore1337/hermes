@@ -41,14 +41,16 @@ const SUPPORT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 export const SUPPORT_TOOLS = [
   {name:'search_remote_support', description:'Search the built-in Hermes troubleshooting articles; no external support service is contacted.',
     inputSchema:{type:'object',properties:{query:{type:'string',minLength:1,maxLength:160}},required:['query'],additionalProperties:false}, annotations:{readOnlyHint:true}},
-  {name:'read_remote_support_article', description:'Read an identified built-in troubleshooting article. Its possible cause is not a diagnosis.',
-    inputSchema:{type:'object',properties:{articleId:{type:'string',minLength:1,maxLength:64}},required:['articleId'],additionalProperties:false}, annotations:{readOnlyHint:true}},
+  {name:'read_remote_support_article', description:'Read a troubleshooting article and optionally an owned device’s relay snapshot. A connection is not proof of responsiveness; other causes are not diagnosed.',
+    inputSchema:{type:'object',properties:{articleId:{type:'string',minLength:1,maxLength:64},deviceId:{type:'string',maxLength:128}},required:['articleId'],additionalProperties:false}, annotations:{readOnlyHint:true}},
   {name:'report_remote_support_outcome', description:'Record a bounded support outcome in the local relay audit without free text or external transmission.',
     inputSchema:{type:'object',properties:{articleId:{type:'string',minLength:1,maxLength:64}, outcome:{type:'string',enum:['resolved','unresolved','not_attempted']},deviceId:{type:'string',maxLength:128}},required:['articleId','outcome'],additionalProperties:false}},
 ];
-type SupportAudit = {getDevice(id:string): {user_id:string}|undefined; audit(row: {ts:number;user_id:string;device_id:string|null;client:null;
+type SupportAudit = {getDevice(id:string): {user_id:string;paused?:number|boolean}|undefined; audit(row: {ts:number;user_id:string;device_id:string|null;client:null;
   tool:string;args_hash:null;ok:number;ms:null;error:string|null}):void};
-export function supportAction(name:string, args:unknown, store:SupportAudit, userId:string):Record<string,unknown> {
+type DeviceObservation = {deviceId?:unknown; online?:unknown; paused?:unknown};
+export function supportAction(name:string, args:unknown, store:SupportAudit, userId:string,
+    devices:DeviceObservation[] = []):Record<string,unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused',reason:'invalid_arguments'};
   const input = args as Record<string,unknown>;
   if (name === 'search_remote_support') {
@@ -65,8 +67,24 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
   const article = SUPPORT_ARTICLES.find(item => item.id === input.articleId);
   if (!article) return {status:'refused',reason:'article_unavailable'};
   if (name === 'read_remote_support_article') {
-    if (Object.keys(input).some(k => k !== 'articleId')) return {status:'refused',reason:'invalid_arguments'};
-    return {status:'ok',article:{articleId:article.id,title:article.title,cause:article.cause,action:article.action,runbook:article.runbook},diagnosis:'not_performed'};
+    if (Object.keys(input).some(k => !['articleId','deviceId'].includes(k)) ||
+        (input.deviceId !== undefined && (typeof input.deviceId !== 'string' ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId)))) return {status:'refused',reason:'invalid_arguments'};
+    const result:Record<string,unknown> = {status:'ok',article:{articleId:article.id,title:article.title,
+      cause:article.cause,action:article.action,runbook:article.runbook},diagnosis:'not_performed'};
+    if (typeof input.deviceId === 'string') {
+      const grant = store.getDevice(input.deviceId);
+      if (!grant || grant.user_id !== userId) return {status:'refused',reason:'device_unavailable'};
+      const matches = devices.filter(device=>device.deviceId === input.deviceId);
+      if (matches.length !== 1 || typeof matches[0].online !== 'boolean' ||
+          typeof matches[0].paused !== 'boolean' || matches[0].paused !== !!grant.paused)
+        return {status:'refused',reason:'observation_unavailable'};
+      const state = grant.paused ? 'paused' : matches[0].online ? 'connected' : 'offline';
+      result.observation = {deviceId:input.deviceId,state,observed_at_ms:Date.now(),
+        cause:state === 'paused' ? 'device_grant_paused' : 'unknown',
+        responsiveness:'NOT_VERIFIED'};
+    }
+    return result;
   }
   if (name !== 'report_remote_support_outcome' || Object.keys(input).some(k => !['articleId','outcome','deviceId'].includes(k)) ||
       !['resolved','unresolved','not_attempted'].includes(input.outcome as string) ||

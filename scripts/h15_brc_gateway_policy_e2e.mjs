@@ -280,6 +280,12 @@ try {
     throw Error('SUPPORT_SEARCH_FAILED');
   const read = await client.callTool({name:'read_remote_support_article',arguments:{articleId:'unknown-result'}});
   if (read.isError || JSON.parse(read.content[0].text).diagnosis !== 'not_performed') throw Error('SUPPORT_READ_FAILED');
+  const observed=await client.callTool({name:'read_remote_support_article',arguments:{articleId:'device-offline',deviceId:'d-test'}});
+  const observation=JSON.parse(observed.content[0].text).observation;
+  if (observed.isError || observation?.state !== 'connected' || observation.cause !== 'unknown' ||
+      observation.responsiveness !== 'NOT_VERIFIED') throw Error('SUPPORT_OBSERVATION_INVALID');
+  const foreignArticle=await client.callTool({name:'read_remote_support_article',arguments:{articleId:'device-offline',deviceId:'d-foreign'}});
+  if (!foreignArticle.isError) throw Error('SUPPORT_FOREIGN_OBSERVATION_ACCEPTED');
   const beforeSupport = auditRows.length;
   const refused = await client.callTool({name:'report_remote_support_outcome',arguments:{
     articleId:'unknown-result',outcome:'resolved',deviceId:'d-foreign'}});
