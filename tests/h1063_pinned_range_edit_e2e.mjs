@@ -107,6 +107,19 @@ if (process.argv[2] !== '--child') {
   await readback.xlsx.readFile(xlsx);
   assert.equal(readback.getWorksheet('Sheet1').getCell('A1').value,'after');
   assert.equal(readback.getWorksheet('Sheet1').getCell('B1').value,'SYNTHETIC_NEIGHBOR');
+  // These regressions must hold in the compiled sandbox agent itself, not
+  // only in the personal adapters that also translate upstream responses.
+  const textFile=path.join(temp,'ambiguous.txt');
+  const textBytes=Buffer.from('FIRST\r\nDUPLICATE\r\nDUPLICATE\r\nLAST\r\n');
+  await (await import('node:fs/promises')).writeFile(textFile,textBytes);
+  const ambiguous=await callTool('edit_block',{file_path:textFile,old_string:'DUPLICATE',new_string:'CHANGED'});
+  assert.equal(ambiguous.isError,true);
+  assert.match(ambiguous.content[0].text,/Expected 1 occurrences but found 2/);
+  assert.deepEqual(await readFile(textFile),textBytes);
+  const partial=await callTool('read_multiple_files',{paths:[textFile,path.join(temp,'missing.txt')]});
+  assert.equal(partial.isError,true);
+  assert.ok(partial.content.some(item=>item.type==='text' && item.text.includes('FIRST')));
+  assert.ok(partial.content.some(item=>item.type==='text' && item.text.includes('Error - ')));
   const binary=path.join(temp,'fixture.bin');
   const binaryBytes=Buffer.alloc(20000);
   for (let i=0;i<binaryBytes.length;i++) binaryBytes[i]=i%256;
