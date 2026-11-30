@@ -48,7 +48,9 @@ this is a connection snapshot, not responsiveness or historical uptime.
 `get_config` reads the connected personal worker's declared project roots,
 their original host paths and advertised operations after owner, grant and
 socket checks. Linux access paths are the worker's `/workspace` or
-`/projects/...` mounts, not host paths. These declarations
+`/projects/...` mounts, not host paths. The host paths describe what the worker
+was configured to mount; they do not attest that a later path lookup still
+resolves to the mounted inode. These declarations
 do not prove the effective OS permissions. Shell settings, resource limits and
 other configuration are reported as `NO_DATA`; this read does not change them.
 An older agent without the internal read capability returns unavailable.
