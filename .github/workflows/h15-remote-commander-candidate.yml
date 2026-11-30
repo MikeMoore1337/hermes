@@ -22,6 +22,7 @@ on:
       - tests/test_linux_personal_worker.py
       - tests/test_linux_personal_runtime.py
       - tests/h454_personal_limits_linux_e2e.mjs
+      - tests/h454_personal_edit_linux_e2e.mjs
       - tests/test_h15_brc_apply_policy_patch.py
       - scripts/h454_agent_no_auto_pair.py
       - scripts/h454_agent_no_auto_pair_e2e.mjs
@@ -245,6 +246,7 @@ on:
       - tests/test_linux_personal_worker.py
       - tests/test_linux_personal_runtime.py
       - tests/h454_personal_limits_linux_e2e.mjs
+      - tests/h454_personal_edit_linux_e2e.mjs
       - scripts/h15_brc_oci_relay_smoke.mjs
       - scripts/h15_brc_oci_receipt.py
       - scripts/h15_brc_offline_image_bundle.py
@@ -667,6 +669,15 @@ jobs:
             -v "$GITHUB_WORKSPACE/scripts/h454_linux_personal_dispatcher.mjs:/e2e/adapter.mjs:ro" \
             -v "$GITHUB_WORKSPACE/tests/h454_personal_limits_linux_e2e.mjs:/e2e/limits.mjs:ro" \
             node:24-bookworm-slim node /e2e/limits.mjs
+          docker run --rm --pull=never --network none --read-only \
+            --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 256m --cpus 1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=16m,mode=1777 \
+            --tmpfs /workspace:rw,nosuid,nodev,size=16m,mode=1777 \
+            -v "$RUNNER_TEMP/brc-upstream:/opt/commander/bundle:ro" \
+            -v "$GITHUB_WORKSPACE/scripts/h454_linux_personal_dispatcher.mjs:/e2e/adapter.mjs:ro" \
+            -v "$GITHUB_WORKSPACE/tests/h454_personal_edit_linux_e2e.mjs:/e2e/edit.mjs:ro" \
+            node:24-bookworm-slim node /e2e/edit.mjs
           echo "HERMES_BRC_LINUX_OS_SANDBOX=PASS (disposable CI only)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build real hardened BRC relay OCI image and test least-privilege deployment shape
