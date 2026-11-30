@@ -1,0 +1,167 @@
+"""Bounded local operation contracts with synthetic users, devices and SQLite."""
+from pathlib import Path
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts import h1063_operation_id_patch as patcher
+from scripts.h15_remote_commander_candidate_audit import AuditError
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class OperationTests(unittest.TestCase):
+    def test_source_patch_is_pinned_and_fails_closed_on_drift(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(patcher, 'evaluate'):
+            root = Path(temporary)
+            for file, text in ((patcher.HUB, patcher.HUB_OPTIONS + '\n' + patcher.HUB_ID),
+                               (patcher.INVOKE, patcher.INVOKE_OPTIONS + '\n' + patcher.INVOKE_CALL)):
+                path = root / file
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding='utf-8')
+            patcher.apply(root)
+            self.assertIn('opts.requestId ?? randomUUID()', (root / patcher.HUB).read_text())
+            self.assertIn('requestId: opts.requestId', (root / patcher.INVOKE).read_text())
+            prior = (root / patcher.HUB).read_bytes()
+            with self.assertRaises(AuditError):
+                patcher.apply(root)
+            self.assertEqual((root / patcher.HUB).read_bytes(), prior)
+
+    def test_durable_claim_isolation_recovery_and_result_bounds(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        version = subprocess.run([node, '--version'], capture_output=True, text=True, check=True).stdout.strip()
+        if int(version.removeprefix('v').split('.')[0]) < 24:
+            self.skipTest('Node 24 required')
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            module = folder / 'operations.ts'
+            shutil.copyfile(ROOT / 'deploy/h15/hermes-operations.template.ts', module)
+            (folder / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
+            (folder / 'hermes-policy.js').write_text(
+                "export function isPermittedRemoteTool(name,args){return name==='write_file' && args.isUrl!==true;}\n",
+                encoding='utf-8')
+            code = r"""
+const assert=require('node:assert/strict'), {DatabaseSync}=require('node:sqlite');
+const {pathToFileURL}=require('node:url');
+(async()=>{
+const url=pathToFileURL(process.argv[1]).href, api=await import(url);
+let grant={user_id:'owner',token_hash:'SYNTHETIC_TOKEN_HASH',paused:0};
+const db=new DatabaseSync(':memory:'), store={db,getDevice:id=>id==='device-1'?grant:undefined};
+const hub={resolveDefault:()=> 'device-1',get:id=>id==='device-1'?
+ {ownerId:'owner',socket:{hermesAuthTokenHash:grant.token_hash}}:undefined};
+const ctx={userId:'owner',clientId:'client-a'}, other={userId:'other',clientId:'client-b'};
+let calls=0, finish, observedId, observedArgs;
+const invoke=(_hub,_store,_ctx,_tool,_args,opts)=>{
+ calls++; observedId=opts.requestId; observedArgs=_args; return new Promise(resolve=>{finish=resolve});
+};
+const call=(name,args,who=ctx)=>api.operationAction(name,args,hub,store,who,invoke);
+const prep=call('prepare_remote_tool_call',{}); assert.equal(prep.state,'waiting');
+assert.equal(call('start_remote_tool_call',{operationId:prep.operationId,tool:'set_config_value',arguments:{}}).status,'refused');
+assert.equal(call('start_remote_tool_call',{operationId:prep.operationId,tool:'write_file',arguments:{deviceId:'foreign'}}).status,'refused');
+const input={content:'SECRET_CONTENT'};
+const start=call('start_remote_tool_call',{operationId:prep.operationId,tool:'write_file',arguments:input});
+input.content='CHANGED_AFTER_START';
+assert.equal(start.state,'running');
+assert.equal(call('start_remote_tool_call',{operationId:prep.operationId,tool:'write_file',arguments:{content:'again'}}).status,'refused');
+assert.equal(call('get_tool_result',{operationId:prep.operationId},other).reason,'operation_unavailable_do_not_retry');
+await new Promise(resolve=>setImmediate(resolve)); assert.equal(calls,1); assert.equal(observedId,prep.operationId);
+assert.equal(observedArgs.content,'SECRET_CONTENT');
+assert.ok(!JSON.stringify(db.prepare('SELECT * FROM hermes_remote_calls').all()).includes('SECRET_CONTENT'));
+finish({ok:true,result:{content:[{type:'text',text:'SYNTHETIC_RESULT'}],isError:false}});
+await new Promise(resolve=>setImmediate(resolve));
+const got=call('get_tool_result',{operationId:prep.operationId},{...ctx,clientId:'client-b'});
+assert.equal(got.state,'success'); assert.equal(got.result.content[0].text,'SYNTHETIC_RESULT');
+assert.ok(!JSON.stringify(db.prepare('SELECT * FROM hermes_remote_calls').all()).includes('SYNTHETIC_RESULT'));
+const originalNow=Date.now, base=originalNow(); Date.now=()=>base+16*60*1000;
+assert.equal(call('get_tool_result',{operationId:prep.operationId}).result_available,false);
+Date.now=originalNow;
+grant={...grant,user_id:'other'};
+assert.equal(call('get_tool_result',{operationId:prep.operationId}).status,'refused');
+grant={...grant,user_id:'owner',token_hash:'ROTATED'};
+assert.equal(call('get_tool_result',{operationId:prep.operationId}).status,'refused');
+grant={...grant,token_hash:'SYNTHETIC_TOKEN_HASH'};
+const waiting=call('prepare_remote_tool_call',{});
+assert.equal(call('cancel_remote_tool_call',{operationId:waiting.operationId}).state,'cancelled');
+assert.equal(call('start_remote_tool_call',{operationId:waiting.operationId,tool:'write_file',arguments:{}}).status,'refused');
+const pending=call('prepare_remote_tool_call',{});
+call('start_remote_tool_call',{operationId:pending.operationId,tool:'write_file',arguments:{}});
+await new Promise(resolve=>setImmediate(resolve));
+const restarted=await import(url+'?restart=1');
+const state=restarted.operationAction('get_tool_result',{operationId:pending.operationId},hub,store,ctx,invoke);
+assert.equal(state.state,'unknown'); assert.equal(state.result_available,false);
+assert.equal(restarted.operationAction('start_remote_tool_call',{operationId:pending.operationId,tool:'write_file',arguments:{}},hub,store,ctx,invoke).status,'refused');
+finish({ok:true,result:{content:[{type:'text',text:'late'}]}});
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(restarted.operationAction('get_tool_result',{operationId:pending.operationId},hub,store,ctx,invoke).state,'unknown');
+const large=restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,invoke);
+const largeInvoke=async()=>({ok:true,result:{content:[{type:'text',text:'x'.repeat(70000)}]}});
+restarted.operationAction('start_remote_tool_call',{operationId:large.operationId,tool:'write_file',arguments:{}},hub,store,ctx,largeInvoke);
+await new Promise(resolve=>setImmediate(resolve));
+const largeResult=restarted.operationAction('get_tool_result',{operationId:large.operationId},hub,store,ctx,invoke);
+assert.equal(largeResult.state,'success'); assert.equal(largeResult.result_available,false);
+const count=Number(db.prepare('SELECT count(*) AS n FROM hermes_remote_calls').get().n);
+const insert=db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)');
+for(let i=count;i<256;i++) insert.run('fixture-'+i,'owner','device-1','hash','waiting',null,Date.now(),Date.now());
+assert.equal(restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,invoke).reason,'operation_capacity');
+db.close();
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+            result = subprocess.run([node, '-e', code, str(module)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_process_restart_preserves_claim_and_refuses_reexecution(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        version = subprocess.run([node, '--version'], capture_output=True, text=True, check=True).stdout.strip()
+        if int(version.removeprefix('v').split('.')[0]) < 24:
+            self.skipTest('Node 24 required')
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            module, database = folder / 'operations.ts', folder / 'state.sqlite'
+            shutil.copyfile(ROOT / 'deploy/h15/hermes-operations.template.ts', module)
+            (folder / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
+            (folder / 'hermes-policy.js').write_text(
+                "export function isPermittedRemoteTool(name){return name==='write_file'}\n", encoding='utf-8')
+            code = r"""
+const {DatabaseSync}=require('node:sqlite'), {pathToFileURL}=require('node:url');
+(async()=>{
+const api=await import(pathToFileURL(process.argv[1]).href), db=new DatabaseSync(process.argv[2]);
+const grant={user_id:'owner',token_hash:'synthetic',paused:0};
+const store={db,getDevice:()=>grant}, hub={resolveDefault:()=> 'd',get:()=>({ownerId:'owner',socket:{hermesAuthTokenHash:'synthetic'}})};
+const ctx={userId:'owner',clientId:'c'}; let calls=0;
+const invoke=()=>{calls++;return new Promise(()=>{});};
+const call=(name,args)=>api.operationAction(name,args,hub,store,ctx,invoke);
+if(process.argv[3]==='first') {
+ const op=call('prepare_remote_tool_call',{});
+ call('start_remote_tool_call',{operationId:op.operationId,tool:'write_file',arguments:{content:'SECRET_FIXTURE'}});
+ await new Promise(resolve=>setImmediate(resolve));
+ process.stdout.write(JSON.stringify({id:op.operationId,calls}));
+} else {
+ const id=process.argv[3], state=call('get_tool_result',{operationId:id});
+ const repeat=call('start_remote_tool_call',{operationId:id,tool:'write_file',arguments:{}});
+ process.stdout.write(JSON.stringify({state:state.state,available:state.result_available,repeat:repeat.status,calls}));
+}
+db.close();
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+            first = subprocess.run([node, '-e', code, str(module), str(database), 'first'],
+                                   capture_output=True, text=True, timeout=15)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            record = json.loads(first.stdout)
+            self.assertEqual(record['calls'], 1)
+            second = subprocess.run([node, '-e', code, str(module), str(database), record['id']],
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(json.loads(second.stdout),
+                             {'state': 'unknown', 'available': False, 'repeat': 'refused', 'calls': 0})
+            self.assertNotIn(b'SECRET_FIXTURE', database.read_bytes())
+
+
+if __name__ == '__main__':
+    unittest.main()

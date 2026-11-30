@@ -1,0 +1,171 @@
+/* Bounded owner-scoped operation metadata in the existing relay SQLite store.
+ * Payloads and results are never written to SQLite or audit. */
+import { createHash, randomUUID } from 'node:crypto';
+import type { DeviceHub } from '../device-hub.js';
+import type { SqliteStore } from '../store/sqlite.js';
+import { isPermittedRemoteTool } from './hermes-policy.js';
+import type { InvokeContext, InvokeOutcome } from './invoke.js';
+
+const RETENTION_MS = 24 * 60 * 60 * 1000;
+const RESULT_MS = 15 * 60 * 1000;
+const RUN_MS = 120_000;
+const MAX_RECORDS = 256;
+const MAX_RESULT_BYTES = 64 * 1024;
+const MAX_ARGS_BYTES = 64 * 1024;
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type Row = {id:string; owner_id:string; device_id:string; grant_hash:string;
+  state:string; tool:string|null; created_at:number; updated_at:number};
+type Cached = {owner:string; expires:number; value:unknown; timer:NodeJS.Timeout};
+const initialized = new WeakSet<SqliteStore>();
+const resultStores = new WeakMap<SqliteStore, Map<string,Cached>>();
+function resultStore(store:SqliteStore):Map<string,Cached> {
+  let cache = resultStores.get(store);
+  if (!cache) { cache = new Map(); resultStores.set(store,cache); }
+  return cache;
+}
+type Invoke = (hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, tool:string,
+  args:Record<string,unknown>, opts:{timeoutMs:number;requestId:string}) => Promise<InvokeOutcome>;
+
+const properties = (extra:Record<string,unknown>) => ({type:'object',properties:extra,additionalProperties:false});
+const operationId = {type:'string',minLength:36,maxLength:36};
+export const OPERATION_TOOLS = [
+  {name:'prepare_remote_tool_call',description:'For a recoverable call, reserve an operation ID, then pass it to start_remote_tool_call and later get_tool_result. Never executes the call itself.',
+    inputSchema:properties({deviceId:{type:'string',maxLength:128}})},
+  {name:'start_remote_tool_call',description:'Start an approved remote tool once using a previously reserved operation ID. Reusing an ID never starts another call.',
+    inputSchema:{...properties({operationId,tool:{type:'string',maxLength:64},arguments:{type:'object'}}),required:['operationId','tool','arguments']}},
+  {name:'get_tool_result',description:'Get the state and, briefly, the result of an owned remote operation. An unknown or expired result must not be retried automatically.',
+    inputSchema:{...properties({operationId}),required:['operationId']},annotations:{readOnlyHint:true}},
+  {name:'list_remote_tool_calls',description:'List recent operations for currently owned devices; arguments and results are excluded.',
+    inputSchema:properties({limit:{type:'integer',minimum:1,maximum:100}}),annotations:{readOnlyHint:true}},
+  {name:'cancel_remote_tool_call',description:'Cancel an operation that has not started. Running operations are not silently cancelled or retried.',
+    inputSchema:{...properties({operationId}),required:['operationId']}},
+];
+
+function init(store:SqliteStore):void {
+  if (initialized.has(store)) return;
+  store.db.exec(`CREATE TABLE IF NOT EXISTS hermes_remote_calls (
+    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, device_id TEXT NOT NULL,
+    grant_hash TEXT NOT NULL, state TEXT NOT NULL, tool TEXT,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+  // After relay restart there is no reliable evidence about an in-flight effect.
+  store.db.prepare("UPDATE hermes_remote_calls SET state='unknown', updated_at=? WHERE state='running'").run(Date.now());
+  initialized.add(store);
+}
+function clean(store:SqliteStore, now:number):void {
+  store.db.prepare("UPDATE hermes_remote_calls SET state='unknown', updated_at=? WHERE state='running' AND updated_at<?")
+    .run(now,now-RUN_MS-30_000);
+  store.db.prepare("DELETE FROM hermes_remote_calls WHERE state!='running' AND updated_at<?").run(now-RETENTION_MS);
+  const cache = resultStore(store);
+  for (const [id,value] of cache) if (value.expires <= now) { clearTimeout(value.timer); cache.delete(id); }
+}
+function hashGrant(value:string):string { return createHash('sha256').update(value).digest('hex'); }
+function visible(store:SqliteStore, row:Row|undefined, owner:string):row is Row {
+  if (!row || row.owner_id !== owner) return false;
+  const grant = store.getDevice(row.device_id);
+  return !!grant && grant.user_id === owner && !grant.paused && hashGrant(grant.token_hash) === row.grant_hash;
+}
+function get(store:SqliteStore,id:string):Row|undefined {
+  return store.db.prepare('SELECT * FROM hermes_remote_calls WHERE id=?').get(id) as unknown as Row|undefined;
+}
+function inputObject(value:unknown, keys:string[]):Record<string,unknown>|null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const obj = value as Record<string,unknown>;
+  return Object.keys(obj).every(key => keys.includes(key)) ? obj : null;
+}
+function view(row:Row):Record<string,unknown> {
+  return {operationId:row.id,deviceId:row.device_id,state:row.state,tool:row.tool,
+    created_at_ms:row.created_at,updated_at_ms:row.updated_at};
+}
+export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:SqliteStore,
+    ctx:InvokeContext, invoke:Invoke):Record<string,unknown> {
+  init(store);
+  const now = Date.now();
+  clean(store,now);
+  if (name === 'prepare_remote_tool_call') {
+    const args = inputObject(raw,['deviceId']);
+    if (!args || (args.deviceId !== undefined && (typeof args.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(args.deviceId))))
+      return {status:'refused',reason:'invalid_arguments'};
+    const deviceId = (args.deviceId as string|undefined) ?? hub.resolveDefault(ctx.userId);
+    if (!deviceId) return {status:'refused',reason:'device_required'};
+    const grant = store.getDevice(deviceId), dev = hub.get(deviceId);
+    if (!grant || grant.user_id !== ctx.userId || grant.paused || !dev || dev.ownerId !== ctx.userId ||
+        (dev.socket as typeof dev.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== grant.token_hash)
+      return {status:'refused',reason:'device_unavailable'};
+    store.db.exec('BEGIN IMMEDIATE');
+    try {
+      const count = store.db.prepare('SELECT count(*) AS n FROM hermes_remote_calls').get() as {n:number};
+      if (count.n >= MAX_RECORDS) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_capacity'}; }
+      const id = randomUUID();
+      store.db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)')
+        .run(id,ctx.userId,deviceId,hashGrant(grant.token_hash),'waiting',null,now,now);
+      store.db.exec('COMMIT');
+      return {status:'ok',operationId:id,deviceId,state:'waiting'};
+    } catch { store.db.exec('ROLLBACK'); throw Error('operation_store_unavailable'); }
+  }
+  if (name === 'list_remote_tool_calls') {
+    const args = inputObject(raw,['limit']);
+    if (!args || (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || (args.limit as number)<1 || (args.limit as number)>100)))
+      return {status:'refused',reason:'invalid_arguments'};
+    const rows = store.db.prepare('SELECT * FROM hermes_remote_calls WHERE owner_id=? ORDER BY created_at DESC LIMIT 256')
+      .all(ctx.userId) as unknown as Row[];
+    return {status:'ok',operations:rows.filter(row => visible(store,row,ctx.userId)).slice(0,(args.limit as number|undefined) ?? 25).map(view)};
+  }
+  const args = inputObject(raw,name === 'start_remote_tool_call' ? ['operationId','tool','arguments'] : ['operationId']);
+  if (!args || typeof args.operationId !== 'string' || !ID.test(args.operationId)) return {status:'refused',reason:'invalid_arguments'};
+  const id = args.operationId;
+  const row = get(store,id);
+  if (!visible(store,row,ctx.userId)) return {status:'refused',reason:'operation_unavailable_do_not_retry'};
+  if (name === 'get_tool_result') {
+    const cached = resultStore(store).get(id);
+    const available = !!cached && cached.owner === ctx.userId && cached.expires > now;
+    return {status:'ok',...view(row),result_available:available,do_not_retry:row.state !== 'waiting',
+      ...(available ? {result:cached.value} : {}),
+      ...(!available && (row.state === 'success' || row.state === 'error')
+        ? {result_unavailable_reason:'expired_oversize_or_relay_restart_do_not_retry'} : {})};
+  }
+  if (name === 'cancel_remote_tool_call') {
+    const changed = store.db.prepare("UPDATE hermes_remote_calls SET state='cancelled',updated_at=? WHERE id=? AND owner_id=? AND state='waiting'")
+      .run(now,id,ctx.userId);
+    return changed.changes === 1 ? {status:'ok',operationId:id,state:'cancelled'} :
+      {status:'refused',reason:'operation_already_started_or_finished_do_not_retry'};
+  }
+  if (name !== 'start_remote_tool_call' || typeof args.tool !== 'string' ||
+      !/^[a-z][a-z0-9_]{0,63}$/.test(args.tool) || !args.arguments ||
+      typeof args.arguments !== 'object' || Array.isArray(args.arguments)) return {status:'refused',reason:'invalid_arguments'};
+  let callArgs:Record<string,unknown>;
+  try {
+    const serialized = JSON.stringify(args.arguments);
+    if (Buffer.byteLength(serialized,'utf8') > MAX_ARGS_BYTES) return {status:'refused',reason:'invalid_arguments'};
+    callArgs = JSON.parse(serialized) as Record<string,unknown>;
+  } catch { return {status:'refused',reason:'invalid_arguments'}; }
+  if (!callArgs || typeof callArgs !== 'object' || Array.isArray(callArgs) || Object.hasOwn(callArgs,'deviceId') ||
+      !isPermittedRemoteTool(args.tool,{...callArgs,deviceId:row.device_id})) return {status:'refused',reason:'invalid_arguments'};
+  const changed = store.db.prepare("UPDATE hermes_remote_calls SET state='running',tool=?,updated_at=? WHERE id=? AND owner_id=? AND state='waiting'")
+    .run(args.tool,now,id,ctx.userId);
+  if (changed.changes !== 1) return {status:'refused',reason:'operation_already_started_or_finished_do_not_retry'};
+  const tool = args.tool;
+  const principal = {userId:ctx.userId,clientId:ctx.clientId};
+  void Promise.resolve().then(() => invoke(hub,store,principal,tool,{...callArgs,deviceId:row.device_id},
+    {timeoutMs:RUN_MS,requestId:id})).then(out => {
+      let state = 'unknown';
+      let serialized:string|undefined;
+      if (out.ok) {
+        const unknown = out.result.isError && out.result.content.some(item =>
+          item.type === 'text' && item.text === 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY');
+        state = unknown ? 'unknown' : out.result.isError ? 'error' : 'success';
+        serialized = JSON.stringify(out.result);
+      }
+      const saved = store.db.prepare("UPDATE hermes_remote_calls SET state=?,updated_at=? WHERE id=? AND owner_id=? AND state='running'")
+        .run(state,Date.now(),id,principal.userId);
+      if (saved.changes === 1 && serialized !== undefined && Buffer.byteLength(serialized,'utf8') <= MAX_RESULT_BYTES) {
+        const cache = resultStore(store);
+        const timer = setTimeout(() => cache.delete(id),RESULT_MS);
+        timer.unref();
+        cache.set(id,{owner:principal.userId,expires:Date.now()+RESULT_MS,value:JSON.parse(serialized),timer});
+      }
+    }).catch(() => {
+      try { store.db.prepare("UPDATE hermes_remote_calls SET state='unknown',updated_at=? WHERE id=? AND owner_id=? AND state='running'")
+        .run(Date.now(),id,principal.userId); } catch { /* No reliable outcome can be asserted. */ }
+    });
+  return {status:'ok',operationId:id,deviceId:row.device_id,state:'running'};
+}

@@ -103,6 +103,9 @@ on:
       - tests/test_h15_brc_upgrade_preflight.py
       - deploy/h15/hermes-workspaces.template.ts
       - deploy/h15/hermes-support.template.ts
+      - deploy/h15/hermes-operations.template.ts
+      - scripts/h1063_operation_id_patch.py
+      - tests/test_h1063_operations.py
       - deploy/h15/workspace-registry.json
       - scripts/h15_brc_two_native_provision.mjs
       - scripts/h15_brc_two_native_oauth_mcp_e2e.mjs
@@ -206,6 +209,9 @@ on:
       - tests/test_h15_brc_upgrade_preflight.py
       - deploy/h15/hermes-workspaces.template.ts
       - deploy/h15/hermes-support.template.ts
+      - deploy/h15/hermes-operations.template.ts
+      - scripts/h1063_operation_id_patch.py
+      - tests/test_h1063_operations.py
       - deploy/h15/workspace-registry.json
       - tests/test_h15_brc_workspace_gateway.py
       - scripts/h15_brc_harden_reconnect.py
@@ -445,6 +451,12 @@ jobs:
             --registry deploy/h15/workspace-registry.json
           test "$(git -C "$RUNNER_TEMP/brc-upstream" rev-parse HEAD)" = cbe511702dd0147650353c29ac6ab1decd8afda1
           echo "H15_WORKSPACE_MCP_PATCH=PASS" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bind durable operation IDs to device calls
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v tests.test_h1063_operations
+          python3 -m scripts.h1063_operation_id_patch --source-dir "$RUNNER_TEMP/brc-upstream"
 
       - name: Add isolated original Windows read-only MCP route to pinned relay (offline candidate only)
         shell: bash

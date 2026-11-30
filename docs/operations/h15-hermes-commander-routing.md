@@ -1,5 +1,31 @@
 # Hermes Commander: workspace routing and client acceptance (#454)
 
+## Stage 2B source candidate: recoverable calls (#1063)
+
+This section describes a **source candidate**, not an installed runtime or
+production acceptance. A client can reserve an ID with
+`prepare_remote_tool_call`, start it once with `start_remote_tool_call`, and
+use `get_tool_result` or `list_remote_tool_calls` after a client disconnect.
+The reserved ID is passed through the relay to the device's existing replay
+protection. An operation can be cancelled only before it starts. A started,
+interrupted or expired operation must not be repeated automatically.
+
+The existing relay SQLite database gains a `hermes_remote_calls` metadata
+table when the operation tools are first used. It contains no arguments or
+tool result bodies. At most 256 operation records are accepted; inactive
+records older than 24 hours are removed opportunistically. The result body is
+held only in relay process memory for at most 15 minutes and at most 64 KiB
+per operation; an oversized or expired result is explicitly unavailable.
+Relay restart drops cached bodies and marks in-flight calls `unknown`. These
+limits are not ChatGPT or Codex quotas. A deployment requires the separate
+exact-SHA approval, database backup/migration review and rollback plan.
+
+`get_recent_tool_calls` is a filtered view of the latest 100 existing audit
+entries for currently owned devices; it is not the operation result store.
+The three local support tools use fixed troubleshooting articles and record
+only fixed outcome codes. They do not diagnose a device or send data to a
+third-party support service.
+
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay
 is deployed with authenticated native MCP tools `list_workspaces` and
 `resolve_workspace`. Their presence was verified via exact pinned OCI CI,

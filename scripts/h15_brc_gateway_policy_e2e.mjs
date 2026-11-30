@@ -10,6 +10,7 @@ const { liveTools, createMcpServer } = await import(pathToFileURL(path.join(root
 const { pinnedToolCatalog } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/hermes-tool-catalog.js')).href);
 const { invokeTool } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/invoke.js')).href);
 const { isPermittedRemoteTool } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/hermes-policy.js')).href);
+const { DeviceHub } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/device-hub.js')).href);
 
 // ChatGPT imports tool schemas before any device has been paired. That
 // discovery must not depend on online agents or allow malicious agent schemas.
@@ -235,6 +236,8 @@ console.log('HERMES_BRC_UNTRUSTED_REMOTE_ERROR_AUDIT_AND_MCP=REDACTED');
 const requireRelay = createRequire(path.join(root, 'packages/relay/package.json'));
 const { Client } = await import(pathToFileURL(requireRelay.resolve('@modelcontextprotocol/sdk/client/index.js')).href);
 const { InMemoryTransport } = await import(pathToFileURL(requireRelay.resolve('@modelcontextprotocol/sdk/inMemory.js')).href);
+const { DatabaseSync } = await import('node:sqlite');
+store.db = new DatabaseSync(':memory:');
 store.recentAudit = (user, limit) => {
   if (user !== ctx.userId || limit !== 100) throw Error('AUDIT_SCOPE_INVALID');
   return [{device_id:'d-test',tool:'write_file',ts:123,ok:0,ms:9,error:'CALL_TIMEOUT',args_hash:syntheticSecret},
@@ -270,12 +273,76 @@ try {
     articleId:'unknown-result',outcome:'unresolved',deviceId:'d-test'}});
   if (report.isError || auditRows.at(-1)?.error !== 'SUPPORT_unknown-result_unresolved')
     throw Error('SUPPORT_AUDIT_MISSING');
+  for (const name of ['prepare_remote_tool_call','start_remote_tool_call','get_tool_result','list_remote_tool_calls','cancel_remote_tool_call'])
+    if (!catalog.tools.some(tool => tool.name === name)) throw Error('OPERATION_TOOL_NOT_ADVERTISED');
+  let invoked = 0, wireId;
+  hub.call = async (_deviceId, _name, _args, opts) => {
+    invoked++; wireId=opts.requestId;
+    return {isError:false,content:[{type:'text',text:'SYNTHETIC_OPERATION_RESULT'}]};
+  };
+  const prepared = await client.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:'d-test'}});
+  const operation = JSON.parse(prepared.content[0].text);
+  if (prepared.isError || operation.state !== 'waiting') throw Error('OPERATION_PREPARE_FAILED');
+  const startArgs = {operationId:operation.operationId,tool:'write_file',arguments:{path:'/workspace/test',content:'SYNTHETIC_PRIVATE_INPUT'}};
+  const started = await client.callTool({name:'start_remote_tool_call',arguments:startArgs});
+  if (started.isError) throw Error('OPERATION_START_FAILED');
+  await new Promise(resolve=>setImmediate(resolve));
+  const result = await client.callTool({name:'get_tool_result',arguments:{operationId:operation.operationId}});
+  const opResult = JSON.parse(result.content[0].text);
+  if (result.isError || opResult.state !== 'success' || !opResult.result_available ||
+      opResult.result.content[0].text !== 'SYNTHETIC_OPERATION_RESULT' || wireId !== operation.operationId)
+    throw Error('OPERATION_RESULT_FAILED');
+  const duplicate = await client.callTool({name:'start_remote_tool_call',arguments:startArgs});
+  if (!duplicate.isError || invoked !== 1) throw Error('OPERATION_REPLAYED');
+  if (JSON.stringify(store.db.prepare('SELECT * FROM hermes_remote_calls').all()).includes('SYNTHETIC_'))
+    throw Error('OPERATION_PRIVATE_CONTENT_PERSISTED');
+  let release;
+  hub.call = async () => new Promise(resolve => { release=resolve; });
+  const waiting = JSON.parse((await client.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:'d-test'}})).content[0].text);
+  const ongoing = await client.callTool({name:'start_remote_tool_call',arguments:{
+    operationId:waiting.operationId,tool:'write_file',arguments:{path:'/workspace/test',content:'fixture'}}});
+  if (ongoing.isError) throw Error('OPERATION_DISCONNECT_START_FAILED');
+  await new Promise(resolve=>setImmediate(resolve));
+  await client.close();
+  const nextServer=createMcpServer(hub,store,ctx,'fixture'), nextClient=new Client({name:'reconnected',version:'1'});
+  const [nextTransport,nextServerTransport]=InMemoryTransport.createLinkedPair();
+  await Promise.all([nextServer.connect(nextServerTransport),nextClient.connect(nextTransport)]);
+  try {
+    release({isError:false,content:[{type:'text',text:'RESULT_AFTER_CLIENT_DISCONNECT'}]});
+    await new Promise(resolve=>setImmediate(resolve));
+    const resumed=await nextClient.callTool({name:'get_tool_result',arguments:{operationId:waiting.operationId}});
+    const resumedValue=JSON.parse(resumed.content[0].text);
+    if (resumed.isError || resumedValue.state !== 'success' ||
+        resumedValue.result?.content?.[0]?.text !== 'RESULT_AFTER_CLIENT_DISCONNECT')
+      throw Error('OPERATION_CLIENT_RECONNECT_RESULT_FAILED');
+  } finally { await nextClient.close(); await nextServer.close(); }
 } finally {
   await client.close();
   await server.close();
+  store.db.close();
 }
 console.log('HERMES_BRC_OWNER_SCOPED_RECENT_CALLS_MCP=PASS');
 console.log('HERMES_BRC_LOCAL_SUPPORT_MCP=PASS');
+console.log('HERMES_BRC_BOUNDED_OPERATION_MCP=PASS');
+
+// Verify the compiled hub actually puts the reserved ID on the wire and
+// refuses a concurrent reuse before another device message is sent.
+const actualHub = new DeviceHub('fixture',()=>{}), sent = [];
+const socket = {readyState:1,OPEN:1,send:text=>sent.push(JSON.parse(text)),close:()=>{}};
+actualHub.devices.set('synthetic-device',{info:{deviceId:'synthetic-device'},ownerId:'owner',
+  tools:[{name:'write_file'}],socket});
+const reservedId='c1c69827-4d0a-4dd6-99f2-0616d1a4b759';
+const pending=actualHub.call('synthetic-device','write_file',{}, {requestId:reservedId,timeoutMs:10000});
+const pendingRejected=pending.catch(error=>error.message);
+if (sent.length !== 1 || sent[0].id !== reservedId) throw Error('OPERATION_WIRE_ID_MISMATCH');
+await actualHub.call('synthetic-device','write_file',{}, {requestId:reservedId,timeoutMs:10000})
+  .then(()=>{throw Error('OPERATION_DUPLICATE_ACCEPTED')}, error=>{
+    if (error.message !== 'DUPLICATE_REQUEST_ID') throw error;
+  });
+if (sent.length !== 1) throw Error('OPERATION_DUPLICATE_SENT');
+actualHub.close();
+if (await pendingRejected !== 'RELAY_SHUTDOWN') throw Error('OPERATION_SHUTDOWN_STATE_INVALID');
+console.log('HERMES_BRC_OPERATION_WIRE_ID=PASS');
 
 console.log('HERMES_BRC_LEGITIMATE_TOOLS_AND_AUDIT=PASS');
 console.log('HERMES_BRC_GATEWAY_IMMUTABLE_POLICY_E2E=PASS');
