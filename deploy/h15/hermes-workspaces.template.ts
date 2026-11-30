@@ -491,17 +491,17 @@ export async function addPersonalGitObservation(result:Record<string,unknown>, d
         typeof result.root !== 'string' || typeof result.deviceId !== 'string') return unavailable;
     const target=personalTargets(devices).find(item=>item.device.deviceId===result.deviceId);
     if (!target) return unavailable;
+    // An executable selected through Windows PATH or a launcher can be
+    // project-controlled or perform an install. Fail closed until the worker
+    // supplies an independently verified interpreter inside its isolation.
+    if (target.kind==='windows') return unavailable;
     const root=result.root;
     if (/[\x00-\x1f\x7f]/.test(root)) return unavailable;
-    if (target.kind==='windows') {
-      if (windowsOriginalRoot(root.replace(/\\/g,'/'))?.toLowerCase() !== root.toLowerCase()) return unavailable;
-    } else if (root !== '/workspace' && !/^\/projects\/[a-z][a-z0-9-]{0,63}$/.test(root)) return unavailable;
+    if (root !== '/workspace' && !/^\/projects\/[a-z][a-z0-9-]{0,63}$/.test(root)) return unavailable;
     const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(root)));
     if (encoded.length>6000) return unavailable;
     const source=`import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('${PERSONAL_GIT_HELPER}')),'h1063','exec'))`;
-    const command=target.kind==='windows'
-      ? `python -I -c "${source}" ${encoded}`
-      : `python3 -I -c "${source}" ${encoded}`;
+    const command=`/usr/bin/python3 -I -c "${source}" ${encoded}`;
     if (command.length>4096) return unavailable;
     const reply=await invoke('start_process',{deviceId:result.deviceId,command,timeout_ms:20000});
     const outer=reply as {ok?:unknown;result?:{isError?:unknown;content?:unknown}};

@@ -86,7 +86,8 @@ class PersonalGitInspectionTests(unittest.TestCase):
         code = base64.b64encode(zlib.compress(helper.read_bytes(),9)).decode('ascii')
         encoded = base64.b64encode(str(root).encode('utf-8')).decode('ascii')
         source = f"import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('{code}')),'h1063','exec'))"
-        command = f"{'python' if os.name == 'nt' else 'python3'} -I -c \"{source}\" {encoded}"
+        interpreter = f'"{sys.executable}"' if os.name == 'nt' else '/usr/bin/python3'
+        command = f"{interpreter} -I -c \"{source}\" {encoded}"
         self.assertLessEqual(len(command), 4096)
         self.assertNotIn('project & space', command)
         result = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=15, env=self.env)
