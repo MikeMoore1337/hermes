@@ -26,18 +26,46 @@ function send(frame) {
   write(text + '\n');
 }
 
-function markEditFailure(name, result, args) {
-  if (result?.isError === true) return result;
+function normalizeToolOutcome(name, result, args) {
+  if (name === 'read_file' && Array.isArray(result?.content) && result.content.length === 1 &&
+      result.content[0]?.type === 'text' && typeof result.content[0].text === 'string' &&
+      (result.content[0].text.startsWith('Cannot read binary file as text: ') ||
+       result.content[0].text.startsWith('Error in read_file: Cannot read binary file as text: ')) &&
+      result.content[0].text.includes('\n\nUse start_process'))
+    return { ...result, isError:true, content:[{type:'text',text:'H454_PERSONAL_UNSUPPORTED_BINARY_READ'}] };
+  if (result?.isError === true && name !== 'read_multiple_files') return result;
   if (name === 'read_multiple_files') {
     const summary = Array.isArray(result?.content) ? result.content[0] : null;
     if (!summary || summary.type !== 'text' || typeof summary.text !== 'string' || !Array.isArray(args.paths))
       return { ...result, isError:true };
-    const failed = args.paths.some(file => {
+    let failed = result?.isError === true || args.paths.some(file => {
       if (typeof file !== 'string') return true;
       const prefix = file + ': Error - ';
       return summary.text.startsWith(prefix) || summary.text.includes('\n' + prefix);
     });
-    return failed ? { ...result, isError:true } : result;
+    let summaryText = summary.text;
+    for (const file of args.paths) {
+      const prefix = file + ': Error - Cannot read binary file as text: ';
+      const start = summaryText.startsWith(prefix) ? 0 : summaryText.indexOf('\n' + prefix) + 1;
+      const trailer = '\n\nThe read_file tool only handles text files, images, and Excel files.';
+      const end = start >= 0 && summaryText.startsWith(prefix, start) ? summaryText.indexOf(trailer, start) : -1;
+      if (end >= 0) summaryText = summaryText.slice(0,start) + file + ': Error - H454_PERSONAL_UNSUPPORTED_BINARY_READ' +
+        summaryText.slice(end + trailer.length);
+    }
+    const content = result.content.map((item,index) => {
+      if (index === 0) return {...item,text:summaryText};
+      if (item?.type !== 'text' || typeof item.text !== 'string') return item;
+      for (const file of args.paths) {
+        const header = '\n--- ' + file + ' contents: ---\n';
+        if (item.text.startsWith(header + 'Cannot read binary file as text: ') &&
+            item.text.includes('\n\nUse start_process')) {
+          failed = true;
+          return {...item,text:header + 'H454_PERSONAL_UNSUPPORTED_BINARY_READ'};
+        }
+      }
+      return item;
+    });
+    return failed ? { ...result, isError:true, content } : result;
   }
   if (name === 'list_directory') {
     const summary = Array.isArray(result?.content) ? result.content[0] : null;
@@ -178,7 +206,7 @@ async function main() {
       const result = frame.name === 'write_pdf'
         ? await (await import('./scripts/h454_personal_pdf.mjs')).createPersonalPdf(args, checkPdfResource)
         : await callTool(frame.name, args);
-      send({ type: 'result', id: frame.id, result: markEditFailure(frame.name, result, args) });
+      send({ type: 'result', id: frame.id, result: normalizeToolOutcome(frame.name, result, args) });
     } catch (error) {
       send({ type: 'result', id: frame.id, result: { isError: true,
         content: [{ type: 'text', text: dispatched ? 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'

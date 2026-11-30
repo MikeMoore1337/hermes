@@ -57,7 +57,9 @@ class PersonalDispatcherTests(unittest.TestCase):
             " if(name==='edit_block'&&args.old_string==='missing')return {content:[{type:'text',text:'Search content not found in fixture'}]};\n"
             " if(name==='edit_block'&&args.old_string==='empty')return {content:[{type:'text',text:'Empty search strings are not allowed. Please provide a non-empty string to search for.'}]};\n"
             " if(name==='edit_block'&&args.old_string==='duplicate')return {content:[{type:'text',text:'Expected 1 occurrences but found 2 in fixture. Double check'}]};\n"
-            " if(name==='read_multiple_files')return {content:[{type:'text',text:args.paths[0]+': text/plain (text)\\n'+args.paths[1]+(args.paths[1].includes('missing')?': Error - not found':': text/plain (text)')},{type:'text',text:'fixture content'}]};\n"
+            " if(name==='read_file'&&args.path.endsWith('.bin'))return {content:[{type:'text',text:'Cannot read binary file as text: fixture.bin\\n\\nUse start_process to analyze'}]};\n"
+            " if(name==='read_multiple_files'){const items=[{type:'text',text:args.paths[0]+': text/plain (text)\\n'+args.paths[1]+(args.paths[1].includes('missing')?': Error - not found':': text/plain (text)')},{type:'text',text:'fixture content'}];"
+            "if(args.paths[1].endsWith('.bin'))items.push({type:'text',text:'\\n--- '+args.paths[1]+' contents: ---\\nCannot read binary file as text: fixture.bin\\n\\nUse start_process to analyze'});return {content:items};}\n"
             " if(name==='list_directory')return {isError:false,content:[{type:'text',text:args.path.endsWith('missing')?'[NOT_FOUND] missing — path does not exist':args.path.endsWith('denied')?'[DENIED] denied — not accessible':'[FILE] fixture.txt'}]};\n"
             " if(name==='write_file'){await writeFile(args.path,args.content);\n"
             "  if(args.content==='effect-before-throw')throw Error('private exception');\n"
@@ -140,6 +142,24 @@ class PersonalDispatcherTests(unittest.TestCase):
             self.assertTrue(results['partial']['isError'])
             self.assertIn('fixture content', results['partial']['content'][1]['text'])
             self.assertFalse(results['complete'].get('isError', False))
+
+    def test_unsupported_binary_read_is_an_error_with_partial_results_preserved(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            project = base / 'project'
+            project.mkdir()
+            frames = [{'type':'initialize', 'roots':[str(project)]},
+                      {'type':'call', 'id':'binary', 'name':'read_file',
+                       'args':{'path':str(project / 'fixture.bin')}},
+                      {'type':'call', 'id':'multiple', 'name':'read_multiple_files',
+                       'args':{'paths':[str(project / 'first.txt'),str(project / 'fixture.bin')]}}]
+            results = {item['id']:item['result'] for item in self.run_adapter(base, frames)[1:]}
+            self.assertTrue(results['binary']['isError'])
+            self.assertEqual(results['binary']['content'][0]['text'],'H454_PERSONAL_UNSUPPORTED_BINARY_READ')
+            self.assertTrue(results['multiple']['isError'])
+            self.assertIn('fixture content',results['multiple']['content'][1]['text'])
+            self.assertIn('H454_PERSONAL_UNSUPPORTED_BINARY_READ',results['multiple']['content'][2]['text'])
+            self.assertNotIn('Use start_process',json.dumps(results))
 
     def test_directory_listing_reports_missing_or_denied(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -336,7 +356,7 @@ const end = source.indexOf('\n  }\n}', begin);
 assert.ok(begin >= 0 && end > begin);
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 const handle = new AsyncFunction('frame', 'authorize', 'callTool', 'send',
-  'markEditFailure', 'roots', 'checkPath', 'checkPdfResource', source.slice(begin, end));
+  'normalizeToolOutcome', 'roots', 'checkPath', 'checkPdfResource', source.slice(begin, end));
 (async () => {
   const frames = [], effects = [];
   const callTool = async (_name, args) => {
