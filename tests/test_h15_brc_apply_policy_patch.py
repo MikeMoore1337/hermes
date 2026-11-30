@@ -87,7 +87,10 @@ BINARY = """class BinaryFileHandler {
 """
 
 EXCEL = """class ExcelFileHandler {
-    async editRange(content: any, cellRange: string) {
+    async write(path: string, content: any, mode?: 'rewrite' | 'append'): Promise<void> {
+    }
+    async editRange(path: string, range: string, content: any, options?: Record<string, any>): Promise<EditResult> {
+        const cellRange = range;
         if (!Array.isArray(content)) {
             throw new Error('invalid content');
         }
@@ -404,6 +407,7 @@ class BrcHardeningTests(unittest.TestCase):
         apply(self.root)
         result = self.excel.read_text(encoding="utf-8")
         self.assertIn("HERMES_EXCEL_RANGE_EXCEEDED", result)
+        self.assertEqual(result.count("HERMES_EXCEL_FORMAT_UNSUPPORTED"), 2)
         self.assertIn("cellRange.toUpperCase()", result)
 
     def test_patch_marks_ambiguous_epoch_without_removing_created_field(self):

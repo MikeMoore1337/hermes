@@ -76,7 +76,8 @@ document handlers remain distinct. These flags do not prove safe concurrent writ
 atomic replacement against independent writers.
 
 Personal adapters refuse `write_file` and `edit_block` on `.xls`, `.xlsm`, `.xlsb`,
-`.xltm` and `.xlam`: the pinned upstream workbook writer does not establish
+`.xltm` and `.xlam`; the pinned sandbox workbook handler also refuses `.xls` and
+`.xlsm`: the upstream writer does not establish
 lossless preservation, and a synthetic `.xlsm` archive lost its macro entry
 when edited before this guard. Ordinary `.xlsx` cell edits are supported, but
 preservation of all nonstandard workbook parts is not proven. This extension

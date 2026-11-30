@@ -111,7 +111,10 @@ def excel_range_bounds(raw: str) -> str:
     """Reject malformed or oversized matrices before changing a workbook."""
     old_matrix = "        if (!Array.isArray(content)) {"
     old_range = "            const { startRow, startCol } = this.parseCellRange(cellRange);"
-    if raw.count(old_matrix) != 1 or raw.count(old_range) != 1 or "HERMES_EXCEL_RANGE_EXCEEDED" in raw:
+    old_write = "    async write(path: string, content: any, mode?: 'rewrite' | 'append'): Promise<void> {"
+    old_edit = "    async editRange(path: string, range: string, content: any, options?: Record<string, any>): Promise<EditResult> {"
+    if (any(raw.count(marker) != 1 for marker in (old_matrix,old_range,old_write,old_edit)) or
+            "HERMES_EXCEL_RANGE_EXCEEDED" in raw or "HERMES_EXCEL_FORMAT_UNSUPPORTED" in raw):
         raise AuditError("unreviewed_excel_range_handler")
     new_matrix = ("        if (!Array.isArray(content) || !content.length ||\n"
                   "            content.some(row => !Array.isArray(row) || !row.length)) {")
@@ -124,7 +127,9 @@ def excel_range_bounds(raw: str) -> str:
                 content.length > lastRow - startRow + 1 ||
                 content.some(row => row.length > lastCol - startCol + 1))
                 throw new Error('HERMES_EXCEL_RANGE_EXCEEDED');"""
-    return raw.replace(old_matrix, new_matrix, 1).replace(old_range, new_range, 1)
+    guard = "\n        if (/\\.(?:xls|xlsm)$/i.test(path)) throw new Error('HERMES_EXCEL_FORMAT_UNSUPPORTED');"
+    return (raw.replace(old_matrix, new_matrix, 1).replace(old_range, new_range, 1)
+            .replace(old_write, old_write + guard, 1).replace(old_edit, old_edit + guard, 1))
 
 
 def binary_read_errors(raw: str) -> str:

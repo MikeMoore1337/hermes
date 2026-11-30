@@ -98,7 +98,7 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
     const marker = t.name === 'edit_block' ? 'EXCEL FILES (.xlsx, .xls, .xlsm)' : 'Excel (.xlsx, .xls, .xlsm)';
     if (!t.description.includes(marker)) throw Error('HERMES_PINNED_EXCEL_DESCRIPTION_CHANGED');
     return {...t,description:t.description.replace(marker, t.name === 'edit_block' ? 'EXCEL FILES (.xlsx)' : 'Excel (.xlsx)') +
-      '\\nOn personal devices, write_file and edit_block refuse .xls, .xlsm, .xlsb, .xltm and .xlam because lossless preservation is not established. Terminal commands are governed separately. Nonstandard XLSX features are not guaranteed to survive edits.'};
+      '\\nOn personal devices, write_file and edit_block refuse .xls, .xlsm, .xlsb, .xltm and .xlam; the pinned sandbox handler also refuses .xls and .xlsm. Lossless preservation is not established. Terminal commands are governed separately. Nonstandard XLSX features are not guaranteed to survive edits.'};
   }
   return t;
 });

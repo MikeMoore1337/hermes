@@ -43,13 +43,28 @@ if (process.argv[2] !== '--child') {
   assert.notEqual(valid.isError,true);
   const after=await callTool('read_file',{path:file});
   assert.ok(JSON.stringify(after).includes('SYNTHETIC_UPDATED'));
-  const Excel=createRequire(path.join(base,'dispatcher.js'))('exceljs');
+  const requireBundle=createRequire(path.join(base,'dispatcher.js'));
+  const Excel=requireBundle('exceljs');
+  const JSZip=createRequire(requireBundle.resolve('exceljs'))('jszip');
   const workbook=new Excel.Workbook(), sheet=workbook.addWorksheet('Sheet1');
   sheet.getCell('A1').value='before';
   sheet.getCell('B1').value='SYNTHETIC_NEIGHBOR';
   const xlsx=path.join(temp,'fixture.xlsx');
   await workbook.xlsx.writeFile(xlsx);
   const original=await readFile(xlsx);
+  const zip=await JSZip.loadAsync(original);
+  zip.file('xl/vbaProject.bin',Buffer.from('SYNTHETIC_MACRO_CONTENT'));
+  const macro=path.join(temp,'macro.xlsm'), macroBytes=await zip.generateAsync({type:'nodebuffer'});
+  await (await import('node:fs/promises')).writeFile(macro,macroBytes);
+  for (const [name,args] of [
+    ['edit_block',{file_path:macro,range:'Sheet1!A1:A1',content:[['wrong']]}],
+    ['write_file',{path:macro,mode:'rewrite',content:'[["wrong"]]'}],
+  ]) {
+    const denied=await callTool(name,args);
+    assert.equal(denied.isError,true);
+    assert.match(denied.content[0].text,/HERMES_EXCEL_FORMAT_UNSUPPORTED/);
+    assert.deepEqual(await readFile(macro),macroBytes);
+  }
   const overflow=await callTool('edit_block',{file_path:xlsx,range:'Sheet1!A1:A1',content:[['after','overflow']]});
   assert.equal(overflow.isError,true);
   assert.match(overflow.content[0].text,/HERMES_EXCEL_RANGE_EXCEEDED/);
