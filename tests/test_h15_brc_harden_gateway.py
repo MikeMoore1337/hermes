@@ -47,6 +47,8 @@ class GatewayPolicyTests(unittest.TestCase):
         self.assertIn("isPermittedRemoteTool(t.name, {})", server)
         self.assertIn("pinnedToolCatalog()", server)
         self.assertIn("pinnedToolCatalog", catalog)
+        self.assertIn("HERMES_PINNED_READ_SCHEMA_CHANGED", catalog)
+        self.assertIn("URL reads are disabled", catalog)
         self.assertIn("compiledAgentSchema", catalog)
         self.assertIn("isPermittedRemoteTool(t.name, {})", catalog)
         self.assertIn("HERMES_PINNED_TOOL_CATALOG_MISSING_OR_DUPLICATE", catalog)

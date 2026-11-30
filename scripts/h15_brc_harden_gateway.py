@@ -73,6 +73,31 @@ STATIC_LIST_REPLACEMENT = (
 )
 CATALOG_SOURCE = "/* Static MCP tool advertisement for ChatGPT custom connectors.\n * Import only the reviewed, compiled BRC agent tool SCHEMA module; never\n * import the agent dispatcher or execute agent handlers on the relay.\n * This catalog is independent of agent online state, so an OAuth connection\n * made before pairing can discover the same operations after pairing.\n * Actual calls still require the relay's immutable allowlist, owner/device\n * authorization, an online non-paused agent, and its OS sandbox.\n */\nimport { isPermittedRemoteTool } from './hermes-policy.js';\n\ntype CatalogTool = {\n  name: string;\n  description: string;\n  inputSchema: unknown;\n  annotations?: Record<string, unknown>;\n};\n\nconst compiledAgentSchema = new URL('../../../agent/dist/core/tool-definitions.js', import.meta.url);\nconst schemaModule = await import(compiledAgentSchema.href) as {\n  buildToolDefinitions?: () => CatalogTool[];\n};\nif (typeof schemaModule.buildToolDefinitions !== 'function') {\n  throw Error('HERMES_PINNED_AGENT_SCHEMA_UNAVAILABLE');\n}\nconst definitions = schemaModule.buildToolDefinitions();\nif (!Array.isArray(definitions)) throw Error('HERMES_PINNED_AGENT_SCHEMA_INVALID');\nconst selected = definitions.filter(t => isPermittedRemoteTool(t.name, {}));\nconst names = new Set(selected.map(t => t.name));\nif (names.size !== selected.length ||\n    !['read_file', 'write_file', 'start_process'].every(t => names.has(t))) {\n  throw Error('HERMES_PINNED_TOOL_CATALOG_MISSING_OR_DUPLICATE');\n}\nif (selected.some(t => !t.description || !t.inputSchema ||\n    typeof t.inputSchema !== 'object')) {\n  throw Error('HERMES_PINNED_TOOL_CATALOG_INVALID_SCHEMA');\n}\nconst catalog = selected.sort((a, b) => a.name.localeCompare(b.name));\n\nexport function pinnedToolCatalog(): CatalogTool[] {\n  return catalog;\n}\n"
 
+# The pinned upstream advertises URL reads that the relay always denies, and
+# contains model-directed instructions to run processes for all analysis.
+# Keep the reviewed schemas while describing only this relay's actual scope.
+CATALOG_SOURCE = CATALOG_SOURCE.replace(
+    "const catalog = selected.sort((a, b) => a.name.localeCompare(b.name));",
+    """const sanitized = selected.map(t => {
+  if (t.name === 'read_file') {
+    const schema = t.inputSchema as {properties?:Record<string,unknown>};
+    const properties = schema.properties;
+    const url = properties?.isUrl as Record<string,unknown>|undefined;
+    if (!properties || !url || url.type !== 'boolean' || url.default !== false)
+      throw Error('HERMES_PINNED_READ_SCHEMA_CHANGED');
+    return {...t,
+      description:'Read an approved local file. URL reads are disabled. Text uses line-based offset and length; PDF uses page offsets; Excel supports sheet and range; DOCX supports outline or paged XML. Supported formats depend on the selected device. Check returned errors and current access.',
+      inputSchema:{...schema,properties:{...properties,isUrl:{...url,enum:[false]}}},
+      annotations:{...t.annotations,title:'Read local file',readOnlyHint:true,openWorldHint:false}};
+  }
+  if (t.name === 'start_process')
+    return {...t,description:'Start a terminal process on the selected device within its configured permissions and resource limits. Inspect the result and exit status; a disconnected or uncertain operation must not be repeated automatically.'};
+  if (t.name === 'interact_with_process')
+    return {...t,description:'Send input to an existing permitted terminal session and read its response. Session availability and permissions depend on the selected device.'};
+  return t;
+});
+const catalog = sanitized.sort((a, b) => a.name.localeCompare(b.name));""")
+
 POLICY_SOURCE = """/* Immutable Hermes MCP gateway policy. Do not remotely expose config or
  * history, unreviewed tools, external transfers, or URL reads. This filter
  * is not a replacement for the per-device OS shell/file sandbox.
