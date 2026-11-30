@@ -1,0 +1,80 @@
+/* Offline owner-scoped support; no network or free-form reports. */
+const SUPPORT_ARTICLES = [
+  {id:'device-offline', title:'Device offline', keywords:'device offline disconnected heartbeat устройство отключилось недоступно',
+    cause:'The relay has no current device connection; the cause is not established by this article.',
+    action:'Check list_devices and the existing device status. Use the approved reconnect procedure; do not pair a new identity automatically.',
+    runbook:'docs/operations/h454-native-three-tool-runtime-recovery.md'},
+  {id:'relay-connection', title:'Relay connection interrupted', keywords:'relay network connection wss reconnect сеть связь соединение',
+    cause:'The connection to the relay may be unavailable or interrupted.',
+    action:'Check relay and device status using existing read-only diagnostics; preserve credentials and use the approved recovery procedure.',
+    runbook:'docs/operations/h454-pinned-wss-recovery.md'},
+  {id:'authorization', title:'Authorization refused', keywords:'authorization authentication oauth credential revoked 401 403 авторизация доступ токен',
+    cause:'A credential, grant or current authenticated session may be invalid or revoked.',
+    action:'Check the exact authorization error and device grant. Do not expose credentials, bypass revocation or re-pair automatically.',
+    runbook:'docs/operations/h454-pinned-wss-recovery.md'},
+  {id:'directory', title:'Directory unavailable', keywords:'directory folder file path unavailable denied permission каталог папка путь файл',
+    cause:'The requested path may be absent or outside the currently approved roots.',
+    action:'Resolve the workspace and verify its approved root and permissions. Do not expand access or bypass path checks.',
+    runbook:'docs/operations/h15-hermes-commander-routing.md'},
+  {id:'resources', title:'Resource limit reached', keywords:'resource limit memory cpu capacity pid ресурсы память лимит',
+    cause:'A configured process, memory or other capacity limit may have been reached.',
+    action:'Inspect approved resource diagnostics and stop launching new work until capacity is confirmed; do not raise limits without approval.',
+    runbook:'docs/operations/h454-native-three-tool-runtime-recovery.md'},
+  {id:'process-stalled', title:'Process appears stalled', keywords:'process hung stalled terminal session timeout процесс завис терминал',
+    cause:'The process may still be running or its output may be delayed.',
+    action:'Inspect the owned session and its output. Terminate only an identified permitted session; do not retry an uncertain operation.',
+    runbook:'docs/operations/h454-native-three-tool-runtime-recovery.md'},
+  {id:'version', title:'Agent version mismatch', keywords:'agent version incompatible upgrade update версия агент обновление',
+    cause:'The paired agent and relay versions may not be compatible.',
+    action:'Compare the observed agent version and approved release manifest. Do not install or roll back without the required approval.',
+    runbook:'docs/operations/h454-native-three-tool-runtime-recovery.md'},
+  {id:'mcp-schema', title:'MCP tool schema is stale', keywords:'mcp tool schema catalog stale missing инструмент схема каталог',
+    cause:'The client may have cached an older tool catalog.',
+    action:'Compare the current client tool catalog with the approved relay version, then refresh the existing connection if supported.',
+    runbook:'docs/operations/h15-brc-workspaces-mcp.md'},
+  {id:'unknown-result', title:'Operation result unknown', keywords:'operation result unknown timeout replay retry результат неизвестен повтор операция',
+    cause:'The operation may have run even though its result was lost or could not be delivered.',
+    action:'Do not retry automatically. Inspect the target and recent audit through approved read-only tools before deciding the next action.',
+    runbook:'docs/operations/h15-hermes-commander-routing.md'},
+] as const;
+const SUPPORT_ID = /^[a-z][a-z0-9-]{0,63}$/;
+export const SUPPORT_TOOLS = [
+  {name:'search_remote_support', description:'Search the built-in Hermes troubleshooting articles; no external support service is contacted.',
+    inputSchema:{type:'object',properties:{query:{type:'string',minLength:1,maxLength:160}},required:['query'],additionalProperties:false}, annotations:{readOnlyHint:true}},
+  {name:'read_remote_support_article', description:'Read an identified built-in troubleshooting article. Its possible cause is not a diagnosis.',
+    inputSchema:{type:'object',properties:{articleId:{type:'string',minLength:1,maxLength:64}},required:['articleId'],additionalProperties:false}, annotations:{readOnlyHint:true}},
+  {name:'report_remote_support_outcome', description:'Record a bounded support outcome in the local relay audit without free text or external transmission.',
+    inputSchema:{type:'object',properties:{articleId:{type:'string',minLength:1,maxLength:64}, outcome:{type:'string',enum:['resolved','unresolved','not_attempted']},deviceId:{type:'string',maxLength:128}},required:['articleId','outcome'],additionalProperties:false}},
+];
+type SupportAudit = {getDevice(id:string): {user_id:string}|undefined; audit(row: {ts:number;user_id:string;device_id:string|null;client:null;
+  tool:string;args_hash:null;ok:number;ms:null;error:string|null}):void};
+export function supportAction(name:string, args:unknown, store:SupportAudit, userId:string):Record<string,unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused',reason:'invalid_arguments'};
+  const input = args as Record<string,unknown>;
+  if (name === 'search_remote_support') {
+    if (Object.keys(input).some(k => k !== 'query') || typeof input.query !== 'string' ||
+        input.query.length < 1 || input.query.length > 160) return {status:'refused',reason:'invalid_arguments'};
+    const words = input.query.toLowerCase().match(/[\p{L}\p{N}-]{2,64}/gu) ?? [];
+    const articles = SUPPORT_ARTICLES.map(article => ({article, score:words.filter(word =>
+      `${article.id} ${article.title.toLowerCase()} ${article.keywords}`.includes(word)).length}))
+      .filter(item => item.score > 0).sort((a,b) => b.score-a.score).slice(0,5)
+      .map(item => ({articleId:item.article.id,title:item.article.title}));
+    return {status:'ok',articles,diagnosis:'not_performed'};
+  }
+  if (typeof input.articleId !== 'string' || !SUPPORT_ID.test(input.articleId)) return {status:'refused',reason:'invalid_arguments'};
+  const article = SUPPORT_ARTICLES.find(item => item.id === input.articleId);
+  if (!article) return {status:'refused',reason:'article_unavailable'};
+  if (name === 'read_remote_support_article') {
+    if (Object.keys(input).some(k => k !== 'articleId')) return {status:'refused',reason:'invalid_arguments'};
+    return {status:'ok',article:{articleId:article.id,title:article.title,cause:article.cause,action:article.action,runbook:article.runbook},diagnosis:'not_performed'};
+  }
+  if (name !== 'report_remote_support_outcome' || Object.keys(input).some(k => !['articleId','outcome','deviceId'].includes(k)) ||
+      !['resolved','unresolved','not_attempted'].includes(input.outcome as string) ||
+      (input.deviceId !== undefined && (typeof input.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId))))
+    return {status:'refused',reason:'invalid_arguments'};
+  const deviceId = (input.deviceId as string | undefined) ?? null;
+  if (deviceId && store.getDevice(deviceId)?.user_id !== userId) return {status:'refused',reason:'device_unavailable'};
+  store.audit({ts:Date.now(),user_id:userId,device_id:deviceId,client:null,tool:'support_outcome',
+    args_hash:null,ok:1,ms:null,error:`SUPPORT_${article.id}_${input.outcome}`});
+  return {status:'ok',recorded:'local_audit',external_transmission:false};
+}

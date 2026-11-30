@@ -69,6 +69,41 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         with self.assertRaises(AuditError):
             apply(self.root, REGISTRY, "0" * 40)
 
+    def test_support_catalog_and_owner_bound_sanitized_outcome(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        version = subprocess.run([node, '--version'], capture_output=True, text=True, check=True).stdout.strip()
+        if int(version.removeprefix('v').split('.')[0]) < 24:
+            self.skipTest('Node 24 required')
+        apply(self.root, REGISTRY)
+        module = self.root / 'packages/relay/src/mcp/hermes-support.ts'
+        code = r"""
+const assert=require('node:assert/strict'), api=require(process.argv[1]);
+const entries=[];
+const store={getDevice:id=>id==='mine'?{user_id:'owner'}:{user_id:'other'},audit:row=>entries.push(row)};
+const search=api.supportAction('search_remote_support',{query:'operation unknown result'},store,'owner');
+assert.equal(search.status,'ok'); assert.equal(search.diagnosis,'not_performed');
+assert.ok(search.articles.some(item=>item.articleId==='unknown-result'));
+assert.ok(api.supportAction('search_remote_support',{query:'почему устройство отключилось'},store,'owner')
+ .articles.some(item=>item.articleId==='device-offline'));
+const article=api.supportAction('read_remote_support_article',{articleId:'unknown-result'},store,'owner');
+assert.match(article.article.action,/Do not retry automatically/);
+assert.equal(api.supportAction('report_remote_support_outcome',
+ {articleId:'unknown-result',outcome:'resolved',deviceId:'foreign'},store,'owner').reason,'device_unavailable');
+assert.equal(api.supportAction('report_remote_support_outcome',
+ {articleId:'unknown-result',outcome:'resolved',notes:'SECRET'},store,'owner').reason,'invalid_arguments');
+assert.equal(entries.length,0);
+const report=api.supportAction('report_remote_support_outcome',
+ {articleId:'unknown-result',outcome:'unresolved',deviceId:'mine'},store,'owner');
+assert.equal(report.status,'ok'); assert.equal(report.external_transmission,false);
+assert.equal(entries.length,1); assert.equal(entries[0].user_id,'owner');
+assert.equal(entries[0].error,'SUPPORT_unknown-result_unresolved');
+assert.ok(!JSON.stringify(entries).includes('SECRET'));
+"""
+        result = subprocess.run([node, '-e', code, str(module)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_real_typescript_runtime(self):
         node = shutil.which("node")
         compiler = shutil.which("tsc")

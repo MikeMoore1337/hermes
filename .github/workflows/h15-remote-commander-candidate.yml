@@ -102,6 +102,7 @@ on:
       - tests/test_h15_brc_transactional_upgrade.py
       - tests/test_h15_brc_upgrade_preflight.py
       - deploy/h15/hermes-workspaces.template.ts
+      - deploy/h15/hermes-support.template.ts
       - deploy/h15/workspace-registry.json
       - scripts/h15_brc_two_native_provision.mjs
       - scripts/h15_brc_two_native_oauth_mcp_e2e.mjs
@@ -204,6 +205,7 @@ on:
       - tests/test_h15_brc_transactional_upgrade.py
       - tests/test_h15_brc_upgrade_preflight.py
       - deploy/h15/hermes-workspaces.template.ts
+      - deploy/h15/hermes-support.template.ts
       - deploy/h15/workspace-registry.json
       - tests/test_h15_brc_workspace_gateway.py
       - scripts/h15_brc_harden_reconnect.py

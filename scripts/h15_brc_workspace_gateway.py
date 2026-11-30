@@ -13,8 +13,9 @@ IMP = "import { pinnedToolCatalog } from './hermes-tool-catalog.js';"
 LIST = "      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) }))] };"
 CALL = "    const out = await invokeTool(hub, store, ctx, name, args as Record<string, unknown> | undefined);"
 NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
+SUPPORT_IMPORT = "import { SUPPORT_TOOLS, supportAction } from './hermes-support.js';"
 NEWLIST = ("      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) })),\n"
-           "      RECENT_CALLS_TOOL,\n"
+           "      RECENT_CALLS_TOOL, ...SUPPORT_TOOLS,\n"
            "      LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL] };")
 NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' || name === 'connect_sandbox_project' || name === 'import_public_project' || name === 'connect_original_vps_project' || name === 'connect_original_windows_project') {
       // Owner-authenticated relay only; never dispatch these tools to an agent.
@@ -50,6 +51,12 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
       catch { result = {status:'refused', reason:'history_unavailable'}; }
       return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
     }
+    if (name === 'search_remote_support' || name === 'read_remote_support_article' || name === 'report_remote_support_outcome') {
+      let result: Record<string, unknown>;
+      try { result = supportAction(name, args ?? {}, store, ctx.userId); }
+      catch { result = {status:'refused', reason:'support_unavailable'}; }
+      return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
+    }
 """
 
 def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
@@ -63,12 +70,12 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     if cfg["workspace_root"] != "/workspace/projects":
         raise AuditError("unsafe_workspace_root")
     paths = [BASE / n for n in ("server.ts", "hermes-workspaces.ts",
-                                "hermes-policy.ts", "hermes-tool-catalog.ts")]
+                                "hermes-policy.ts", "hermes-tool-catalog.ts", "hermes-support.ts")]
     if any((root / p).is_symlink() or (root / p).parent.is_symlink() for p in paths):
         raise AuditError("symlink_relay_source")
-    sp, mod, pol, cat = [root / p for p in paths]
+    sp, mod, pol, cat, support = [root / p for p in paths]
     if (not sp.is_file() or sp.stat().st_size > 100000 or mod.exists()
-        or not pol.is_file() or not cat.is_file()):
+        or support.exists() or not pol.is_file() or not cat.is_file()):
         raise AuditError("hardened_relay_missing")
     original = sp.read_text(encoding="utf-8")
     policy = pol.read_text(encoding="utf-8")
@@ -83,6 +90,12 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     if template_file.is_symlink() or not template_file.is_file() or template_file.stat().st_size > 49152:
         raise AuditError("unsafe_workspace_template")
     template = template_file.read_text(encoding="utf-8")
+    support_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-support.template.ts"
+    if support_file.is_symlink() or not support_file.is_file() or support_file.stat().st_size > 16384:
+        raise AuditError("unsafe_support_template")
+    support_code = support_file.read_text(encoding="utf-8")
+    if any(support_code.count(marker) != 1 for marker in ("export const SUPPORT_TOOLS", "export function supportAction")):
+        raise AuditError("support_template_drift")
     if any(template.count(marker) != 1 for marker in ("__HERMES_CATALOG__", "__HERMES_DEVICE_NAME__", "__HERMES_SANDBOX_HELPER__")):
         raise AuditError("workspace_template_drift")
     helper_file = Path(__file__).resolve().parents[1] / "scripts/h15_sandbox_projects.py"
@@ -96,11 +109,12 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     code = template.replace("__HERMES_CATALOG__", json.dumps(rows, ensure_ascii=True))
     code = code.replace("__HERMES_DEVICE_NAME__", json.dumps(cfg["device_name"], ensure_ascii=True))
     code = code.replace("__HERMES_SANDBOX_HELPER__", json.dumps(helper))
-    patched = (original.replace(IMP, IMP + "\n" + NEWIMP)
+    patched = (original.replace(IMP, IMP + "\n" + NEWIMP + "\n" + SUPPORT_IMPORT)
                .replace(LIST, NEWLIST).replace(CALL, NEWCALL + CALL))
     if patched == original or patched.count("name === 'resolve_workspace'") != 4:
         raise AuditError("patch_failed")
     mod.write_text(code, encoding="utf-8")
+    support.write_text(support_code, encoding="utf-8")
     sp.write_text(patched, encoding="utf-8")
     return {"status": "DISPOSABLE_RELAY_PATCHED",
             "tools": ["list_workspaces", "resolve_workspace"],

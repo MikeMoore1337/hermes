@@ -255,11 +255,27 @@ try {
   const foreign = await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-foreign'}});
   if (!foreign.isError || JSON.parse(foreign.content[0].text).reason !== 'device_unavailable')
     throw Error('AUDIT_TOOL_FOREIGN_DEVICE_EXPOSED');
+  for (const name of ['search_remote_support','read_remote_support_article','report_remote_support_outcome'])
+    if (!catalog.tools.some(tool => tool.name === name)) throw Error('SUPPORT_TOOL_NOT_ADVERTISED');
+  const search = await client.callTool({name:'search_remote_support',arguments:{query:'устройство отключилось'}});
+  if (search.isError || !JSON.parse(search.content[0].text).articles.some(item => item.articleId === 'device-offline'))
+    throw Error('SUPPORT_SEARCH_FAILED');
+  const read = await client.callTool({name:'read_remote_support_article',arguments:{articleId:'unknown-result'}});
+  if (read.isError || JSON.parse(read.content[0].text).diagnosis !== 'not_performed') throw Error('SUPPORT_READ_FAILED');
+  const beforeSupport = auditRows.length;
+  const refused = await client.callTool({name:'report_remote_support_outcome',arguments:{
+    articleId:'unknown-result',outcome:'resolved',deviceId:'d-foreign'}});
+  if (!refused.isError || auditRows.length !== beforeSupport) throw Error('SUPPORT_FOREIGN_DEVICE_ACCEPTED');
+  const report = await client.callTool({name:'report_remote_support_outcome',arguments:{
+    articleId:'unknown-result',outcome:'unresolved',deviceId:'d-test'}});
+  if (report.isError || auditRows.at(-1)?.error !== 'SUPPORT_unknown-result_unresolved')
+    throw Error('SUPPORT_AUDIT_MISSING');
 } finally {
   await client.close();
   await server.close();
 }
 console.log('HERMES_BRC_OWNER_SCOPED_RECENT_CALLS_MCP=PASS');
+console.log('HERMES_BRC_LOCAL_SUPPORT_MCP=PASS');
 
 console.log('HERMES_BRC_LEGITIMATE_TOOLS_AND_AUDIT=PASS');
 console.log('HERMES_BRC_GATEWAY_IMMUTABLE_POLICY_E2E=PASS');
