@@ -287,9 +287,9 @@ try {
     throw Error('SUPPORT_AUDIT_MISSING');
   for (const name of ['prepare_remote_tool_call','start_remote_tool_call','get_tool_result','list_remote_tool_calls','cancel_remote_tool_call'])
     if (!catalog.tools.some(tool => tool.name === name)) throw Error('OPERATION_TOOL_NOT_ADVERTISED');
-  let invoked = 0, wireId;
+  let invoked = 0, wireId, wireVersion;
   hub.call = async (_deviceId, _name, _args, opts) => {
-    invoked++; wireId=opts.requestId;
+    invoked++; wireId=opts.requestId; wireVersion=opts.client?.version;
     return {isError:false,content:[{type:'text',text:'SYNTHETIC_OPERATION_RESULT'}]};
   };
   const prepared = await client.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:'d-test'}});
@@ -305,7 +305,8 @@ try {
   const result = await client.callTool({name:'get_tool_result',arguments:{operationId:operation.operationId}});
   const opResult = JSON.parse(result.content[0].text);
   if (result.isError || opResult.state !== 'success' || !opResult.result_available ||
-      opResult.result.content[0].text !== 'SYNTHETIC_OPERATION_RESULT' || wireId !== operation.operationId)
+      opResult.result.content[0].text !== 'SYNTHETIC_OPERATION_RESULT' || wireId !== operation.operationId ||
+      wireVersion !== 'hermes-recovery-v1')
     throw Error('OPERATION_RESULT_FAILED');
   const duplicate = await client.callTool({name:'start_remote_tool_call',arguments:startArgs});
   if (!duplicate.isError || invoked !== 1) throw Error('OPERATION_REPLAYED');
