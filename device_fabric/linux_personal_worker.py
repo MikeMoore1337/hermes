@@ -13,7 +13,7 @@ from device_fabric.linux_personal_sandbox import start
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe
 from device_fabric.windows_personal_commander_transport import (
-    PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
+    CONFIG_SCHEMA, PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
 )
 
 
@@ -62,9 +62,10 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
         while True:
             try:
                 result = run_session(target=target, device_id=device_id, bearer=bearer,
-                                     tools=advertised_tools(bridge.tools) + [RECOVERY_SCHEMA], connector=connector,
+                                     tools=advertised_tools(bridge.tools) + [RECOVERY_SCHEMA, CONFIG_SCHEMA], connector=connector,
                                      dispatch=dispatch, is_active=is_active,
-                                     claim_call=claim_call, result_cache=result_cache)
+                                     claim_call=claim_call, result_cache=result_cache,
+                                     config_roots=(project, *(path for _, path in additional_projects)))
             except PersonalTransportDenied:
                 if grant_state is None or dispatcher_failed:
                     raise

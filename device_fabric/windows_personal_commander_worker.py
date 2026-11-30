@@ -14,7 +14,7 @@ from device_fabric import windows_personal_commander_config as config
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe, PersonalPipeDenied
 from device_fabric.windows_personal_commander_transport import (
-    PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
+    CONFIG_SCHEMA, PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
 )
 from device_fabric.windows_personal_terminal_sessions import TOOLS as TERMINAL_TOOLS
 from device_fabric.windows_personal_project_import import NAME as IMPORT_TOOL, SCHEMA as IMPORT_SCHEMA
@@ -115,11 +115,11 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                 outcome = run_session(device_id=candidate.device_id, bearer=bearer,
                     tools=advertised_tools(bridge.tools) + ([IMPORT_SCHEMA] if import_broker is not None else [])
                     + ([VPS_SCHEMA] if vps_broker is not None else [])
-                    + ([PROJECT_SCHEMA] if project_broker is not None else []) + [RECOVERY_SCHEMA], connector=connector, dispatch=dispatch,
+                    + ([PROJECT_SCHEMA] if project_broker is not None else []) + [RECOVERY_SCHEMA, CONFIG_SCHEMA], connector=connector, dispatch=dispatch,
                     is_active=lambda: isolation_verified() is True and status() is True,
                     claim_call=claim_call,
                     reload_pending=project_broker.reload_pending if project_broker is not None else None,
-                    result_cache=result_cache)
+                    result_cache=result_cache, config_roots=config.roots_for(candidate.profile, roots=candidate.roots))
                 if outcome == 'reload_requested' and project_broker is not None and project_broker.reload_pending():
                     return 'reload_requested'
                 if outcome not in ("idle_timeout", "call_budget_exhausted"):

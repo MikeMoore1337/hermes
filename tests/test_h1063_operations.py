@@ -14,6 +14,65 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class OperationTests(unittest.TestCase):
+    def test_personal_config_is_owner_bound_and_rechecks_revocation(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        version = subprocess.run([node, '--version'], capture_output=True, text=True, check=True).stdout.strip()
+        if int(version.removeprefix('v').split('.')[0]) < 24:
+            self.skipTest('Node 24 required')
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            module = folder / 'operations.ts'
+            shutil.copyfile(ROOT / 'deploy/h15/hermes-operations.template.ts', module)
+            (folder / 'package.json').write_text('{"type":"module"}', encoding='utf-8')
+            (folder / 'hermes-policy.js').write_text('export function isPermittedRemoteTool(){return false}\n', encoding='utf-8')
+            code = r"""
+const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
+(async()=>{
+ const api=await import(pathToFileURL(process.argv[1]).href), ctx={userId:'owner',clientId:'fixture'};
+ const cases=[['h454-win-personal-','H454 Windows personal Commander','win32'],
+  ['h454-linux-personal-hermes-','H454 Hermes VPS personal Commander','linux'],
+  ['h454-linux-personal-yfc-','H454 YFC VPS personal Commander','linux']];
+ for(const [prefix,name,platform] of cases){
+  const id=prefix+'a'.repeat(32), logs=[]; let release, calls=0;
+  let grant={device_id:id,user_id:'owner',token_hash:'token-hash',name,platform,paused:0};
+  const dev={ownerId:'owner',info:{deviceId:id,name,platform,arch:'x64'},socket:{hermesAuthTokenHash:'token-hash'},
+   tools:[{name:'hermes_inspect_personal_config'}]};
+  const store={getDevice:key=>key===id?grant:undefined,audit:value=>logs.push(value)};
+  const hub={resolveDefault:()=>id,get:key=>key===id?dev:undefined,call:()=>{calls++;return new Promise(resolve=>{
+   release=()=>resolve({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',roots:['/fixture'],operations:['read_file']})}]})})}};
+  assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,{...ctx,userId:'other'})).reason,'device_unavailable');
+  assert.equal((await api.readPersonalConfig({deviceId:id,extra:'secret'},hub,store,ctx)).reason,'invalid_arguments');
+  assert.equal(calls,0);
+  let pending=api.readPersonalConfig({deviceId:id},hub,store,ctx);
+  assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_busy');
+  assert.equal(calls,1); grant={...grant,paused:1}; release();
+  assert.equal((await pending).reason,'device_unavailable'); assert.equal(logs.length,0);
+  grant={...grant,paused:0}; pending=api.readPersonalConfig({deviceId:id},hub,store,ctx); release();
+  const result=await pending; assert.deepEqual(result.roots,['/fixture']);
+  assert.equal(result.scope,'worker_declared_not_effective_os_permissions');
+  assert.equal(result.other_settings,'NO_DATA'); assert.equal(logs.length,1);
+  assert.ok(!JSON.stringify(logs).includes('/fixture'));
+  hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+    roots:['/fixture'],operations:['read_file'],token:'SECRET_FIXTURE'})}]});
+  assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
+  assert.equal(logs.length,1);
+  hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+    roots:['brc_dev_'+'a'.repeat(64)],operations:['read_file']})}]});
+  assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
+  assert.equal(logs.length,1);
+  dev.tools=[];
+  assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'agent_capability_unavailable');
+  dev.tools=[{name:'hermes_inspect_personal_config'}];
+  dev.socket.hermesAuthTokenHash='stale';
+  assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'device_unavailable');
+ }
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+            result = subprocess.run([node, '-e', code, str(module)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_source_patch_is_pinned_and_fails_closed_on_drift(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(patcher, 'evaluate'):
             root = Path(temporary)

@@ -16,6 +16,7 @@ const MAX_OWNER_CACHED_RESULTS = 64;
 const MAX_RESULT_BYTES = 64 * 1024;
 const MAX_ARGS_BYTES = 128 * 1024;
 const MAX_RUNNING_PER_DEVICE = 4;
+const CONFIG_TOOL = 'hermes_inspect_personal_config';
 const RECOVERY_TOOL = 'hermes_get_cached_result';
 const RECOVERY_RETRY_MS = 15_000;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -25,6 +26,7 @@ type Cached = {owner:string; expires:number; value:unknown; timer:NodeJS.Timeout
 const initialized = new WeakSet<SqliteStore>();
 const resultStores = new WeakMap<SqliteStore, Map<string,Cached>>();
 const recoveryStores = new WeakMap<SqliteStore, Map<string,number>>();
+const configRequests = new WeakMap<SqliteStore, Map<string,string>>();
 function resultStore(store:SqliteStore):Map<string,Cached> {
   let cache = resultStores.get(store);
   if (!cache) { cache = new Map(); resultStores.set(store,cache); }
@@ -50,6 +52,8 @@ type Invoke = (hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, tool:string,
 const properties = (extra:Record<string,unknown>) => ({type:'object',properties:extra,additionalProperties:false});
 const operationId = {type:'string',minLength:36,maxLength:36};
 export const OPERATION_TOOLS = [
+  {name:'get_config',description:'Read the selected personal device worker’s declared roots and advertised operations. Effective OS permissions and other settings are not inferred.',
+    inputSchema:properties({deviceId:{type:'string',maxLength:128}}),annotations:{readOnlyHint:true}},
   {name:'prepare_remote_tool_call',description:'For a recoverable call, reserve an operation ID, then pass it to start_remote_tool_call and later get_tool_result. Never executes the call itself.',
     inputSchema:properties({deviceId:{type:'string',maxLength:128}})},
   {name:'start_remote_tool_call',description:'Start an approved remote tool once using a previously reserved operation ID. Reusing an ID never starts another call.',
@@ -99,15 +103,64 @@ function view(row:Row):Record<string,unknown> {
   return {operationId:row.id,deviceId:row.device_id,state:row.state,tool:row.tool,
     created_at_ms:row.created_at,updated_at_ms:row.updated_at};
 }
+function personalProfile(id:string):{name:string;platform:string}|null {
+  return /^h454-win-personal-[0-9a-f]{32}$/.test(id)
+    ? {name:'H454 Windows personal Commander',platform:'win32'}
+    : /^h454-linux-personal-hermes-[0-9a-f]{32}$/.test(id)
+      ? {name:'H454 Hermes VPS personal Commander',platform:'linux'}
+      : /^h454-linux-personal-yfc-[0-9a-f]{32}$/.test(id)
+        ? {name:'H454 YFC VPS personal Commander',platform:'linux'} : null;
+}
+export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
+    ctx:InvokeContext):Promise<Record<string,unknown>> {
+  const args = inputObject(raw,['deviceId']);
+  if (!args || (args.deviceId !== undefined && (typeof args.deviceId !== 'string' ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(args.deviceId)))) return {status:'refused',reason:'invalid_arguments'};
+  const id = (args.deviceId as string|undefined) ?? hub.resolveDefault(ctx.userId);
+  if (!id) return {status:'refused',reason:'device_required'};
+  const profile = personalProfile(id), grant = store.getDevice(id), dev = hub.get(id);
+  if (!profile || !grant || grant.device_id !== id || grant.user_id !== ctx.userId || grant.paused || !dev ||
+      dev.ownerId !== ctx.userId || grant.name !== profile.name || grant.platform !== profile.platform ||
+      dev.info.deviceId !== id || dev.info.name !== profile.name || dev.info.platform !== profile.platform ||
+      !['x64','arm64'].includes(dev.info.arch) ||
+      (dev.socket as typeof dev.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== grant.token_hash)
+    return {status:'refused',reason:'device_unavailable'};
+  if (!dev.tools.some(tool=>tool.name === CONFIG_TOOL)) return {status:'refused',reason:'agent_capability_unavailable'};
+  let pending = configRequests.get(store);
+  if (!pending) { pending = new Map(); configRequests.set(store,pending); }
+  if (pending.has(id) || pending.size >= 128 || [...pending.values()].filter(owner=>owner === ctx.userId).length >= 4)
+    return {status:'refused',reason:'config_busy'};
+  pending.set(id,ctx.userId);
+  const started = Date.now(), socket = dev.socket, tokenHash = grant.token_hash;
+  try {
+    const reply = await hub.call(id,CONFIG_TOOL,{}, {timeoutMs:8000});
+    const current = store.getDevice(id), live = hub.get(id);
+    if (!current || current.user_id !== ctx.userId || current.device_id !== id || current.paused ||
+        current.token_hash !== tokenHash || current.name !== profile.name || current.platform !== profile.platform ||
+        !live || live.socket !== socket || live.ownerId !== ctx.userId)
+      return {status:'refused',reason:'device_unavailable'};
+    if (reply.isError || !Array.isArray(reply.content) || reply.content.length !== 1 ||
+        reply.content[0].type !== 'text' || typeof reply.content[0].text !== 'string' ||
+        Buffer.byteLength(reply.content[0].text,'utf8') > 128*1024 ||
+        /brc_dev_[A-Za-z0-9_-]{40,256}/.test(reply.content[0].text)) throw Error('invalid_config');
+    const body = JSON.parse(reply.content[0].text) as Record<string,unknown>;
+    if (!body || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'operations,roots,schema' ||
+        body.schema !== 'hermes-personal-config-v1' || !Array.isArray(body.roots) ||
+        body.roots.length < 1 || body.roots.length > 16 || body.roots.some(root =>
+          typeof root !== 'string' || root.length < 1 || root.length > 2048 || /[\x00-\x1f]/.test(root)) ||
+        !Array.isArray(body.operations) || body.operations.length > 100 || body.operations.some(name =>
+          typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(name))) throw Error('invalid_config');
+    store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'get_config',
+      args_hash:null,ok:1,ms:Date.now()-started,error:null});
+    return {status:'ok',deviceId:id,roots:body.roots,advertised_operations:body.operations,
+      scope:'worker_declared_not_effective_os_permissions',other_settings:'NO_DATA'};
+  } catch { return {status:'refused',reason:'config_unavailable'}; }
+  finally { pending.delete(id); }
+}
 function recover(row:Row, hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, now:number):boolean {
   const owner = ctx.userId;
   const grant = store.getDevice(row.device_id), dev = hub.get(row.device_id);
-  const profile = /^h454-win-personal-[0-9a-f]{32}$/.test(row.device_id)
-    ? {name:'H454 Windows personal Commander',platform:'win32'}
-    : /^h454-linux-personal-hermes-[0-9a-f]{32}$/.test(row.device_id)
-      ? {name:'H454 Hermes VPS personal Commander',platform:'linux'}
-      : /^h454-linux-personal-yfc-[0-9a-f]{32}$/.test(row.device_id)
-        ? {name:'H454 YFC VPS personal Commander',platform:'linux'} : null;
+  const profile = personalProfile(row.device_id);
   if (!profile || !visible(store,row,owner) || !grant || !dev || dev.ownerId !== owner ||
       grant.name !== profile.name || grant.platform !== profile.platform || dev.info.deviceId !== row.device_id ||
       dev.info.name !== profile.name || dev.info.platform !== profile.platform ||

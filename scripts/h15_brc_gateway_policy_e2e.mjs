@@ -17,7 +17,7 @@ const { DeviceHub } = await import(pathToFileURL(path.join(root, 'packages/relay
 const pinned = pinnedToolCatalog();
 const pinnedNames = new Set(pinned.map(t => t.name));
 if (!['read_file', 'write_file', 'start_process'].every(t => pinnedNames.has(t)) ||
-    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result'].some(t => pinnedNames.has(t)) ||
+    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config'].some(t => pinnedNames.has(t)) ||
     pinned.some(t => !t.inputSchema || typeof t.inputSchema !== 'object')) {
   throw Error('CHATGPT_PRE_PAIR_STABLE_TOOLS_INVALID');
 }
@@ -35,7 +35,7 @@ const device = {
   tools: [
     'get_config', 'get_recent_tool_calls', 'set_config_value',
     'send_file_transfer', 'start_process', 'read_file', 'write_file',
-    'unexpected_future_exec', 'hermes_get_cached_result'
+    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config'
   ].map((name) => ({
     name, description: name, inputSchema: { type: 'object', properties: {} },
   })),
@@ -61,7 +61,7 @@ const ctx = { userId: 'test-owner', clientId: 'test-client' };
 const listed = new Set(liveTools(hub, store, ctx.userId).tools.map((t) => t.name));
 for (const name of [
   'get_config', 'get_recent_tool_calls', 'set_config_value',
-  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result',
+  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config',
 ]) {
   if (listed.has(name) || isPermittedRemoteTool(name, {})) throw Error('UNSAFE_TOOL_ADVERTISED:' + name);
   const before = forwarded;
@@ -339,7 +339,7 @@ try {
       paused:false,name:'H454 Windows personal Commander',platform:'win32'};
     const personalDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:personalGrant.token_hash},
       info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64'},
-      tools:['write_file','hermes_get_cached_result'].map(name=>({name}))};
+      tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config'].map(name=>({name}))};
     hub.get=id=>id === personalId ? personalDevice : id === 'd-test' ? device : undefined;
     store.getDevice=id=>id === personalId ? personalGrant : id === 'd-test' ? grant : {user_id:'another-owner'};
     let writes=0, lookups=0;
@@ -349,6 +349,9 @@ try {
         lookups++;
         return {content:[{type:'text',text:JSON.stringify({status:'found',result:{content:[{type:'text',text:'RECOVERED_SYNTHETIC_RESULT'}]}})}]};
       }
+      if (name === 'hermes_inspect_personal_config')
+        return {content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+          roots:['D:\\fixture'],operations:['read_file','write_file']})}]};
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
     const lost=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:personalId}})).content[0].text);
@@ -362,6 +365,17 @@ try {
     const recovered=JSON.parse((await nextClient.callTool({name:'get_tool_result',arguments:{operationId:lost.operationId}})).content[0].text);
     if (recovered.state !== 'success' || recovered.result?.content?.[0]?.text !== 'RECOVERED_SYNTHETIC_RESULT' ||
         writes !== 1 || lookups !== 1) throw Error('OPERATION_DEVICE_RECONNECT_RESULT_FAILED');
+    if (!catalog.tools.some(tool=>tool.name === 'get_config') || catalog.tools.some(tool=>tool.name === 'hermes_inspect_personal_config'))
+      throw Error('CONFIG_PUBLIC_CATALOG_INVALID');
+    const config=await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}});
+    const configValue=JSON.parse(config.content[0].text);
+    if (config.isError || configValue.roots?.[0] !== 'D:\\fixture' ||
+        configValue.scope !== 'worker_declared_not_effective_os_permissions' || configValue.other_settings !== 'NO_DATA')
+      throw Error('PERSONAL_CONFIG_READ_FAILED');
+    const configDenied=await nextClient.callTool({name:'get_config',arguments:{deviceId:'d-test'}});
+    if (!configDenied.isError) throw Error('UNTRUSTED_CONFIG_READ_ACCEPTED');
+    const direct=await nextClient.callTool({name:'hermes_inspect_personal_config',arguments:{deviceId:personalId}});
+    if (!direct.isError) throw Error('PRIVATE_CONFIG_TOOL_EXPOSED');
   } finally { await nextClient.close(); await nextServer.close(); }
 } finally {
   await client.close();

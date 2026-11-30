@@ -45,7 +45,7 @@ type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: numb
   ms: number | null; error: string | null };
 type AuditReader = { recentAudit(userId: string, limit?: number): AuditEntry[];
   getDevice(id: string): { user_id: string; paused?: number | boolean } | undefined };
-const AUDIT_TOOLS = new Set(['start_process', 'read_process_output', 'interact_with_process',
+const AUDIT_TOOLS = new Set(['get_config', 'start_process', 'read_process_output', 'interact_with_process',
   'force_terminate', 'list_sessions', 'list_processes', 'kill_process', 'read_file',
   'read_multiple_files', 'write_file', 'write_pdf', 'create_directory', 'list_directory',
   'move_file', 'get_file_info', 'edit_block', 'start_search', 'get_more_search_results',

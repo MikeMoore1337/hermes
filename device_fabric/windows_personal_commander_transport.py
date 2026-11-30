@@ -32,6 +32,10 @@ PROCESS_LIST_TOOLS = ALIASED_TOOLS | {"list_processes"}
 PROCESS_LIST_IMPORT_TOOLS = ALIASED_IMPORT_TOOLS | {"list_processes"}
 VPS_REGISTRATION_TOOL = "connect_original_vps_project"
 WINDOWS_REGISTRATION_TOOL = "connect_original_windows_project"
+CONFIG_TOOL = "hermes_inspect_personal_config"
+CONFIG_SCHEMA = {"name": CONFIG_TOOL,
+                 "description": "Internal read of this worker's declared local scope.",
+                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}
 RECOVERY_TOOL = "hermes_get_cached_result"
 RECOVERY_SCHEMA = {"name": RECOVERY_TOOL,
                    "description": "Internal owner-bound read of a recent operation result; never re-executes it.",
@@ -145,7 +149,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 connector: Callable[..., Any], dispatch: Callable[[str, dict], dict],
                 is_active: Callable[[], bool], claim_call: Callable[[str], bool],
                 target: str = 'windows', reload_pending: Callable[[], bool] | None = None,
-                result_cache: PersonalResultCache | None = None) -> str:
+                result_cache: PersonalResultCache | None = None,
+                config_roots: tuple[str, ...] | None = None) -> str:
     """Run one authenticated session with durable pre-dispatch call claims.
 
     The owner-status callback, local target and claim journal must be
@@ -178,6 +183,12 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
             if not isinstance(result_cache, PersonalResultCache):
                 raise ValueError()
             allowed_tool_sets += tuple(group | {RECOVERY_TOOL} for group in allowed_tool_sets)
+        if config_roots is not None:
+            if (type(config_roots) is not tuple or not 1 <= len(config_roots) <= 16 or
+                    any(type(root) is not str or not 1 <= len(root) <= 2048 or
+                        any(ord(char) < 32 for char in root) for root in config_roots)):
+                raise ValueError()
+            allowed_tool_sets += tuple(group | {CONFIG_TOOL} for group in allowed_tool_sets)
         if (arch not in ('x64', 'arm64') or type(device_id) is not str or pattern.fullmatch(device_id) is None
             or type(bearer) is not str or TOKEN.fullmatch(bearer) is None
             or type(tools) is not list
@@ -236,7 +247,14 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     raise ValueError()
                 seen.add(ident)
                 _active(is_active)
-                if name == RECOVERY_TOOL:
+                if name == CONFIG_TOOL:
+                    if config_roots is None or args:
+                        raise ValueError()
+                    body = {'schema': 'hermes-personal-config-v1', 'roots': list(config_roots),
+                            'operations': sorted(tool['name'] for tool in tools
+                                                 if tool['name'] not in (CONFIG_TOOL, RECOVERY_TOOL))}
+                    result = {'content': [{'type': 'text', 'text': json.dumps(body, ensure_ascii=True, separators=(',', ':'))}]}
+                elif name == RECOVERY_TOOL:
                     if (result_cache is None or set(args) != {'operationId'} or
                             type(args.get('operationId')) is not str or OPERATION_ID.fullmatch(args['operationId']) is None):
                         raise ValueError()
@@ -252,7 +270,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 if len(raw.encode("ascii")) > MAX_FRAME or bearer in raw:
                     raise ValueError()
                 client = message.get('client')
-                if (result_cache is not None and name != RECOVERY_TOOL and type(client) is dict
+                if (result_cache is not None and name not in (RECOVERY_TOOL, CONFIG_TOOL) and type(client) is dict
                         and client.get('version') == RECOVERABLE_CALL_VERSION):
                     result_cache.record(ident, result)
                 _active(is_active)

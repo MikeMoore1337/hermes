@@ -33,6 +33,33 @@ class Socket:
 
 
 class PersonalTransportTests(unittest.TestCase):
+    def test_config_snapshot_reports_only_declared_roots_and_tools(self):
+        socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,'args':{}}])
+        dispatched, claims = [], []
+        roots = (r'D:\Pet-projects\fixture',)
+        self.assertEqual(transport.run_session(device_id=DEVICE,bearer=TOKEN,
+            tools=TOOLS + [transport.CONFIG_SCHEMA], connector=lambda *_a,**_k:socket,
+            dispatch=lambda *args:dispatched.append(args), is_active=lambda:True,
+            claim_call=lambda ident:claims.append(ident) or True, config_roots=roots), 'idle_timeout')
+        body = json.loads(socket.sent[-1]['result']['content'][0]['text'])
+        self.assertEqual(body['roots'],list(roots))
+        self.assertEqual(set(body['operations']),{tool['name'] for tool in TOOLS})
+        self.assertEqual(claims,['inspect-1'])
+        self.assertEqual(dispatched,[])
+        self.assertNotIn(TOKEN,json.dumps(body))
+
+    def test_config_snapshot_rejects_untrusted_fields_and_empty_scope(self):
+        socket = Socket([WELCOME, {'type':'call','id':'inspect-1','tool':transport.CONFIG_TOOL,
+                                    'args':{'includeSecrets':True}}])
+        with self.assertRaises(transport.PersonalTransportDenied):
+            transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.CONFIG_SCHEMA],
+                connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[]},
+                is_active=lambda:True,claim_call=lambda _:True,config_roots=(r'D:\Pet-projects\fixture',))
+        with self.assertRaises(transport.PersonalTransportDenied):
+            transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS + [transport.CONFIG_SCHEMA],
+                connector=lambda *_a,**_k:socket,dispatch=lambda *_:{'content':[]},
+                is_active=lambda:True,claim_call=lambda _:True,config_roots=())
+
     def test_result_survives_lost_send_and_reconnect_without_reexecution(self):
         class LostResultSocket(Socket):
             def send(self, data):

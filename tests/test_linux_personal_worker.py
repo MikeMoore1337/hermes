@@ -86,7 +86,8 @@ class LinuxPersonalWorkerTests(unittest.TestCase):
         self.assertEqual(events[0], ('bridge', ['/workspace']))
         self.assertEqual(events[1][1], 'yfc-vps')
         self.assertEqual({tool['name'] for tool in events[1][2]},
-                         {'fixture', 'force_terminate', 'kill_process', 'list_processes', 'hermes_get_cached_result'})
+                         {'fixture', 'force_terminate', 'kill_process', 'list_processes', 'hermes_get_cached_result',
+                          'hermes_inspect_personal_config'})
         self.assertEqual(events[2], ('close',))
 
     def test_unverified_bundle_never_starts_project_process(self):

@@ -45,6 +45,11 @@ apply. No result body is written to the replay journal or SQLite.
 entries for currently owned devices; it is not the operation result store.
 `get_usage_stats` can report the age of an owner's current relay connection;
 this is a connection snapshot, not responsiveness or historical uptime.
+`get_config` reads the connected personal worker's declared project roots and
+advertised operations after owner, grant and socket checks. These declarations
+do not prove the effective OS permissions. Shell settings, resource limits and
+other configuration are reported as `NO_DATA`; this read does not change them.
+An older agent without the internal read capability returns unavailable.
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. They do not diagnose a device or send data to a
 third-party support service.
