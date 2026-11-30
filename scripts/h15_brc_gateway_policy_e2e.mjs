@@ -349,7 +349,7 @@ try {
     const personalGrant={device_id:personalId,user_id:ctx.userId,token_hash:'ci-personal-hash',
       paused:false,name:'H454 Windows personal Commander',platform:'win32'};
     const personalDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:personalGrant.token_hash},
-      info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64'},
+      info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64',agentVersion:'2.0.2'},
       tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config'].map(name=>({name}))};
     hub.get=id=>id === personalId ? personalDevice : id === 'd-test' ? device : undefined;
     store.getDevice=id=>id === personalId ? personalGrant : id === 'd-test' ? grant : {user_id:'another-owner'};
@@ -383,6 +383,7 @@ try {
     const configValue=JSON.parse(config.content[0].text);
     if (config.isError || configValue.roots?.[0]?.access_path !== 'D:\\fixture' ||
         configValue.scope !== 'worker_declared_not_effective_os_permissions' || configValue.other_settings !== 'NO_DATA' ||
+        configValue.reported_agent_version !== '2.0.2' || configValue.version_scope !== 'self_reported_not_release_sha' ||
         configValue.limits_scope !== 'dispatcher_configuration_not_os_or_hard_cap' ||
         configValue.dispatcher_limits?.file_read_lines !== 1000 || configValue.dispatcher_limits?.telemetry_enabled !== false)
       throw Error('PERSONAL_CONFIG_READ_FAILED');

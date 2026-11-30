@@ -55,6 +55,7 @@ do not prove the effective OS permissions. The read and write line limits and
 telemetry flag are read from the local dispatcher. These values are dispatcher
 settings, not proof of hard enforcement or OS resource ceilings. Shell settings, OS resource
 limits and other configuration are reported as `NO_DATA`. This read changes no settings.
+The agent version is self-reported and is not evidence of the installed release SHA.
 An older agent without the internal read capability returns unavailable.
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. An article can include an owner-scoped relay snapshot:

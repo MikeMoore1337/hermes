@@ -164,7 +164,11 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
     }
     store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'get_config',
       args_hash:null,ok:1,ms:Date.now()-started,error:null});
-    return {status:'ok',deviceId:id,roots:body.roots,advertised_operations:body.operations,
+    const reportedVersion = typeof live.info.agentVersion === 'string' &&
+      /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(live.info.agentVersion)
+      ? live.info.agentVersion : null;
+    return {status:'ok',deviceId:id,reported_agent_version:reportedVersion,
+      version_scope:'self_reported_not_release_sha',roots:body.roots,advertised_operations:body.operations,
       dispatcher_limits:body.limits ?? 'NO_DATA',
       limits_scope:'dispatcher_configuration_not_os_or_hard_cap',
       scope:'worker_declared_not_effective_os_permissions',other_settings:'NO_DATA'};
