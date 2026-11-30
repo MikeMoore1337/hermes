@@ -128,11 +128,12 @@ of silently choosing a sandbox. An offline personal device is not searched;
 an explicit device-qualified name can select among available devices. Use
 `<project>-sandbox` (for example `fh-sandbox`) to select the existing
 sandbox intentionally. Existing clients that relied on an unqualified name
-selecting a sandbox must use that suffix. A resolved Linux personal root also gets
-a bounded read-only Git metadata probe when `/usr/bin/python3` and `/usr/bin/git`
-are available inside the existing confinement. Windows Git probing remains
-unavailable until a trusted interpreter can be verified inside its isolation;
-the relay never searches the project directory or PATH for one. The Linux probe
+selecting a sandbox must use that suffix. A resolved personal root also gets
+a bounded read-only Git metadata probe inside the existing confinement when
+its fixed system executables are available: `/usr/bin/python3` and `/usr/bin/git`
+on Linux, system PowerShell without profiles and Git under Program Files on
+Windows. The relay never searches the project directory or PATH for them and
+does not use a Python launcher or install a runtime. The probe
 reports a public HTTPS GitHub origin only when present in local Git config,
 plus the current branch and HEAD; unsafe or credential-bearing origins are
 redacted. Global Git URL rewrites are not applied. Missing tools, Git trust

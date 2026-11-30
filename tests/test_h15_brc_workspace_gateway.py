@@ -210,8 +210,10 @@ const unsafeBranch=await api.addPersonalGitObservation(gitResolvedFixture,[linux
 assert.equal(unsafeBranch.git_metadata_status,'unavailable');
 const spoof=await api.addPersonalGitObservation({...gitResolvedFixture,deviceId:'another-device'},[linuxPersonal],gitInvoke);
 assert.equal(spoof.git_metadata_status,'unavailable'); assert.equal(gitCalls.length,1);
-const windowsUnavailable=await api.addPersonalGitObservation({...gitResolvedFixture,root:'D:\\\\Pet-projects\\\\financial-horizon',deviceId:personal.deviceId},[personal],gitInvoke);
-assert.equal(windowsUnavailable.git_metadata_status,'unavailable'); assert.equal(gitCalls.length,1);
+const windowsObserved=await api.addPersonalGitObservation({...gitResolvedFixture,root:'D:\\\\Pet-projects\\\\financial-horizon',deviceId:personal.deviceId},[personal],gitInvoke);
+assert.equal(windowsObserved.git_metadata_status,'observed_not_attested'); assert.equal(gitCalls.length,2);
+assert.ok(gitCalls[1].args.command.startsWith('"C:\\\\Windows\\\\System32\\\\WindowsPowerShell'));
+assert.ok(gitCalls[1].args.command.length<=4096);
 let personalCalls=[];
 const personalInfo=async(tool,args)=>{personalCalls.push({tool,args});return {ok:true,result:{content:[{type:'text',text:'size: 0\\nisDirectory: true\\nisFile: false'}]}}};
 for (const [project,expected] of [['hermes windows','hermes-windows-original'],['yfc-windows','yfc-windows-original']]) {

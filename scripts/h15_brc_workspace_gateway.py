@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 import base64
+import gzip
 import json
 from pathlib import Path
 import sys
@@ -140,7 +141,7 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     operation_code = operation_file.read_text(encoding="utf-8")
     if any(operation_code.count(marker) != 1 for marker in ("export const OPERATION_TOOLS", "export function operationAction")):
         raise AuditError("operation_template_drift")
-    if any(template.count(marker) != 1 for marker in ("__HERMES_CATALOG__", "__HERMES_DEVICE_NAME__", "__HERMES_SANDBOX_HELPER__", "__HERMES_PERSONAL_GIT_HELPER__")):
+    if any(template.count(marker) != 1 for marker in ("__HERMES_CATALOG__", "__HERMES_DEVICE_NAME__", "__HERMES_SANDBOX_HELPER__", "__HERMES_PERSONAL_GIT_HELPER__", "__HERMES_WINDOWS_GIT_HELPER__")):
         raise AuditError("workspace_template_drift")
     helper_file = Path(__file__).resolve().parents[1] / "scripts/h15_sandbox_projects.py"
     if helper_file.is_symlink() or not helper_file.is_file() or helper_file.stat().st_size > 20000:
@@ -151,6 +152,10 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
         raise AuditError("unsafe_personal_git_helper")
     # The Windows terminal broker enforces a 4096-character command limit.
     git_helper = base64.b64encode(zlib.compress(git_helper_file.read_bytes(), 9)).decode('ascii')
+    windows_git_file = Path(__file__).resolve().parents[1] / "scripts/h1063_personal_git_windows.ps1"
+    if windows_git_file.is_symlink() or not windows_git_file.is_file() or windows_git_file.stat().st_size > 10000:
+        raise AuditError("unsafe_windows_git_helper")
+    windows_git_helper = base64.b64encode(gzip.compress(windows_git_file.read_bytes(), compresslevel=9, mtime=0)).decode('ascii')
     rows = [{"name": x["name"], "aliases": x["aliases"], "branch": x["branch"],
              "root": cfg["workspace_root"] + "/" + x["name"],
              "origin": "https://github.com/MikeMoore1337/" + x["repository"] + ".git"}
@@ -159,6 +164,7 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     code = code.replace("__HERMES_DEVICE_NAME__", json.dumps(cfg["device_name"], ensure_ascii=True))
     code = code.replace("__HERMES_SANDBOX_HELPER__", json.dumps(helper))
     code = code.replace("__HERMES_PERSONAL_GIT_HELPER__", json.dumps(git_helper))
+    code = code.replace("__HERMES_WINDOWS_GIT_HELPER__", json.dumps(windows_git_helper))
     patched = (original.replace(IMP, IMP + "\n" + NEWIMP + "\n" + SUPPORT_IMPORT + "\n" + OPERATION_IMPORT)
                .replace(LIST, NEWLIST).replace(CALL, NEWCALL + CALL))
     if patched == original or patched.count("name === 'resolve_workspace'") != 7:

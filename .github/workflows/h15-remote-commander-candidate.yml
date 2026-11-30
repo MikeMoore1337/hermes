@@ -9,6 +9,7 @@ on:
     paths:
       - scripts/h15_brc_apply_policy_patch.py
       - scripts/h1063_personal_git_inspect.py
+      - scripts/h1063_personal_git_windows.ps1
       - tests/test_h1063_personal_git_inspect.py
       - scripts/h454_terminal_supervisor.py
       - scripts/h454_terminal_supervisor.pl
@@ -226,6 +227,7 @@ on:
       - deploy/h15/workspace-registry.json
       - tests/test_h15_brc_workspace_gateway.py
       - scripts/h1063_personal_git_inspect.py
+      - scripts/h1063_personal_git_windows.ps1
       - tests/test_h1063_personal_git_inspect.py
       - scripts/h15_brc_harden_reconnect.py
       - scripts/h15_brc_reconnect_socket_e2e.mjs

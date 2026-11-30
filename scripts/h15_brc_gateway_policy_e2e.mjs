@@ -420,8 +420,13 @@ try {
     store.listDevices=()=>[personalGrant];
     personalDevice.tools.push({name:'start_process'},{name:'get_file_info'});
     const projectCalls=[];
+    const syntheticGit={schema:1,status:'observed',head:'c'.repeat(40),branch:'main',detached:false,
+      origin:'https://github.com/example/project.git',origin_status:'public_https'};
     hub.call=async (_id,name,args)=>{
       projectCalls.push({name,args});
+      if (name==='start_process' && args.command.startsWith('"C:\\Windows\\System32\\WindowsPowerShell'))
+        return {content:[{type:'text',text:'Process 42 exited with code 0\nH1063_GIT_METADATA='+
+          Buffer.from(JSON.stringify(syntheticGit)).toString('base64')+'\n'}]};
       if (name==='start_process') return {content:[{type:'text',text:
         'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=safe.directory\nGIT_CONFIG_VALUE_0=D:/Pet-projects/yfc-dev\n'+
         'GIT_CONFIG_KEY_1=safe.directory\nGIT_CONFIG_VALUE_1=D:/Pet-projects/financial-horizon\n'}]};
@@ -432,20 +437,18 @@ try {
     const project=JSON.parse(resolved.content[0].text);
     if (resolved.isError || project.scope!=='native-personal' ||
         project.root!=='D:\\Pet-projects\\financial-horizon' || project.git_verified!==false ||
-        project.git_metadata_status!=='unavailable' ||
+        project.git_metadata_status!=='observed_not_attested' || project.head!==syntheticGit.head ||
         project.verification_required_before_write!==true ||
-        projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info')
+        projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info,start_process')
       throw Error('PERSONAL_FIRST_PROJECT_ROUTING_FAILED');
     // Linux uses fixed OS-managed Python/Git paths and returns only sanitized
-    // metadata. The Windows route intentionally does not launch a probe.
+    // metadata. Both paths remain inside their existing device confinement.
     const vpsId='h454-linux-personal-hermes-'+'c'.repeat(32);
     const vpsGrant={device_id:vpsId,user_id:ctx.userId,token_hash:'ci-vps-hash',paused:false,
       name:'H454 Hermes VPS personal Commander',platform:'linux'};
     const vpsDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:vpsGrant.token_hash},
       info:{deviceId:vpsId,name:vpsGrant.name,platform:'linux',arch:'x64',agentVersion:'2.0.2'},
       tools:['start_process','get_file_info'].map(name=>({name}))};
-    const syntheticGit={schema:1,status:'observed',head:'c'.repeat(40),branch:'main',detached:false,
-      origin:'https://github.com/example/project.git',origin_status:'public_https'};
     const priorGet=hub.get, priorDevice=store.getDevice;
     hub.get=id=>id===vpsId?vpsDevice:priorGet(id);
     store.getDevice=id=>id===vpsId?vpsGrant:priorDevice(id);
@@ -466,6 +469,9 @@ try {
     store.listDevices=()=>[personalGrant]; hub.list=()=>[{deviceId:personalId}];
     hub.call=async (_id,name,args)=>{
       projectCalls.push({name,args});
+      if (name==='start_process' && args.command.startsWith('"C:\\Windows\\System32\\WindowsPowerShell'))
+        return {content:[{type:'text',text:'Process 42 exited with code 0\nH1063_GIT_METADATA='+
+          Buffer.from(JSON.stringify(syntheticGit)).toString('base64')+'\n'}]};
       if (name==='start_process') return {content:[{type:'text',text:
         'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=safe.directory\nGIT_CONFIG_VALUE_0=D:/Pet-projects/yfc-dev\n'+
         'GIT_CONFIG_KEY_1=safe.directory\nGIT_CONFIG_VALUE_1=D:/Pet-projects/financial-horizon\n'}]};

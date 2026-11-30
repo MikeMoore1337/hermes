@@ -30,6 +30,7 @@ const VPS_WORKSPACES = [
 const WORKSPACES: Workspace[] = __HERMES_CATALOG__;
 const SANDBOX_HELPER = __HERMES_SANDBOX_HELPER__;
 const PERSONAL_GIT_HELPER = __HERMES_PERSONAL_GIT_HELPER__;
+const WINDOWS_GIT_HELPER = __HERMES_WINDOWS_GIT_HELPER__;
 const ID = /^[A-Za-z0-9_-]{8,128}$/;
 const PROJECT_NAME = /^[a-z][a-z0-9-]{1,79}$/;
 export const RECENT_CALLS_TOOL = {
@@ -491,17 +492,20 @@ export async function addPersonalGitObservation(result:Record<string,unknown>, d
         typeof result.root !== 'string' || typeof result.deviceId !== 'string') return unavailable;
     const target=personalTargets(devices).find(item=>item.device.deviceId===result.deviceId);
     if (!target) return unavailable;
-    // An executable selected through Windows PATH or a launcher can be
-    // project-controlled or perform an install. Fail closed until the worker
-    // supplies an independently verified interpreter inside its isolation.
-    if (target.kind==='windows') return unavailable;
     const root=result.root;
     if (/[\x00-\x1f\x7f]/.test(root)) return unavailable;
-    if (root !== '/workspace' && !/^\/projects\/[a-z][a-z0-9-]{0,63}$/.test(root)) return unavailable;
+    if (target.kind==='windows') {
+      if (windowsOriginalRoot(root.replace(/\\/g,'/'))?.toLowerCase() !== root.toLowerCase()) return unavailable;
+    } else if (root !== '/workspace' && !/^\/projects\/[a-z][a-z0-9-]{0,63}$/.test(root)) return unavailable;
     const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(root)));
     if (encoded.length>6000) return unavailable;
     const source=`import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('${PERSONAL_GIT_HELPER}')),'h1063','exec'))`;
-    const command=`/usr/bin/python3 -I -c "${source}" ${encoded}`;
+    const windowsSource=`$b=[Convert]::FromBase64String('${WINDOWS_GIT_HELPER}');$m=New-Object IO.MemoryStream(,$b);`+
+      `$g=New-Object IO.Compression.GZipStream($m,[IO.Compression.CompressionMode]::Decompress);`+
+      `$r=New-Object IO.StreamReader($g,[Text.Encoding]::UTF8);& ([ScriptBlock]::Create($r.ReadToEnd())) '${encoded}'`;
+    const command=target.kind==='windows'
+      ? `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "${windowsSource}"`
+      : `/usr/bin/python3 -I -c "${source}" ${encoded}`;
     if (command.length>4096) return unavailable;
     const reply=await invoke('start_process',{deviceId:result.deviceId,command,timeout_ms:20000});
     const outer=reply as {ok?:unknown;result?:{isError?:unknown;content?:unknown}};
