@@ -35,7 +35,7 @@ export const OPERATION_TOOLS = [
     inputSchema:properties({deviceId:{type:'string',maxLength:128}})},
   {name:'start_remote_tool_call',description:'Start an approved remote tool once using a previously reserved operation ID. Reusing an ID never starts another call.',
     inputSchema:{...properties({operationId,tool:{type:'string',maxLength:64},arguments:{type:'object'}}),required:['operationId','tool','arguments']}},
-  {name:'get_tool_result',description:'Get the state and, briefly, the result of an owned remote operation. An unknown or expired result must not be retried automatically.',
+  {name:'get_tool_result',description:'Get the state and, briefly, the result of an owned remote operation. Running means dispatch was initiated, not that device execution was confirmed. Success reflects the device response. An unknown or expired result must not be retried automatically.',
     inputSchema:{...properties({operationId}),required:['operationId']},annotations:{readOnlyHint:true}},
   {name:'list_remote_tool_calls',description:'List recent operations for currently owned devices; arguments and results are excluded.',
     inputSchema:properties({limit:{type:'integer',minimum:1,maximum:100}}),annotations:{readOnlyHint:true}},

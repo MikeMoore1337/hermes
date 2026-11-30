@@ -9,6 +9,9 @@ use `get_tool_result` or `list_remote_tool_calls` after a client disconnect.
 The reserved ID is passed through the relay to the device's existing replay
 protection. An operation can be cancelled only before it starts. A started,
 interrupted or expired operation must not be repeated automatically.
+`running` means dispatch was initiated; it does not attest that the device
+has started execution. `success` reflects the device response, not an
+independent verification of any filesystem or process effect.
 
 The existing relay SQLite database gains a `hermes_remote_calls` metadata
 table when the operation tools are first used. It contains no arguments or
