@@ -133,7 +133,8 @@ const auditRows=[
  {device_id:'mine',tool:'write_file',ts:17,ok:0,ms:8,error:'RESULT_UNKNOWN_DO_NOT_RETRY'},
 ];
 const auditStore={recentAudit:(user,limit)=>{assert.equal(user,'owner');assert.equal(limit,100);return auditRows},
- getDevice:id=>id==='mine'?{user_id:'owner'}:id==='transferred'?{user_id:'another'}:undefined};
+ getDevice:id=>id==='mine'?{user_id:'owner'}:id==='transferred'?{user_id:'another'}:undefined,
+ getUser:id=>id==='owner'?{id,username:'owner-name',password_hash:'SECRET_PASSWORD_HASH'}:undefined};
 const recent=api.recentToolCalls({},auditStore,'owner');
 assert.equal(recent.status,'ok'); assert.equal(recent.entries.length,3);
 assert.equal(recent.operation_result_available,false);
@@ -141,6 +142,13 @@ assert.equal(recent.entries[0].error_category,'CALL_TIMEOUT');
 assert.equal(recent.entries[0].status,'unknown');
 assert.equal(recent.entries[1].tool,'other'); assert.equal(recent.entries[1].error_category,'OTHER');
 assert.equal(recent.entries[2].status,'unknown');
+const stats=api.usageSnapshot({},auditStore,'owner',[{online:true,paused:false},{online:true,paused:true}]);
+assert.deepEqual(stats.calls,{total:3,success:0,error:1,unknown:2});
+assert.equal(stats.availability.online,1); assert.equal(stats.availability.uptime,'NO_DATA');
+assert.equal(stats.model_quota,'NOT_MEASURED');
+const identity=api.viewerIdentity({},auditStore,'owner');
+assert.equal(identity.user.username,'owner-name'); assert.ok(!JSON.stringify(identity).includes('SECRET_'));
+assert.equal(api.viewerIdentity({extra:'SECRET'},auditStore,'owner').reason,'invalid_arguments');
 assert.ok(!JSON.stringify(recent).includes('SECRET_'));
 assert.equal(api.recentToolCalls({deviceId:'transferred'},auditStore,'owner').reason,'device_unavailable');
 assert.equal(api.recentToolCalls({deviceId:'mine',limit:1},auditStore,'owner').entries.length,1);

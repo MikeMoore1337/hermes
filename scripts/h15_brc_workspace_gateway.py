@@ -12,11 +12,11 @@ BASE = Path("packages/relay/src/mcp")
 IMP = "import { pinnedToolCatalog } from './hermes-tool-catalog.js';"
 LIST = "      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) }))] };"
 CALL = "    const out = await invokeTool(hub, store, ctx, name, args as Record<string, unknown> | undefined);"
-NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
+NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, OBSERVABILITY_TOOLS, usageSnapshot, viewerIdentity, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
 SUPPORT_IMPORT = "import { SUPPORT_TOOLS, supportAction } from './hermes-support.js';"
 OPERATION_IMPORT = "import { OPERATION_TOOLS, operationAction } from './hermes-operations.js';"
 NEWLIST = ("      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) })),\n"
-           "      RECENT_CALLS_TOOL, ...SUPPORT_TOOLS, ...OPERATION_TOOLS,\n"
+           "      RECENT_CALLS_TOOL, ...OBSERVABILITY_TOOLS, ...SUPPORT_TOOLS, ...OPERATION_TOOLS,\n"
            "      LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL] };")
 NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' || name === 'connect_sandbox_project' || name === 'import_public_project' || name === 'connect_original_vps_project' || name === 'connect_original_windows_project') {
       // Owner-authenticated relay only; never dispatch these tools to an agent.
@@ -50,6 +50,13 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
       let result: Record<string, unknown>;
       try { result = recentToolCalls(args ?? {}, store, ctx.userId); }
       catch { result = {status:'refused', reason:'history_unavailable'}; }
+      return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
+    }
+    if (name === 'get_usage_stats' || name === 'who_am_i') {
+      let result: Record<string, unknown>;
+      try { result = name === 'who_am_i' ? viewerIdentity(args ?? {}, store, ctx.userId)
+        : usageSnapshot(args ?? {}, store, ctx.userId, listUserDevices(hub, store, ctx.userId)); }
+      catch { result = {status:'refused', reason:'observability_unavailable'}; }
       return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
     }
     if (name === 'search_remote_support' || name === 'read_remote_support_article' || name === 'report_remote_support_outcome') {

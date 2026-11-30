@@ -16,6 +16,8 @@ tool result bodies. At most 256 operation records are accepted; inactive
 records older than 24 hours are removed opportunistically. The result body is
 held only in relay process memory for at most 15 minutes and at most 64 KiB
 per operation; an oversized or expired result is explicitly unavailable.
+Input arguments are limited to 128 KiB, with at most four running calls per
+device; a busy refusal leaves the reserved operation waiting and unexecuted.
 Relay restart drops cached bodies and marks in-flight calls `unknown`. These
 limits are not ChatGPT or Codex quotas. A deployment requires the separate
 exact-SHA approval, database backup/migration review and rollback plan.

@@ -80,6 +80,34 @@ export function recentToolCalls(args: unknown, store: AuditReader, userId: strin
     }));
   return {status:'ok', entries, scope:'latest_100_owner_audit_entries', operation_result_available:false};
 }
+export const OBSERVABILITY_TOOLS = [
+  {name:'get_usage_stats', description:'Summarize up to 100 recent owner audit entries and the current device snapshot. This is not a ChatGPT or Codex quota.',
+    inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
+  {name:'who_am_i', description:'Show the currently authenticated relay identity and the limits of permission discovery.',
+    inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
+];
+export function usageSnapshot(args:unknown, store:AuditReader, userId:string, devices:Device[]):Record<string,unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
+    return {status:'refused',reason:'invalid_arguments'};
+  const recent = recentToolCalls({limit:100},store,userId);
+  const entries = recent.entries as {status:string}[];
+  return {status:'ok',audit_scope:'current_device_entries_from_latest_100_owner_audit_entries',
+    calls:{total:entries.length,success:entries.filter(e=>e.status==='success').length,
+      error:entries.filter(e=>e.status==='error').length,unknown:entries.filter(e=>e.status==='unknown').length},
+    availability:{observed_at_ms:Date.now(),paired:devices.length,
+      online:devices.filter(d=>d.online===true && d.paused!==true).length,
+      paused:devices.filter(d=>d.paused===true).length,uptime:'NO_DATA'},
+    model_quota:'NOT_MEASURED'};
+}
+export function viewerIdentity(args:unknown, store:{getUser(id:string):{id:string;username:string}|undefined}, userId:string):Record<string,unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
+    return {status:'refused',reason:'invalid_arguments'};
+  const user = store.getUser(userId);
+  if (!user || user.id !== userId || typeof user.username !== 'string' || user.username.length > 200)
+    return {status:'refused',reason:'identity_unavailable'};
+  return {status:'ok',user:{id:user.id,username:user.username},
+    permissions:'Device grants, relay policy and OS permissions are checked separately per call; effective OS permissions are not verified here.'};
+}
 export const LIST_WORKSPACES_TOOL = {
   name: 'list_workspaces',
   description: 'List approved workspaces and actual device connectivity. Discovery runs short read-only terminal commands. Does not verify Git.',

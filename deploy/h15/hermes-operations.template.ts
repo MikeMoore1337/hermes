@@ -11,7 +11,8 @@ const RESULT_MS = 15 * 60 * 1000;
 const RUN_MS = 120_000;
 const MAX_RECORDS = 256;
 const MAX_RESULT_BYTES = 64 * 1024;
-const MAX_ARGS_BYTES = 64 * 1024;
+const MAX_ARGS_BYTES = 128 * 1024;
+const MAX_RUNNING_PER_DEVICE = 4;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 type Row = {id:string; owner_id:string; device_id:string; grant_hash:string;
   state:string; tool:string|null; created_at:number; updated_at:number};
@@ -140,9 +141,21 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
   } catch { return {status:'refused',reason:'invalid_arguments'}; }
   if (!callArgs || typeof callArgs !== 'object' || Array.isArray(callArgs) || Object.hasOwn(callArgs,'deviceId') ||
       !isPermittedRemoteTool(args.tool,{...callArgs,deviceId:row.device_id})) return {status:'refused',reason:'invalid_arguments'};
-  const changed = store.db.prepare("UPDATE hermes_remote_calls SET state='running',tool=?,updated_at=? WHERE id=? AND owner_id=? AND state='waiting'")
-    .run(args.tool,now,id,ctx.userId);
-  if (changed.changes !== 1) return {status:'refused',reason:'operation_already_started_or_finished_do_not_retry'};
+  store.db.exec('BEGIN IMMEDIATE');
+  try {
+    const current = get(store,id);
+    if (!visible(store,current,ctx.userId) || current.state !== 'waiting') {
+      store.db.exec('ROLLBACK');
+      return {status:'refused',reason:'operation_already_started_or_finished_do_not_retry'};
+    }
+    const running = store.db.prepare("SELECT count(*) AS n FROM hermes_remote_calls WHERE device_id=? AND state='running'")
+      .get(row.device_id) as {n:number};
+    if (running.n >= MAX_RUNNING_PER_DEVICE) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_device_busy'}; }
+    const changed = store.db.prepare("UPDATE hermes_remote_calls SET state='running',tool=?,updated_at=? WHERE id=? AND owner_id=? AND state='waiting'")
+      .run(args.tool,now,id,ctx.userId);
+    if (changed.changes !== 1) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_already_started_or_finished_do_not_retry'}; }
+    store.db.exec('COMMIT');
+  } catch { store.db.exec('ROLLBACK'); throw Error('operation_store_unavailable'); }
   const tool = args.tool;
   const principal = {userId:ctx.userId,clientId:ctx.clientId};
   void Promise.resolve().then(() => invoke(hub,store,principal,tool,{...callArgs,deviceId:row.device_id},

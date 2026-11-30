@@ -244,6 +244,8 @@ store.recentAudit = (user, limit) => {
           {device_id:'d-foreign',tool:'read_file',ts:122,ok:1,ms:5,error:null}];
 };
 store.getDevice = id => id === 'd-test' ? grant : {user_id:'another-owner'};
+store.listDevices = () => [grant];
+store.getUser = id => ({id,username:'fixture-owner',password_hash:syntheticSecret});
 const server = createMcpServer(hub, store, ctx, 'fixture');
 const client = new Client({name:'fixture',version:'1'});
 const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -258,6 +260,16 @@ try {
   const foreign = await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-foreign'}});
   if (!foreign.isError || JSON.parse(foreign.content[0].text).reason !== 'device_unavailable')
     throw Error('AUDIT_TOOL_FOREIGN_DEVICE_EXPOSED');
+  for (const name of ['get_usage_stats','who_am_i'])
+    if (!catalog.tools.some(tool => tool.name === name)) throw Error('OBSERVABILITY_TOOL_NOT_ADVERTISED');
+  const stats = await client.callTool({name:'get_usage_stats',arguments:{}});
+  const snapshot = JSON.parse(stats.content[0].text);
+  if (stats.isError || snapshot.calls.total !== 1 || snapshot.calls.unknown !== 1 ||
+      snapshot.availability.uptime !== 'NO_DATA' || snapshot.model_quota !== 'NOT_MEASURED')
+    throw Error('USAGE_STATS_SCOPE_INVALID');
+  const identity = await client.callTool({name:'who_am_i',arguments:{}});
+  if (identity.isError || JSON.parse(identity.content[0].text).user.username !== 'fixture-owner' ||
+      JSON.stringify(identity).includes(syntheticSecret)) throw Error('IDENTITY_DISCLOSURE_INVALID');
   for (const name of ['search_remote_support','read_remote_support_article','report_remote_support_outcome'])
     if (!catalog.tools.some(tool => tool.name === name)) throw Error('SUPPORT_TOOL_NOT_ADVERTISED');
   const search = await client.callTool({name:'search_remote_support',arguments:{query:'устройство отключилось'}});
@@ -322,6 +334,7 @@ try {
   store.db.close();
 }
 console.log('HERMES_BRC_OWNER_SCOPED_RECENT_CALLS_MCP=PASS');
+console.log('HERMES_BRC_SCOPED_USAGE_AND_IDENTITY_MCP=PASS');
 console.log('HERMES_BRC_LOCAL_SUPPORT_MCP=PASS');
 console.log('HERMES_BRC_BOUNDED_OPERATION_MCP=PASS');
 

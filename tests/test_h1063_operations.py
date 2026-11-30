@@ -104,6 +104,29 @@ restarted.operationAction('start_remote_tool_call',{operationId:large.operationI
 await new Promise(resolve=>setImmediate(resolve));
 const largeResult=restarted.operationAction('get_tool_result',{operationId:large.operationId},hub,store,ctx,invoke);
 assert.equal(largeResult.state,'success'); assert.equal(largeResult.result_available,false);
+const completions=[];
+const slow=()=>new Promise(resolve=>completions.push(resolve));
+for(let i=0;i<4;i++) {
+ const op=restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,slow);
+ const run=restarted.operationAction('start_remote_tool_call',{operationId:op.operationId,tool:'write_file',arguments:{}},hub,store,ctx,slow);
+ assert.equal(run.state,'running');
+}
+const fifth=restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,slow);
+const fifthArgs={operationId:fifth.operationId,tool:'write_file',arguments:{}};
+assert.equal(restarted.operationAction('start_remote_tool_call',fifthArgs,hub,store,ctx,slow).reason,'operation_device_busy');
+assert.equal(restarted.operationAction('get_tool_result',{operationId:fifth.operationId},hub,store,ctx,slow).state,'waiting');
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(completions.length,4);
+for(const done of completions) done({ok:true,result:{content:[]}});
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(restarted.operationAction('start_remote_tool_call',fifthArgs,hub,store,ctx,largeInvoke).state,'running');
+await new Promise(resolve=>setImmediate(resolve));
+const sizeTest=restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,largeInvoke);
+assert.equal(restarted.operationAction('start_remote_tool_call',{operationId:sizeTest.operationId,tool:'write_file',
+ arguments:{content:'x'.repeat(140000)}},hub,store,ctx,largeInvoke).reason,'invalid_arguments');
+assert.equal(restarted.operationAction('start_remote_tool_call',{operationId:sizeTest.operationId,tool:'write_file',
+ arguments:{content:'x'.repeat(104211)}},hub,store,ctx,largeInvoke).state,'running');
+await new Promise(resolve=>setImmediate(resolve));
 const count=Number(db.prepare('SELECT count(*) AS n FROM hermes_remote_calls').get().n);
 const insert=db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)');
 for(let i=count;i<256;i++) insert.run('fixture-'+i,'owner','device-1','hash','waiting',null,Date.now(),Date.now());
