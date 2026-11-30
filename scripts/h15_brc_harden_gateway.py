@@ -94,6 +94,12 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
     return {...t,description:'Start a terminal process on the selected device within its configured permissions and resource limits. Inspect the result and exit status; a disconnected or uncertain operation must not be repeated automatically.'};
   if (t.name === 'interact_with_process')
     return {...t,description:'Send input to an existing permitted terminal session and read its response. Session availability and permissions depend on the selected device.'};
+  if (t.name === 'edit_block' || t.name === 'write_file') {
+    const marker = t.name === 'edit_block' ? 'EXCEL FILES (.xlsx, .xls, .xlsm)' : 'Excel (.xlsx, .xls, .xlsm)';
+    if (!t.description.includes(marker)) throw Error('HERMES_PINNED_EXCEL_DESCRIPTION_CHANGED');
+    return {...t,description:t.description.replace(marker, t.name === 'edit_block' ? 'EXCEL FILES (.xlsx)' : 'Excel (.xlsx)') +
+      '\\nPersonal devices refuse edits and writes to .xls, .xlsm, .xlsb, .xltm and .xlam because lossless preservation is not established. Nonstandard XLSX features are not guaranteed to survive edits.'};
+  }
   return t;
 });
 const catalog = sanitized.sort((a, b) => a.name.localeCompare(b.name));""")

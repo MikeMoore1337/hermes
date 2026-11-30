@@ -155,6 +155,29 @@ class PersonalDispatcherTests(unittest.TestCase):
             self.assertTrue(results['denied']['isError'])
             self.assertFalse(results['existing'].get('isError', False))
 
+    def test_unsafe_excel_modification_is_refused_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            project = base / 'project'
+            project.mkdir()
+            target = project / 'fixture.XLSM'
+            target.write_bytes(b'synthetic workbook content')
+            frames = [{'type': 'initialize', 'roots': [str(project)]},
+                      {'type':'call', 'id':'edit', 'name':'edit_block', 'args':{
+                          'file_path':str(target), 'range':'Sheet1!A1:A1', 'content':[['new']]}},
+                      {'type':'call', 'id':'write', 'name':'write_file', 'args':{
+                          'path':str(target), 'mode':'rewrite', 'content':'replacement'}},
+                      {'type':'call', 'id':'legacy', 'name':'write_file', 'args':{
+                          'path':str(project / 'legacy.xls'), 'mode':'rewrite', 'content':'replacement'}},
+                      {'type':'call', 'id':'xlsx', 'name':'edit_block', 'args':{
+                          'file_path':str(project / 'ordinary.xlsx'), 'old_string':'success', 'new_string':'new'}}]
+            results = {item['id']: item['result'] for item in self.run_adapter(base, frames)[1:]}
+            for ident in ('edit', 'write', 'legacy'):
+                self.assertTrue(results[ident]['isError'])
+                self.assertEqual(results[ident]['content'][0]['text'], 'H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED')
+            self.assertFalse(results['xlsx']['isError'])
+            self.assertEqual(target.read_bytes(), b'synthetic workbook content')
+
     def test_sixteenth_project_is_usable_and_seventeenth_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary).resolve()

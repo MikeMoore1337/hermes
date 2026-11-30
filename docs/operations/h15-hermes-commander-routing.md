@@ -73,6 +73,13 @@ files remains in the response. Missing or denied directory listings are also
 marked as errors. These outcome flags do not prove safe concurrent writes or
 atomic replacement against independent writers.
 
+Personal adapters refuse writes and edits to `.xls`, `.xlsm`, `.xlsb`,
+`.xltm` and `.xlam`: the pinned upstream workbook writer does not establish
+lossless preservation, and a synthetic `.xlsm` archive lost its macro entry
+when edited before this guard. Ordinary `.xlsx` cell edits are supported, but
+preservation of all nonstandard workbook parts is not proven. This extension
+guard does not identify a renamed macro workbook with an `.xlsx` suffix.
+
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay
 is deployed with authenticated native MCP tools `list_workspaces` and
 `resolve_workspace`. Their presence was verified via exact pinned OCI CI,

@@ -2,18 +2,33 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile, access } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 
 assert.notEqual(process.getuid(),0);
 const file='/workspace/fixture.txt';
 const original='EXAMPLEPRIVATEPHRASE_one\nDUP\nDUP\n';
 await writeFile(file,original);
+const requireBundle=createRequire('/opt/commander/bundle/packages/agent/dist/dispatcher.js');
+const excelPath=requireBundle.resolve('exceljs');
+const Excel=requireBundle('exceljs'), JSZip=createRequire(excelPath)('jszip');
+const book=new Excel.Workbook();
+book.addWorksheet('Sheet1').getCell('A1').value='before';
+const workbook=Buffer.from(await book.xlsx.writeBuffer());
+const archive=await JSZip.loadAsync(workbook);
+archive.file('xl/vbaProject.bin',Buffer.from('SYNTHETIC_MACRO_CONTENT'));
+const macroBytes=await archive.generateAsync({type:'nodebuffer'});
+await writeFile('/workspace/macro.xlsm',macroBytes);
+await writeFile('/workspace/ordinary.xlsx',workbook);
 const call=(id,old_string)=>({type:'call',id,name:'edit_block',
   args:{file_path:file,old_string,new_string:'replacement'}});
 const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
   call('fuzzy','EXAMPLEPRIVATEPHRASE_two'),
   {type:'call',id:'partial',name:'read_multiple_files',args:{paths:[file,'/workspace/missing.txt']}},
   {type:'call',id:'missing-dir',name:'list_directory',args:{path:'/workspace/missing-dir',depth:1}},
-  {type:'call',id:'existing-dir',name:'list_directory',args:{path:'/workspace',depth:1}}];
+  {type:'call',id:'existing-dir',name:'list_directory',args:{path:'/workspace',depth:1}},
+  {type:'call',id:'macro-edit',name:'edit_block',args:{file_path:'/workspace/macro.xlsm',range:'Sheet1!A1:A1',content:[['after']]}},
+  {type:'call',id:'macro-write',name:'write_file',args:{path:'/workspace/macro.xlsm',mode:'rewrite',content:'[["after"]]'}},
+  {type:'call',id:'xlsx-edit',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1',content:[['after']]}}];
 const child=spawnSync(process.execPath,['/e2e/adapter.mjs'],{
   input:frames.map(frame=>JSON.stringify(frame)).join('\n')+'\n',encoding:'utf8',timeout:30000});
 assert.equal(child.status,0,child.stderr);
@@ -30,6 +45,15 @@ assert.ok(results.partial.content.some(item=>item.type==='text' && item.text.inc
 assert.equal(results['missing-dir'].isError,true);
 assert.match(results['missing-dir'].content[0].text,/^\[NOT_FOUND\]/);
 assert.notEqual(results['existing-dir'].isError,true);
+for (const id of ['macro-edit','macro-write']) {
+  assert.equal(results[id].isError,true);
+  assert.equal(results[id].content[0].text,'H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED');
+}
+assert.deepEqual(await readFile('/workspace/macro.xlsm'),macroBytes);
+assert.notEqual(results['xlsx-edit'].isError,true);
+const edited=new Excel.Workbook();
+await edited.xlsx.readFile('/workspace/ordinary.xlsx');
+assert.equal(edited.getWorksheet('Sheet1').getCell('A1').value,'after');
 assert.equal(await readFile(file,'utf8'),original);
 let logged=true;
 try { await access('/tmp/brc/logs/fuzzy-search.log'); } catch (err) {

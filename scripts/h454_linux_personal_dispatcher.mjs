@@ -94,6 +94,9 @@ async function checkPdfResource(value) {
 async function authorize(name, args) {
   if (!allowed.has(name) || !args || typeof args !== 'object' || Array.isArray(args))
     throw Error('CALL_DENIED');
+  const modifiedPath = name === 'write_file' ? args.path : name === 'edit_block' ? args.file_path : null;
+  if (typeof modifiedPath === 'string' && /\.(?:xls|xlsm|xlsb|xltm|xlam)$/i.test(modifiedPath))
+    throw Error('H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED');
   let paths = [];
   if (['read_file', 'write_file', 'create_directory', 'list_directory', 'get_file_info', 'start_search'].includes(name)) paths = [args.path];
   if (name === 'read_multiple_files') paths = args.paths;
@@ -179,6 +182,7 @@ async function main() {
     } catch (error) {
       send({ type: 'result', id: frame.id, result: { isError: true,
         content: [{ type: 'text', text: dispatched ? 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'
+          : error?.message === 'H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED' ? error.message
           : error?.message?.startsWith('H454_PDF_') ? error.message : 'H454_PERSONAL_CALL_DENIED' }] } });
     }
   }
