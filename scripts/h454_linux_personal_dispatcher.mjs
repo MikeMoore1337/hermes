@@ -119,16 +119,18 @@ async function main() {
     if (!frame || Object.keys(frame).sort().join(',') !== 'args,id,name,type' ||
         frame.type !== 'call' || typeof frame.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(frame.id))
       throw Error('FRAME_DENIED');
+    let dispatched = false;
     try {
       const args = await authorize(frame.name, frame.args);
+      dispatched = true;
       const result = frame.name === 'write_pdf'
         ? await (await import('./scripts/h454_personal_pdf.mjs')).createPersonalPdf(args, checkPdfResource)
         : await callTool(frame.name, args);
       send({ type: 'result', id: frame.id, result: markEditFailure(frame.name, result) });
     } catch (error) {
       send({ type: 'result', id: frame.id, result: { isError: true,
-        content: [{ type: 'text', text: error?.message?.startsWith('H454_PDF_')
-          ? error.message : 'H454_PERSONAL_CALL_DENIED' }] } });
+        content: [{ type: 'text', text: dispatched ? 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'
+          : error?.message?.startsWith('H454_PDF_') ? error.message : 'H454_PERSONAL_CALL_DENIED' }] } });
     }
   }
 }

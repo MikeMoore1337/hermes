@@ -2,10 +2,11 @@
 // Native compiled relay gate tests with a deliberately untrusted device
 // advertising malicious tools, but NO actual remote command execution.
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 const root = process.cwd();
-const { liveTools } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/server.js')).href);
+const { liveTools, createMcpServer } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/server.js')).href);
 const { pinnedToolCatalog } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/hermes-tool-catalog.js')).href);
 const { invokeTool } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/invoke.js')).href);
 const { isPermittedRemoteTool } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/hermes-policy.js')).href);
@@ -206,6 +207,7 @@ const syntheticSecret = 'CI_SYNTHETIC_REMOTE_SECRET_DO_NOT_EXPOSE';
 for (const [remoteError, safeCode, status] of [
   ['UNKNOWN_TOOL: ' + syntheticSecret, 'UNKNOWN_TOOL', 404],
   ['CALL_TIMEOUT: ' + syntheticSecret, 'CALL_TIMEOUT', 504],
+  ['DEVICE_DISCONNECTED: ' + syntheticSecret, 'DEVICE_DISCONNECTED', 502],
   ['untrusted exception: ' + syntheticSecret, 'REMOTE_TOOL_FAILED', 502],
 ]) {
   hub.call = async () => { throw Error(remoteError); };
@@ -213,14 +215,51 @@ for (const [remoteError, safeCode, status] of [
     {deviceId:'d-test',path:'/workspace/synthetic-only'});
   const recorded = auditRows.at(-1);
   if (result.ok || result.status !== status ||
-      result.message !== 'Relay error: ' + safeCode ||
+      result.message !== 'Relay error: ' + safeCode + ': RESULT_UNKNOWN_DO_NOT_RETRY' ||
       recorded?.error !== safeCode ||
       JSON.stringify({result,recorded}).includes(syntheticSecret)) {
     throw Error('MCP_REMOTE_ERROR_SECRET_LEAK:' + safeCode);
   }
 }
+hub.call = async () => ({isError:true, content:[{type:'text',
+  text:'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'}]});
+const uncertain = await invokeTool(hub, store, ctx, 'write_file',
+  {deviceId:'d-test',path:'/workspace/synthetic-only',content:'fixture'});
+if (!uncertain.ok || !uncertain.result.isError || auditRows.at(-1)?.error !== 'RESULT_UNKNOWN_DO_NOT_RETRY') {
+  throw Error('MCP_UNKNOWN_RESULT_AUDIT_MISSING');
+}
 hub.call = originalHubCall;
 console.log('HERMES_BRC_UNTRUSTED_REMOTE_ERROR_AUDIT_AND_MCP=REDACTED');
+
+// Exercise the real MCP request handler with owner-scoped synthetic audit data.
+const requireRelay = createRequire(path.join(root, 'packages/relay/package.json'));
+const { Client } = await import(pathToFileURL(requireRelay.resolve('@modelcontextprotocol/sdk/client/index.js')).href);
+const { InMemoryTransport } = await import(pathToFileURL(requireRelay.resolve('@modelcontextprotocol/sdk/inMemory.js')).href);
+store.recentAudit = (user, limit) => {
+  if (user !== ctx.userId || limit !== 100) throw Error('AUDIT_SCOPE_INVALID');
+  return [{device_id:'d-test',tool:'write_file',ts:123,ok:0,ms:9,error:'CALL_TIMEOUT',args_hash:syntheticSecret},
+          {device_id:'d-foreign',tool:'read_file',ts:122,ok:1,ms:5,error:null}];
+};
+store.getDevice = id => id === 'd-test' ? grant : {user_id:'another-owner'};
+const server = createMcpServer(hub, store, ctx, 'fixture');
+const client = new Client({name:'fixture',version:'1'});
+const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+try {
+  const catalog = await client.listTools();
+  if (!catalog.tools.some(tool => tool.name === 'get_recent_tool_calls')) throw Error('AUDIT_TOOL_NOT_ADVERTISED');
+  const history = await client.callTool({name:'get_recent_tool_calls',arguments:{}});
+  const body = JSON.parse(history.content[0].text);
+  if (history.isError || body.entries.length !== 1 || body.entries[0].status !== 'unknown' ||
+      JSON.stringify(history).includes(syntheticSecret)) throw Error('AUDIT_TOOL_BOUNDARY_FAILED');
+  const foreign = await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-foreign'}});
+  if (!foreign.isError || JSON.parse(foreign.content[0].text).reason !== 'device_unavailable')
+    throw Error('AUDIT_TOOL_FOREIGN_DEVICE_EXPOSED');
+} finally {
+  await client.close();
+  await server.close();
+}
+console.log('HERMES_BRC_OWNER_SCOPED_RECENT_CALLS_MCP=PASS');
 
 console.log('HERMES_BRC_LEGITIMATE_TOOLS_AND_AUDIT=PASS');
 console.log('HERMES_BRC_GATEWAY_IMMUTABLE_POLICY_E2E=PASS');

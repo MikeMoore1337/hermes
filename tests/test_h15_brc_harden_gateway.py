@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from scripts.h15_brc_harden_gateway import (
     apply, SERVER, INVOKE, POLICY, CATALOG, SERVER_IMPORT, SERVER_LIST, INVOKE_MARKER,
-    STATIC_LIST_MARKER, GRANT_MARKER, GRANT_PATCH, ERROR_MARKER, ERROR_PATCH,
+    STATIC_LIST_MARKER, GRANT_MARKER, GRANT_PATCH, ERROR_MARKER, ERROR_PATCH, AUDIT_SUCCESS_MARKER,
 )
 from scripts.h15_remote_commander_candidate_audit import AuditError
 
@@ -16,7 +16,7 @@ SERVER_SOURCE = SERVER_IMPORT + "\n" + SERVER_LIST + "\n" + STATIC_LIST_MARKER +
 INVOKE_SOURCE = (
     "import { createHash } from 'node:crypto';\n"
     "export function invokeTool() {\n" + INVOKE_MARKER + "\n" + GRANT_MARKER
-    + "\n  try {} catch (err) {\n" + ERROR_MARKER
+    + "\n  store.audit({ " + AUDIT_SUCCESS_MARKER + " });\n  try {} catch (err) {\n" + ERROR_MARKER
     + "\n    store.audit({ error: message });\n"
     + "    return { ok: false, message: `Relay error: ${message}` };\n  }\n}\n"
 )
@@ -59,7 +59,7 @@ class GatewayPolicyTests(unittest.TestCase):
         self.assertIn("hermesAuthTokenHash", invoke)
         self.assertIn(ERROR_PATCH, invoke)
         self.assertIn("error: safeCode", invoke)
-        self.assertIn("Relay error: ${safeCode}", invoke)
+        self.assertIn("RESULT_UNKNOWN_DO_NOT_RETRY", invoke)
         self.assertNotIn("error: message", invoke)
         self.assertNotIn("Relay error: ${message}", invoke)
         self.assertIn("args.isUrl === true", policy)
@@ -72,6 +72,30 @@ class GatewayPolicyTests(unittest.TestCase):
         apply(self.root)
         with self.assertRaisesRegex(AuditError, "policy_already_present"):
             apply(self.root)
+
+    def test_unconfirmed_remote_errors_warn_against_retry_without_leaking_details(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        apply(self.root)
+        code = r"""
+const assert = require('node:assert/strict'), fs = require('node:fs');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const start = source.indexOf('    const message = err instanceof Error');
+const end = source.indexOf('    store.audit(', start);
+const match = source.slice(end).match(/message: (`Relay error: .*?`)/);
+assert.ok(start >= 0 && end > start && match);
+const classify = new Function('err', source.slice(start, end) + '\nreturn ' + match[1]);
+for (const kind of ['UNKNOWN_TOOL', 'CALL_TIMEOUT', 'DEVICE_DISCONNECTED', 'DEVICE_REPLACED',
+                    'DEVICE_HEARTBEAT_EXPIRED', 'RELAY_SHUTDOWN', 'untrusted']) {
+  const result = classify(Error(kind + ': SECRET_TEST_VALUE'));
+  assert.match(result, /RESULT_UNKNOWN_DO_NOT_RETRY/);
+  assert.ok(!result.includes('SECRET_TEST_VALUE'));
+}
+"""
+        result = subprocess.run([node, '-e', code, str(self.root / INVOKE)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_import_policy_accepts_only_personal_windows_device(self):
         node = shutil.which('node')

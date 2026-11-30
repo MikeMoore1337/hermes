@@ -54,7 +54,9 @@ class PersonalDispatcherTests(unittest.TestCase):
             " if(name==='edit_block'&&args.old_string==='fuzzy')return {content:[{type:'text',text:'Exact match not found, but found a similar text with 75% similarity'}]};\n"
             " if(name==='edit_block'&&args.old_string==='missing')return {content:[{type:'text',text:'Search content not found in fixture'}]};\n"
             " if(name==='edit_block'&&args.old_string==='empty')return {content:[{type:'text',text:'Empty search strings are not allowed. Please provide a non-empty string to search for.'}]};\n"
-            " if(name==='write_file')await writeFile(args.path,args.content);\n"
+            " if(name==='write_file'){await writeFile(args.path,args.content);\n"
+            "  if(args.content==='effect-before-throw')throw Error('private exception');\n"
+            "  if(args.content==='effect-before-large-reply')return {content:[{type:'text',text:'x'.repeat(1100000)}]};}\n"
             " return {isError:false,content:[{type:'text',text:'handled:'+name}]};\n"
             "}\n", encoding="utf-8")
         (core / "config-manager.js").write_text(
@@ -70,6 +72,29 @@ class PersonalDispatcherTests(unittest.TestCase):
             capture_output=True, text=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
         self.assertEqual(process.returncode, 0, process.stderr)
         return [json.loads(line) for line in process.stdout.splitlines()]
+
+    def test_post_dispatch_failures_report_unknown_without_hiding_effects(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            project, outside = base / 'project', base / 'outside'
+            project.mkdir()
+            outside.mkdir()
+            frames = [{'type': 'initialize', 'roots': [str(project)]}]
+            for ident, content in (('throw', 'effect-before-throw'),
+                                   ('large', 'effect-before-large-reply')):
+                frames.append({'type': 'call', 'id': ident, 'name': 'write_file',
+                               'args': {'path': str(project / (ident + '.txt')), 'content': content}})
+            frames.append({'type': 'call', 'id': 'denied', 'name': 'write_file',
+                           'args': {'path': str(outside / 'denied.txt'), 'content': 'x'}})
+            results = {item['id']: item['result'] for item in self.run_adapter(base, frames)[1:]}
+            for ident, content in (('throw', 'effect-before-throw'),
+                                   ('large', 'effect-before-large-reply')):
+                self.assertEqual((project / (ident + '.txt')).read_text(), content)
+                self.assertTrue(results[ident]['isError'])
+                self.assertEqual(results[ident]['content'][0]['text'],
+                                 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY')
+            self.assertEqual(results['denied']['content'][0]['text'], 'H454_PERSONAL_CALL_DENIED')
+            self.assertFalse((outside / 'denied.txt').exists())
 
     def test_edit_no_match_is_error_and_success_is_unchanged(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -227,6 +252,53 @@ class PersonalDispatcherTests(unittest.TestCase):
             result = self.run_adapter(base, frames)
             self.assertTrue(result[1]["result"]["isError"])
             self.assertFalse((outside / "foreign.txt").exists())
+
+
+class AdapterOutcomeTests(unittest.TestCase):
+    def test_both_adapters_distinguish_refusal_from_uncertain_side_effect(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        code = r"""
+const assert = require('node:assert/strict'), fs = require('node:fs');
+const source = fs.readFileSync(process.argv[1], 'utf8').replace(/\r\n/g, '\n');
+const begin = source.indexOf('    let dispatched = false;');
+const end = source.indexOf('\n  }\n}', begin);
+assert.ok(begin >= 0 && end > begin);
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+const handle = new AsyncFunction('frame', 'authorize', 'callTool', 'send',
+  'markEditFailure', 'roots', 'checkPath', 'checkPdfResource', source.slice(begin, end));
+(async () => {
+  const frames = [], effects = [];
+  const callTool = async (_name, args) => {
+    effects.push(args.value);
+    if (args.value === 'throw') throw Error('private detail');
+    return {content: [{type:'text', text:args.value}]};
+  };
+  const send = frame => {
+    if (frame.result.content[0].text === 'oversize') throw Error('FRAME_TOO_LARGE');
+    frames.push(frame);
+  };
+  const allow = async (_name, args) => args;
+  for (const value of ['throw', 'oversize', 'success']) {
+    await handle({id:value,name:'write_file',args:{value}}, allow, callTool, send, (_name,r)=>r, [], null, null);
+  }
+  await handle({id:'denied',name:'write_file',args:{}}, async()=>{throw Error('denied')},
+               callTool, send, (_name,r)=>r, [], null, null);
+  assert.deepEqual(effects, ['throw', 'oversize', 'success']);
+  for (const frame of frames.slice(0,2)) {
+    assert.equal(frame.result.isError, true);
+    assert.equal(frame.result.content[0].text, 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY');
+  }
+  assert.equal(frames[2].result.content[0].text, 'success');
+  assert.equal(frames[3].result.content[0].text, 'H454_PERSONAL_CALL_DENIED');
+})().catch(err => { console.error(err); process.exitCode=1; });
+"""
+        for adapter in ('h454_windows_personal_dispatcher.mjs', 'h454_linux_personal_dispatcher.mjs'):
+            with self.subTest(adapter=adapter):
+                result = subprocess.run([node, '-e', code, str(ROOT / 'scripts' / adapter)],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if os.name != "nt":

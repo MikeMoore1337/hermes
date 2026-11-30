@@ -34,6 +34,8 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         content = self.server.read_text()
         self.assertIn("listUserDevices(hub, store, ctx.userId)", content)
         self.assertLess(content.index("name === 'resolve_workspace'"), content.index("const out = await invokeTool"))
+        self.assertIn("name === 'get_recent_tool_calls'", content)
+        self.assertIn("recentToolCalls(args ?? {}, store, ctx.userId)", content)
         self.assertNotIn("h15-win-05be75515428", self.module.read_text())
 
     def test_duplicate_refused_without_changes(self):
@@ -89,6 +91,26 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         js = """
 const assert=require('node:assert/strict'),api=require(process.argv[1]);
 (async () => {
+const auditRows=[
+ {device_id:'mine',tool:'write_file',ts:20,ok:0,ms:9,error:'CALL_TIMEOUT',args_hash:'SECRET_ARGUMENT_HASH'},
+ {device_id:'transferred',tool:'read_file',ts:19,ok:1,ms:4,error:null},
+ {device_id:'mine',tool:'SECRET_TOOL_NAME',ts:18,ok:0,ms:1,error:'SECRET_ERROR'},
+ {device_id:'mine',tool:'write_file',ts:17,ok:0,ms:8,error:'RESULT_UNKNOWN_DO_NOT_RETRY'},
+];
+const auditStore={recentAudit:(user,limit)=>{assert.equal(user,'owner');assert.equal(limit,100);return auditRows},
+ getDevice:id=>id==='mine'?{user_id:'owner'}:id==='transferred'?{user_id:'another'}:undefined};
+const recent=api.recentToolCalls({},auditStore,'owner');
+assert.equal(recent.status,'ok'); assert.equal(recent.entries.length,3);
+assert.equal(recent.operation_result_available,false);
+assert.equal(recent.entries[0].error_category,'CALL_TIMEOUT');
+assert.equal(recent.entries[0].status,'unknown');
+assert.equal(recent.entries[1].tool,'other'); assert.equal(recent.entries[1].error_category,'OTHER');
+assert.equal(recent.entries[2].status,'unknown');
+assert.ok(!JSON.stringify(recent).includes('SECRET_'));
+assert.equal(api.recentToolCalls({deviceId:'transferred'},auditStore,'owner').reason,'device_unavailable');
+assert.equal(api.recentToolCalls({deviceId:'mine',limit:1},auditStore,'owner').entries.length,1);
+for(const bad of [{limit:0},{limit:101},{limit:1.5},{deviceId:'../secret'},{extra:'secret'}])
+ assert.equal(api.recentToolCalls(bad,auditStore,'owner').reason,'invalid_arguments');
 const win={name:'H15 Windows permanent sandbox',deviceId:'h15-win-05be75515428',online:true,paused:false};
 const other={name:'H15 YFC VPS sandbox',deviceId:'h15-yfc-c6ee0d53e858',online:true,paused:false};
 const personal={name:'H454 Windows personal Commander',deviceId:'h454-win-personal-'+'a'.repeat(32),platform:'win32',online:true,paused:false};

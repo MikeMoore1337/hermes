@@ -45,6 +45,11 @@ GRANT_PATCH = (
 # Errors from an agent are untrusted. Persist/return only stable codes, not
 # arbitrary remote exception text that might contain a credential.
 ERROR_MARKER = "    const message = err instanceof Error ? err.message : String(err);"
+AUDIT_SUCCESS_MARKER = "ok: result.isError ? 0 : 1, ms, error: null"
+AUDIT_SUCCESS_PATCH = ("ok: result.isError ? 0 : 1, ms, error: result.isError && "
+                       "result.content.some(item => item.type === 'text' && "
+                       "item.text === 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY') "
+                       "? 'RESULT_UNKNOWN_DO_NOT_RETRY' : null")
 ERROR_PATCH = (
     ERROR_MARKER + "\n"
     "    const safeCode = message.startsWith('UNKNOWN_TOOL') ? 'UNKNOWN_TOOL' :\n"
@@ -111,7 +116,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     if (server.count(SERVER_IMPORT) != 1 or server.count(SERVER_LIST) != 1
         or server.count(STATIC_LIST_MARKER) != 1 or invoke.count(INVOKE_MARKER) != 1
         or invoke.count(GRANT_MARKER) != 1 or invoke.count(ERROR_MARKER) != 1
-        or invoke.count('error: message });') != 1
+        or invoke.count(AUDIT_SUCCESS_MARKER) != 1 or invoke.count('error: message });') != 1
         or invoke.count('message: `Relay error: ${message}`') != 1):
         raise AuditError("relay_policy_source_changed")
     if "import { isPermittedRemoteTool }" in server + invoke:
@@ -138,8 +143,10 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     )
     invoke = invoke.replace(GRANT_MARKER, GRANT_PATCH, 1)
     invoke = invoke.replace(ERROR_MARKER, ERROR_PATCH, 1)
+    invoke = invoke.replace(AUDIT_SUCCESS_MARKER, AUDIT_SUCCESS_PATCH, 1)
     invoke = invoke.replace('error: message });', 'error: safeCode });', 1)
-    invoke = invoke.replace('message: `Relay error: ${message}`', 'message: `Relay error: ${safeCode}`', 1)
+    invoke = invoke.replace('message: `Relay error: ${message}`',
+                            'message: `Relay error: ${safeCode}: RESULT_UNKNOWN_DO_NOT_RETRY`', 1)
     if server == sp.read_text(encoding="utf-8") or invoke == ip.read_text(encoding="utf-8"):
         raise AuditError("relay_policy_no_effect")
     # Never accept a source change requiring an unreviewed write.

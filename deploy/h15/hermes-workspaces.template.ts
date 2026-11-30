@@ -31,6 +31,55 @@ const WORKSPACES: Workspace[] = __HERMES_CATALOG__;
 const SANDBOX_HELPER = __HERMES_SANDBOX_HELPER__;
 const ID = /^[A-Za-z0-9_-]{8,128}$/;
 const PROJECT_NAME = /^[a-z][a-z0-9-]{1,79}$/;
+export const RECENT_CALLS_TOOL = {
+  name: 'get_recent_tool_calls',
+  description: 'Read up to 100 recent relay audit entries for your currently owned devices. Arguments and results are excluded; this is not a long-operation result store.',
+  inputSchema: { type: 'object', properties: {
+    deviceId: { type: 'string', minLength: 1, maxLength: 128 },
+    limit: { type: 'integer', minimum: 1, maximum: 100 },
+  }, additionalProperties: false },
+  annotations: { title: 'Recent Hermes calls', readOnlyHint: true },
+};
+
+type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: number;
+  ms: number | null; error: string | null };
+type AuditReader = { recentAudit(userId: string, limit?: number): AuditEntry[];
+  getDevice(id: string): { user_id: string } | undefined };
+const AUDIT_TOOLS = new Set(['start_process', 'read_process_output', 'interact_with_process',
+  'force_terminate', 'list_sessions', 'list_processes', 'kill_process', 'read_file',
+  'read_multiple_files', 'write_file', 'write_pdf', 'create_directory', 'list_directory',
+  'move_file', 'get_file_info', 'edit_block', 'start_search', 'get_more_search_results',
+  'stop_search', 'list_searches', 'import_public_project', 'connect_original_vps_project',
+  'connect_original_windows_project', 'native_file_read', 'native_file_list', 'native_file_stat',
+  'native_file_search']);
+const AUDIT_ERRORS = new Set(['UNKNOWN_TOOL', 'CALL_TIMEOUT', 'DEVICE_REPLACED',
+  'DEVICE_DISCONNECTED', 'DEVICE_HEARTBEAT_EXPIRED', 'RELAY_SHUTDOWN', 'REMOTE_TOOL_FAILED',
+  'RESULT_UNKNOWN_DO_NOT_RETRY']);
+
+export function recentToolCalls(args: unknown, store: AuditReader, userId: string): Record<string, unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused', reason:'invalid_arguments'};
+  const input = args as Record<string, unknown>;
+  if (Object.keys(input).some(key => !['deviceId', 'limit'].includes(key)) ||
+      (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || (input.limit as number) < 1 || (input.limit as number) > 100)) ||
+      (input.deviceId !== undefined && (typeof input.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId))))
+    return {status:'refused', reason:'invalid_arguments'};
+  const deviceId = input.deviceId as string | undefined;
+  if (deviceId && store.getDevice(deviceId)?.user_id !== userId)
+    return {status:'refused', reason:'device_unavailable'};
+  const limit = (input.limit as number | undefined) ?? 25;
+  const entries = store.recentAudit(userId, 100).filter(row =>
+    typeof row.device_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(row.device_id) &&
+    (!deviceId || row.device_id === deviceId) && store.getDevice(row.device_id)?.user_id === userId)
+    .slice(0, limit).map(row => ({
+      deviceId: row.device_id,
+      tool: AUDIT_TOOLS.has(row.tool) ? row.tool : 'other',
+      timestamp_ms: Number.isSafeInteger(row.ts) && row.ts >= 0 ? row.ts : null,
+      duration_ms: Number.isSafeInteger(row.ms) && (row.ms as number) >= 0 ? row.ms : null,
+      status: row.ok === 1 ? 'success' : AUDIT_ERRORS.has(row.error ?? '') ? 'unknown' : 'error',
+      error_category: row.ok === 1 ? null : AUDIT_ERRORS.has(row.error ?? '') ? row.error : 'OTHER',
+    }));
+  return {status:'ok', entries, scope:'latest_100_owner_audit_entries', operation_result_available:false};
+}
 export const LIST_WORKSPACES_TOOL = {
   name: 'list_workspaces',
   description: 'List approved workspaces and actual device connectivity. Discovery runs short read-only terminal commands. Does not verify Git.',
