@@ -23,6 +23,7 @@ on:
       - tests/test_linux_personal_runtime.py
       - tests/h454_personal_limits_linux_e2e.mjs
       - tests/h454_personal_edit_linux_e2e.mjs
+      - tests/h1063_pinned_range_edit_e2e.mjs
       - tests/test_h15_brc_apply_policy_patch.py
       - scripts/h454_agent_no_auto_pair.py
       - scripts/h454_agent_no_auto_pair_e2e.mjs
@@ -247,6 +248,7 @@ on:
       - tests/test_linux_personal_runtime.py
       - tests/h454_personal_limits_linux_e2e.mjs
       - tests/h454_personal_edit_linux_e2e.mjs
+      - tests/h1063_pinned_range_edit_e2e.mjs
       - scripts/h15_brc_oci_relay_smoke.mjs
       - scripts/h15_brc_oci_receipt.py
       - scripts/h15_brc_offline_image_bundle.py
@@ -582,6 +584,8 @@ jobs:
           console.log('H454_COMPILED_NATIVE_TOOLSET_3=PASS');
           JS
           node "$GITHUB_WORKSPACE/scripts/h15_brc_observer_contract.mjs" "$RUNNER_TEMP/brc-upstream/packages/relay/dist/hermes-brc-observer.js"
+          node "$GITHUB_WORKSPACE/tests/h1063_pinned_range_edit_e2e.mjs" \
+            "$RUNNER_TEMP/brc-upstream/packages/agent/dist"
           node "$GITHUB_WORKSPACE/scripts/h1063_relay_store_compatibility.mjs" \
             "$RUNNER_TEMP/brc-upstream/packages/relay/dist/store/sqlite.js" \
             "$RUNNER_TEMP/brc-upstream/packages/relay/dist/mcp/hermes-operations.js"
@@ -1383,6 +1387,7 @@ jobs:
           packages/agent/src/core/tools/improved-process-tools.ts
           packages/agent/src/core/types.ts
           packages/agent/src/core/utils/files/binary.ts
+          packages/agent/src/core/utils/files/excel.ts
           packages/agent/src/dispatcher.ts
           packages/relay/src/app.ts
           packages/relay/src/device-hub.ts

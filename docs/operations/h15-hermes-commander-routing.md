@@ -82,6 +82,10 @@ when edited before this guard. Ordinary `.xlsx` cell edits are supported, but
 preservation of all nonstandard workbook parts is not proven. This extension
 guard does not identify a renamed macro workbook with an `.xlsx` suffix and
 does not restrict independently permitted terminal commands.
+For XLSX range edits, a supplied cell range is a hard boundary: matrices that
+would spill beyond it are refused before the workbook is saved. Lowercase
+cell coordinates are normalized. DOCX text edits use `old_string` and
+`new_string`; unsupported DOCX range edits are refused.
 
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay
 is deployed with authenticated native MCP tools `list_workspaces` and

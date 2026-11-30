@@ -198,6 +198,33 @@ class PersonalDispatcherTests(unittest.TestCase):
             self.assertFalse(results['xlsx']['isError'])
             self.assertEqual(target.read_bytes(), b'synthetic workbook content')
 
+    def test_invalid_range_edit_is_refused_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            project = base / 'project'
+            project.mkdir()
+            frames = [{'type':'initialize', 'roots':[str(project)]},
+                      {'type':'call', 'id':'docx', 'name':'edit_block', 'args':{
+                          'file_path':str(project / 'doc.docx'), 'range':'Sheet1!A1:A1', 'content':[['new']]}},
+                      {'type':'call', 'id':'rows', 'name':'edit_block', 'args':{
+                          'file_path':str(project / 'book.xlsx'), 'range':'Sheet1!A1:A1', 'content':[1]}},
+                      {'type':'call', 'id':'empty', 'name':'edit_block', 'args':{
+                          'file_path':str(project / 'book.xlsx'), 'range':'Sheet1!A1:A1', 'content':[[]]}},
+                      {'type':'call', 'id':'columns', 'name':'edit_block', 'args':{
+                          'file_path':str(project / 'book.xlsx'), 'range':'Sheet1!A1:A1', 'content':[['a','b']]}},
+                      {'type':'call', 'id':'rows-overflow', 'name':'edit_block', 'args':{
+                          'file_path':str(project / 'book.xlsx'), 'range':'Sheet1!A1:A1', 'content':[['a'],['b']]}},
+                      {'type':'call', 'id':'reversed', 'name':'edit_block', 'args':{
+                          'file_path':str(project / 'book.xlsx'), 'range':'Sheet1!C3:A1', 'content':[['a']]}}]
+            results = {item['id']:item['result'] for item in self.run_adapter(base, frames)[1:]}
+            self.assertEqual(results['docx']['content'][0]['text'],'H454_PERSONAL_RANGE_EDIT_UNSUPPORTED')
+            for ident in ('rows','empty'):
+                self.assertTrue(results[ident]['isError'])
+                self.assertEqual(results[ident]['content'][0]['text'],'H454_PERSONAL_RANGE_CONTENT_INVALID')
+            for ident in ('columns','rows-overflow','reversed'):
+                self.assertTrue(results[ident]['isError'])
+                self.assertEqual(results[ident]['content'][0]['text'],'H454_PERSONAL_RANGE_EXCEEDED')
+
     def test_sixteenth_project_is_usable_and_seventeenth_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary).resolve()

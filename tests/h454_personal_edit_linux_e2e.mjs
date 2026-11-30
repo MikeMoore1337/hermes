@@ -16,7 +16,9 @@ const requireBundle=createRequire('/opt/commander/bundle/packages/agent/dist/dis
 const excelPath=requireBundle.resolve('exceljs');
 const Excel=requireBundle('exceljs'), JSZip=createRequire(excelPath)('jszip');
 const book=new Excel.Workbook();
-book.addWorksheet('Sheet1').getCell('A1').value='before';
+const firstSheet=book.addWorksheet('Sheet1');
+firstSheet.getCell('A1').value='before';
+firstSheet.getCell('B1').value='SYNTHETIC_NEIGHBOR';
 const workbook=Buffer.from(await book.xlsx.writeBuffer());
 const archive=await JSZip.loadAsync(workbook);
 archive.file('xl/vbaProject.bin',Buffer.from('SYNTHETIC_MACRO_CONTENT'));
@@ -37,8 +39,12 @@ const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
     old_string:'\u0441\u0442\u0440\u043e\u043a\u0430 \u0434\u0432\u0430',new_string:'\u0441\u0442\u0440\u043e\u043a\u0430 \u0442\u0440\u0438'}},
   {type:'call',id:'macro-edit',name:'edit_block',args:{file_path:'/workspace/macro.xlsm',range:'Sheet1!A1:A1',content:[['after']]}},
   {type:'call',id:'macro-write',name:'write_file',args:{path:'/workspace/macro.xlsm',mode:'rewrite',content:'[["after"]]'}},
-  {type:'call',id:'xlsx-edit',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1',content:[['after']]}},
+  {type:'call',id:'xlsx-invalid-range',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1',content:[1]}},
+  {type:'call',id:'xlsx-overflow',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1',content:[['after','OVERWRITE']]}},
+  {type:'call',id:'xlsx-before',name:'read_file',args:{path:'/workspace/ordinary.xlsx',range:'Sheet1!A1:A1'}},
+  {type:'call',id:'xlsx-edit',name:'edit_block',args:{file_path:'/workspace/ordinary.xlsx',range:'Sheet1!a1:a1',content:[['after']]}},
   {type:'call',id:'docx-create',name:'write_file',args:{path:'/workspace/sample.docx',mode:'rewrite',content:'# \u041f\u0440\u0438\u0432\u0435\u0442\n\nSYNTHETIC_DOCX_BEFORE'}},
+  {type:'call',id:'docx-invalid-range',name:'edit_block',args:{file_path:'/workspace/sample.docx',range:'Sheet1!A1:A1',content:[['wrong']]}},
   {type:'call',id:'docx-edit',name:'edit_block',args:{file_path:'/workspace/sample.docx',old_string:'SYNTHETIC_DOCX_BEFORE',new_string:'SYNTHETIC_DOCX_AFTER'}},
   {type:'call',id:'docx-read',name:'read_file',args:{path:'/workspace/sample.docx'}}];
 const child=spawnSync(process.execPath,['/e2e/adapter.mjs'],{
@@ -72,11 +78,20 @@ for (const id of ['macro-edit','macro-write']) {
   assert.equal(results[id].content[0].text,'H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED');
 }
 assert.deepEqual(await readFile('/workspace/macro.xlsm'),macroBytes);
+assert.equal(results['xlsx-invalid-range'].isError,true);
+assert.equal(results['xlsx-invalid-range'].content[0].text,'H454_PERSONAL_RANGE_CONTENT_INVALID');
+assert.equal(results['xlsx-overflow'].isError,true);
+assert.equal(results['xlsx-overflow'].content[0].text,'H454_PERSONAL_RANGE_EXCEEDED');
+assert.notEqual(results['xlsx-before'].isError,true);
+assert.ok(JSON.stringify(results['xlsx-before']).includes('before'));
 assert.notEqual(results['xlsx-edit'].isError,true);
 const edited=new Excel.Workbook();
 await edited.xlsx.readFile('/workspace/ordinary.xlsx');
 assert.equal(edited.getWorksheet('Sheet1').getCell('A1').value,'after');
+assert.equal(edited.getWorksheet('Sheet1').getCell('B1').value,'SYNTHETIC_NEIGHBOR');
 for (const id of ['docx-create','docx-edit','docx-read']) assert.notEqual(results[id].isError,true);
+assert.equal(results['docx-invalid-range'].isError,true);
+assert.equal(results['docx-invalid-range'].content[0].text,'H454_PERSONAL_RANGE_EDIT_UNSUPPORTED');
 const docx=JSON.stringify(results['docx-read']);
 assert.ok(docx.includes('\u041f\u0440\u0438\u0432\u0435\u0442'));
 assert.ok(docx.includes('SYNTHETIC_DOCX_AFTER'));

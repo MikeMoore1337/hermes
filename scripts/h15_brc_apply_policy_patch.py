@@ -18,6 +18,7 @@ from scripts.h15_remote_commander_candidate_audit import (
 
 RELATIVE = Path("packages/agent/src/dispatcher.ts")
 EDIT_RELATIVE = Path("packages/agent/src/core/tools/edit.ts")
+EXCEL_RELATIVE = Path("packages/agent/src/core/utils/files/excel.ts")
 FILESYSTEM_RELATIVE = Path("packages/agent/src/core/tools/filesystem.ts")
 FILESYSTEM_HANDLERS_RELATIVE = Path("packages/agent/src/core/handlers/filesystem-handlers.ts")
 BINARY_RELATIVE = Path("packages/agent/src/core/utils/files/binary.ts")
@@ -93,6 +94,37 @@ def edit_conflict_errors(raw: str) -> str:
         raise AuditError("unreviewed_edit_conflict_branch")
     changed = branch.replace("        return {\n", "        return {\n            isError: true,\n", 1)
     return raw[:start] + changed + raw[end:]
+
+
+def range_edit_errors(raw: str) -> str:
+    """Do not turn an unsuccessful structured edit into a success response."""
+    old = "                await handler.editRange!(validatedPath!, parsed.range!, content, parsed.options);"
+    if raw.count(old) != 1 or "HERMES_RANGE_EDIT_NOT_APPLIED" in raw:
+        raise AuditError("unreviewed_range_edit_handler")
+    new = ("                const h1063RangeResult = await handler.editRange!(validatedPath!, parsed.range!, content, parsed.options);\n"
+           "                if (!h1063RangeResult || h1063RangeResult.success !== true)\n"
+           "                    return createErrorResponse('HERMES_RANGE_EDIT_NOT_APPLIED');")
+    return raw.replace(old, new, 1)
+
+
+def excel_range_bounds(raw: str) -> str:
+    """Reject malformed or oversized matrices before changing a workbook."""
+    old_matrix = "        if (!Array.isArray(content)) {"
+    old_range = "            const { startRow, startCol } = this.parseCellRange(cellRange);"
+    if raw.count(old_matrix) != 1 or raw.count(old_range) != 1 or "HERMES_EXCEL_RANGE_EXCEEDED" in raw:
+        raise AuditError("unreviewed_excel_range_handler")
+    new_matrix = ("        if (!Array.isArray(content) || !content.length ||\n"
+                  "            content.some(row => !Array.isArray(row) || !row.length)) {")
+    new_range = """            const { startRow, startCol, endRow, endCol } = this.parseCellRange(cellRange.toUpperCase());
+            const lastRow = endRow ?? startRow, lastCol = endCol ?? startCol;
+            if (!Number.isSafeInteger(startRow) || !Number.isSafeInteger(startCol) ||
+                !Number.isSafeInteger(lastRow) || !Number.isSafeInteger(lastCol) ||
+                startRow < 1 || startCol < 1 || lastRow < startRow || lastCol < startCol ||
+                lastRow > 1048576 || lastCol > 16384 ||
+                content.length > lastRow - startRow + 1 ||
+                content.some(row => row.length > lastCol - startCol + 1))
+                throw new Error('HERMES_EXCEL_RANGE_EXCEEDED');"""
+    return raw.replace(old_matrix, new_matrix, 1).replace(old_range, new_range, 1)
 
 
 def binary_read_errors(raw: str) -> str:
@@ -431,6 +463,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     evaluate(root, sha=sha)
     path = root / RELATIVE
     edit_path = root / EDIT_RELATIVE
+    excel_path = root / EXCEL_RELATIVE
     filesystem_path = root / FILESYSTEM_RELATIVE
     filesystem_handlers_path = root / FILESYSTEM_HANDLERS_RELATIVE
     binary_path = root / BINARY_RELATIVE
@@ -443,6 +476,13 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
         raise AuditError("unsafe_dispatcher")
     if edit_path.is_symlink() or not edit_path.is_file():
         raise AuditError("unsafe_edit_handler")
+    current = root
+    for part in EXCEL_RELATIVE.parts:
+        current = current / part
+        if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+            raise AuditError("unsafe_excel_handler")
+    if not excel_path.is_file():
+        raise AuditError("unsafe_excel_handler")
     if filesystem_path.is_symlink() or not filesystem_path.is_file():
         raise AuditError("unsafe_filesystem_handler")
     for relative, reason in ((FILESYSTEM_HANDLERS_RELATIVE, "unsafe_filesystem_handler"),
@@ -491,7 +531,8 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     if "if (!handler) {" not in updated or "t.name in TOOL_HANDLERS" not in updated:
         raise AuditError("dispatcher_fallback_unreviewed")
     updated = guard_file_mutations(updated)
-    updated_edit = edit_conflict_errors(edit_path.read_text(encoding="utf-8"))
+    updated_edit = range_edit_errors(edit_conflict_errors(edit_path.read_text(encoding="utf-8")))
+    updated_excel = excel_range_bounds(excel_path.read_text(encoding="utf-8"))
     updated_filesystem = unknown_birthtime(filesystem_path.read_text(encoding="utf-8"))
     updated_filesystem_handlers = multiple_read_errors(filesystem_handlers_path.read_text(encoding="utf-8"))
     updated_binary = binary_read_errors(binary_path.read_text(encoding="utf-8"))
@@ -505,6 +546,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
         search_path.read_text(encoding="utf-8"), search_handlers_path.read_text(encoding="utf-8"))
     path.write_text(updated, encoding="utf-8")
     edit_path.write_text(updated_edit, encoding="utf-8")
+    excel_path.write_text(updated_excel, encoding="utf-8")
     filesystem_path.write_text(updated_filesystem, encoding="utf-8")
     filesystem_handlers_path.write_text(updated_filesystem_handlers, encoding="utf-8")
     binary_path.write_text(updated_binary, encoding="utf-8")

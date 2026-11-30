@@ -49,6 +49,9 @@ EDIT = """async function edit() {
     }
     return writeReplacement();
 }
+async function rangeEdit() {
+                await handler.editRange!(validatedPath!, parsed.range!, content, parsed.options);
+}
 """
 
 FILESYSTEM = """    const info: Record<string, any> = {
@@ -80,6 +83,18 @@ BINARY = """class BinaryFileHandler {
         };
     }
     async write() { throw new Error('unchanged'); }
+}
+"""
+
+EXCEL = """class ExcelFileHandler {
+    async editRange(content: any, cellRange: string) {
+        if (!Array.isArray(content)) {
+            throw new Error('invalid content');
+        }
+        if (cellRange) {
+            const { startRow, startCol } = this.parseCellRange(cellRange);
+        }
+    }
 }
 """
 
@@ -234,6 +249,7 @@ class BrcHardeningTests(unittest.TestCase):
                      "packages/agent/src/core/tools/improved-process-tools.ts", "packages/agent/src/core/terminal-manager.ts",
                      "packages/agent/src/core/types.ts",
                      "packages/agent/src/core/utils/files/binary.ts",
+                     "packages/agent/src/core/utils/files/excel.ts",
                      "packages/agent/src/core/search-manager.ts",
                      "packages/agent/src/core/handlers/search-handlers.ts"):
             self.assertIn(path, [line.strip() for line in paths.splitlines()])
@@ -256,6 +272,8 @@ class BrcHardeningTests(unittest.TestCase):
         self.binary = self.root / "packages/agent/src/core/utils/files/binary.ts"
         self.binary.parent.mkdir(parents=True)
         self.binary.write_text(BINARY, encoding="utf-8")
+        self.excel = self.binary.parent / "excel.ts"
+        self.excel.write_text(EXCEL, encoding="utf-8")
         self.terminal = self.root / "packages/agent/src/core/terminal-manager.ts"
         self.terminal.write_text(TERMINAL, encoding="utf-8")
         self.types = self.root / "packages/agent/src/core/types.ts"
@@ -361,9 +379,32 @@ class BrcHardeningTests(unittest.TestCase):
     def test_edit_conflict_is_error_and_success_branch_is_preserved(self):
         apply(self.root)
         actual = self.edit.read_text(encoding="utf-8")
-        expected = EDIT.replace("        return {\n", "        return {\n            isError: true,\n")
+        from scripts.h15_brc_apply_policy_patch import range_edit_errors
+        expected = range_edit_errors(EDIT.replace("        return {\n", "        return {\n            isError: true,\n"))
         self.assertEqual(actual, expected)
         self.assertIn("return writeReplacement();", actual)
+        self.assertIn("h1063RangeResult.success !== true", actual)
+
+    def test_changed_range_handler_refuses_before_any_source_write(self):
+        changed = EDIT.replace("await handler.editRange!", "await unsafeRange!")
+        self.edit.write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_range_edit_handler"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.edit.read_text(encoding="utf-8"), changed)
+
+    def test_excel_range_bounds_are_enforced_and_drift_fails_closed(self):
+        changed = EXCEL.replace("this.parseCellRange(cellRange)", "this.parseCellRange(other)")
+        self.excel.write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_excel_range_handler"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.excel.read_text(encoding="utf-8"), changed)
+        self.excel.write_text(EXCEL, encoding="utf-8")
+        apply(self.root)
+        result = self.excel.read_text(encoding="utf-8")
+        self.assertIn("HERMES_EXCEL_RANGE_EXCEEDED", result)
+        self.assertIn("cellRange.toUpperCase()", result)
 
     def test_patch_marks_ambiguous_epoch_without_removing_created_field(self):
         apply(self.root)

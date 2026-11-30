@@ -119,12 +119,39 @@ async function checkPdfResource(value) {
   await checkPath(value);
 }
 
+function checkedExcelRange(range, rows) {
+  const bang = range.indexOf('!');
+  if (bang < 0) return range; // upstream's whole-sheet mode
+  if (bang === 0 || range.indexOf('!',bang+1) >= 0) throw Error('H454_PERSONAL_RANGE_CONTENT_INVALID');
+  const cells = range.slice(bang+1).toUpperCase();
+  const match = /^([A-Z]{1,3})([1-9]\d{0,6})(?::([A-Z]{1,3})([1-9]\d{0,6}))?$/.exec(cells);
+  if (!match) throw Error('H454_PERSONAL_RANGE_CONTENT_INVALID');
+  const column = value => [...value].reduce((n,ch) => n*26+ch.charCodeAt(0)-64,0);
+  const firstRow=Number(match[2]), firstCol=column(match[1]);
+  const lastRow=match[4] ? Number(match[4]) : firstRow, lastCol=match[3] ? column(match[3]) : firstCol;
+  if (lastRow < firstRow || lastCol < firstCol || lastRow > 1048576 || lastCol > 16384 ||
+      rows.length > lastRow-firstRow+1 || rows.some(row=>row.length > lastCol-firstCol+1))
+    throw Error('H454_PERSONAL_RANGE_EXCEEDED');
+  return range.slice(0,bang+1) + cells;
+}
+
 async function authorize(name, args) {
   if (!allowed.has(name) || !args || typeof args !== 'object' || Array.isArray(args))
     throw Error('CALL_DENIED');
   const modifiedPath = name === 'write_file' ? args.path : name === 'edit_block' ? args.file_path : null;
   if (typeof modifiedPath === 'string' && /\.(?:xls|xlsm|xlsb|xltm|xlam)$/i.test(modifiedPath))
     throw Error('H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED');
+  if (name === 'edit_block' && typeof args.range === 'string' && args.range !== '') {
+    if (typeof modifiedPath === 'string' && /\.docx$/i.test(modifiedPath))
+      throw Error('H454_PERSONAL_RANGE_EDIT_UNSUPPORTED');
+    if (typeof modifiedPath === 'string' && /\.xlsx$/i.test(modifiedPath)) {
+      let rows = args.content;
+      if (typeof rows === 'string') { try { rows = JSON.parse(rows); } catch { throw Error('H454_PERSONAL_RANGE_CONTENT_INVALID'); } }
+      if (!Array.isArray(rows) || !rows.length || rows.some(row => !Array.isArray(row) || !row.length))
+        throw Error('H454_PERSONAL_RANGE_CONTENT_INVALID');
+      args = {...args,range:checkedExcelRange(args.range,rows)};
+    }
+  }
   let paths = [];
   if (['read_file', 'write_file', 'create_directory', 'list_directory', 'get_file_info', 'start_search'].includes(name)) paths = [args.path];
   if (name === 'read_multiple_files') paths = args.paths;
@@ -210,7 +237,8 @@ async function main() {
     } catch (error) {
       send({ type: 'result', id: frame.id, result: { isError: true,
         content: [{ type: 'text', text: dispatched ? 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'
-          : error?.message === 'H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED' ? error.message
+          : ['H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED','H454_PERSONAL_RANGE_EDIT_UNSUPPORTED',
+             'H454_PERSONAL_RANGE_CONTENT_INVALID','H454_PERSONAL_RANGE_EXCEEDED'].includes(error?.message) ? error.message
           : error?.message?.startsWith('H454_PDF_') ? error.message : 'H454_PERSONAL_CALL_DENIED' }] } });
     }
   }
