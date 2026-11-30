@@ -154,6 +154,14 @@ assert.equal(recent.entries[1].tool,'other'); assert.equal(recent.entries[1].err
 assert.equal(recent.entries[2].status,'unknown');
 const stats=api.usageSnapshot({},auditStore,'owner',[{online:true,paused:false},{online:true,paused:true}]);
 assert.deepEqual(stats.calls,{total:3,success:0,error:1,unknown:2});
+assert.deepEqual(stats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2}]);
+const multiRows=[...auditRows,{device_id:'second',tool:'read_file',ts:16,ok:1,ms:1,error:null}];
+const multiStore={...auditStore,recentAudit:()=>multiRows,
+ getDevice:id=>id==='second'?{user_id:'owner'}:auditStore.getDevice(id)};
+const multiStats=api.usageSnapshot({},multiStore,'owner',[]);
+assert.deepEqual(multiStats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2},
+ {deviceId:'second',total:1,success:1,error:0,unknown:0}]);
+assert.ok(!JSON.stringify(multiStats.calls_by_device).includes('transferred'));
 assert.equal(stats.availability.online,1); assert.equal(stats.availability.uptime,'NO_DATA');
 assert.equal(stats.model_quota,'NOT_MEASURED');
 const connectedAt=Date.now()-5000;

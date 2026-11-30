@@ -93,7 +93,19 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
     return {status:'refused',reason:'invalid_arguments'};
   const recent = recentToolCalls({limit:100},store,userId);
-  const entries = recent.entries as {status:string}[];
+  const entries = recent.entries as {deviceId:string;status:string}[];
+  const byDevice = new Map<string,{deviceId:string;total:number;success:number;error:number;unknown:number}>();
+  for (const entry of entries) {
+    let counts = byDevice.get(entry.deviceId);
+    if (!counts) {
+      counts = {deviceId:entry.deviceId,total:0,success:0,error:0,unknown:0};
+      byDevice.set(entry.deviceId,counts);
+    }
+    counts.total++;
+    if (entry.status === 'success') counts.success++;
+    else if (entry.status === 'error') counts.error++;
+    else counts.unknown++;
+  }
   const observedAt = Date.now();
   const sessions = devices.filter(d => d.online === true && d.paused !== true && typeof d.deviceId === 'string')
     .slice(0,100).flatMap(d => {
@@ -105,6 +117,7 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
   return {status:'ok',audit_scope:'current_device_entries_from_latest_100_owner_audit_entries',
     calls:{total:entries.length,success:entries.filter(e=>e.status==='success').length,
       error:entries.filter(e=>e.status==='error').length,unknown:entries.filter(e=>e.status==='unknown').length},
+    calls_by_device:[...byDevice.values()],
     availability:{observed_at_ms:observedAt,paired:devices.length,
       online:devices.filter(d=>d.online===true && d.paused!==true).length,
       paused:devices.filter(d=>d.paused===true).length,uptime:'NO_DATA',
