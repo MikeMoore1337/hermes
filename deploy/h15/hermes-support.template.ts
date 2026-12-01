@@ -48,7 +48,7 @@ export const SUPPORT_TOOLS = [
   {name:'report_remote_support_outcome', description:'Record a bounded support outcome in the local relay audit without free text or external transmission.',
     inputSchema:{type:'object',properties:{articleId:{type:'string',minLength:1,maxLength:64}, outcome:{type:'string',enum:['resolved','unresolved','not_attempted']},deviceId:{type:'string',maxLength:128}},required:['articleId','outcome'],additionalProperties:false}},
 ];
-type SupportAudit = {getDevice(id:string): {user_id:string;paused?:number|boolean;token_hash?:string}|undefined; audit(row: {ts:number;user_id:string;device_id:string|null;client:null;
+type SupportAudit = {getDevice(id:string): {device_id?:string;user_id:string;name?:string;paused?:number|boolean;token_hash?:string}|undefined; audit(row: {ts:number;user_id:string;device_id:string|null;client:null;
   tool:string;args_hash:null;ok:number;ms:null;error:string|null}):void};
 type DeviceObservation = {deviceId?:unknown; online?:unknown; paused?:unknown};
 export function supportAction(name:string, args:unknown, store:SupportAudit, userId:string,
@@ -60,10 +60,13 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
     if (Object.keys(input).some(k => k !== 'deviceId') || typeof input.deviceId !== 'string' ||
         !/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId)) return {status:'refused',reason:'invalid_arguments'};
     const grant=store.getDevice(input.deviceId);
-    if (!grant || grant.user_id !== userId) return {status:'refused',reason:'device_unavailable'};
+    if (!grant || grant.user_id !== userId || grant.device_id !== input.deviceId)
+      return {status:'refused',reason:'device_unavailable'};
     if (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true)
       return {status:'refused',reason:'device_state_unavailable'};
-    const guidance={deviceId:input.deviceId,administration_route:'/admin',
+    const deviceName=typeof grant.name === 'string' && grant.name.length > 0 && grant.name.length <= 128 &&
+      !/[\x00-\x1f\x7f]/.test(grant.name) ? grant.name : null;
+    const guidance={deviceId:input.deviceId,deviceName,administration_route:'/admin',
       scope:'new_remote_calls_to_this_device',in_flight_calls:'may_continue',
       observed_at_ms:Date.now(),observation:'grant_snapshot_may_change',
       transport:'may_remain_connected',host_power:'unchanged',changed_by_tool:false};

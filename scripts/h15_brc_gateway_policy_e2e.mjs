@@ -474,6 +474,7 @@ try {
     const pendingShutdownValue=JSON.parse(pendingShutdown.content[0].text);
     if (!pendingShutdown.isError || pendingShutdownValue.status !== 'owner_action_required' ||
         pendingShutdownValue.approval !== 'not_observed' || pendingShutdownValue.changed_by_tool !== false ||
+        pendingShutdownValue.deviceName !== personalGrant.name ||
         personalGrant.paused !== false) throw Error('SHUTDOWN_APPROVAL_GATE_FAILED');
     personalGrant.paused=true; // Synthetic owner action; no browser or real device is used.
     const pausedShutdown=await nextClient.callTool({name:'shutdown',arguments:{deviceId:personalId}});

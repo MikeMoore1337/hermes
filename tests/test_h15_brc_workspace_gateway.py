@@ -119,11 +119,12 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         code = r"""
 const assert=require('node:assert/strict'), api=require(process.argv[1]);
 const entries=[]; let paused=0, token='current', liveToken='current', liveOwner='owner';
-const store={getDevice:id=>id==='mine'?{user_id:'owner',paused,token_hash:token}:{user_id:'other'},audit:row=>entries.push(row)};
+const store={getDevice:id=>id==='mine'?{device_id:id,user_id:'owner',name:'Synthetic device',paused,token_hash:token}:{device_id:id,user_id:'other'},audit:row=>entries.push(row)};
 const hub={get:id=>id==='mine'?{ownerId:liveOwner,socket:{hermesAuthTokenHash:liveToken}}:undefined};
 const ready=api.supportAction('shutdown',{deviceId:'mine'},store,'owner');
 assert.equal(ready.status,'owner_action_required'); assert.equal(ready.approval,'not_observed');
 assert.equal(ready.changed_by_tool,false); assert.equal(ready.host_power,'unchanged');
+assert.equal(ready.deviceName,'Synthetic device');
 assert.equal(api.supportAction('shutdown',{deviceId:'foreign'},store,'owner').reason,'device_unavailable');
 assert.equal(api.supportAction('shutdown',{deviceId:'mine',approved:true},store,'owner').reason,'invalid_arguments');
 paused=1;
