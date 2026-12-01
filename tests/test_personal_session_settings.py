@@ -207,10 +207,105 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(restored['previous_idle_receive_timeout_seconds'],10)
         self.assertEqual(self.store().read_idle(),restored)
 
+    def test_result_limit_is_versioned_and_survives_restart(self):
+        store=self.store()
+        self.assertEqual(store.read_result(),{'revision':0,'max_tool_result_bytes':1048576,
+                                              'previous_max_tool_result_bytes':None})
+        changed=store.set_result(expected_revision=0,value=16384,request_id='result-1')
+        self.assertEqual(self.store().read_result(),changed)
+        with self.assertRaises(SettingsConflict):
+            store.set_result(expected_revision=0,value=8192,request_id='result-2')
+        with self.assertRaises(SettingsDenied):
+            store.set_idle(expected_revision=0,value=10,request_id='result-1')
+        with self.assertRaises(SettingsDenied):
+            store.set_result(expected_revision=1,value=8192,request_id='result-1')
+        for value in (8191,1048577,True,1.5,'8192'):
+            with self.subTest(value=value), self.assertRaises(SettingsDenied):
+                store.set_result(expected_revision=1,value=value,request_id='result-3')
+        restored=store.set_result(expected_revision=1,value=1048576,request_id='result-restore')
+        self.assertEqual(restored['previous_max_tool_result_bytes'],16384)
+        self.assertEqual(self.store().read_result(),restored)
+
+    def test_v2_migration_keeps_existing_limits(self):
+        store=self.store()
+        store.set_max_calls(expected_revision=0,value=3,request_id='calls-prior')
+        store.set_idle(expected_revision=0,value=10,request_id='idle-prior')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE result_changes')
+            db.execute('DROP TABLE result_settings')
+            db.execute('PRAGMA user_version=2')
+            db.commit()
+        migrated=self.store()
+        self.assertEqual(migrated.read()['max_calls_per_connection'],3)
+        self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],10)
+        self.assertEqual(migrated.read_result()['max_tool_result_bytes'],1048576)
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(3,))
+            with self.assertRaises(ValueError):
+                migrated._validate(db,version=2)
+
+    def test_invalid_v2_is_not_migrated(self):
+        store=self.store()
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE result_changes')
+            db.execute('DROP TABLE result_settings')
+            db.execute('PRAGMA user_version=2')
+            db.execute('UPDATE idle_settings SET idle_seconds=4')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(2,))
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='result_settings'").fetchone())
+
+    def test_interrupted_v2_migration_rolls_back_before_retry(self):
+        store=self.store()
+        store.set_idle(expected_revision=0,value=10,request_id='idle-prior')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE result_changes')
+            db.execute('DROP TABLE result_settings')
+            db.execute('PRAGMA user_version=2')
+            db.commit()
+        code=('import os,sqlite3,sys; db=sqlite3.connect(sys.argv[1],isolation_level=None); '
+              'db.execute("PRAGMA synchronous=FULL"); db.execute("BEGIN IMMEDIATE"); '
+              'db.execute("CREATE TABLE result_settings (value INTEGER)"); '
+              'db.execute("PRAGMA user_version=3"); os._exit(24)')
+        child=subprocess.run([sys.executable,'-B','-c',code,str(store.path)],capture_output=True,timeout=15)
+        self.assertEqual(child.returncode,24,child.stderr.decode(errors='replace'))
+        migrated=self.store()
+        self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],10)
+        self.assertEqual(migrated.read_result()['max_tool_result_bytes'],1048576)
+
+    def test_simultaneous_result_updates_have_one_winner(self):
+        first,second=self.store(),self.store()
+        def update(item):
+            store,value=item
+            try:
+                return store.set_result(expected_revision=0,value=value,request_id='result-'+str(value))
+            except SettingsConflict:
+                return 'conflict'
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes=list(executor.map(update,[(first,8192),(second,16384)]))
+        self.assertEqual(sum(value=='conflict' for value in outcomes),1)
+        self.assertIn(first.read_result()['max_tool_result_bytes'],(8192,16384))
+
+    def test_corrupt_result_history_is_never_accepted(self):
+        store=self.store()
+        store.set_result(expected_revision=0,value=8192,request_id='result-1')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('UPDATE result_changes SET old_value=1')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            store.read_result()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+
     def test_v1_store_migrates_atomically_without_resetting_existing_limit(self):
         store=self.store()
         store.set_max_calls(expected_revision=0,value=3,request_id='prior-change')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE result_changes')
+            db.execute('DROP TABLE result_settings')
             db.execute('DROP TABLE idle_changes')
             db.execute('DROP TABLE idle_settings')
             db.execute('PRAGMA user_version=1')
@@ -220,7 +315,7 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(migrated.read()['revision'],1)
         self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],50)
         with closing(sqlite3.connect(store.path)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(2,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(3,))
             with self.assertRaises(ValueError):
                 migrated._validate(db,version=1)
 
@@ -238,6 +333,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
     def test_corrupt_v1_is_not_migrated_or_reset(self):
         store=self.store()
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE result_changes')
+            db.execute('DROP TABLE result_settings')
             db.execute('DROP TABLE idle_changes')
             db.execute('DROP TABLE idle_settings')
             db.execute('PRAGMA user_version=1')
@@ -254,6 +351,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_max_calls(expected_revision=0,value=3,request_id='prior-change')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE result_changes')
+            db.execute('DROP TABLE result_settings')
             db.execute('DROP TABLE idle_changes')
             db.execute('DROP TABLE idle_settings')
             db.execute('PRAGMA user_version=1')

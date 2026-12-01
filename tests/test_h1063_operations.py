@@ -116,6 +116,18 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   assert.equal(verified.manifest_scope,'worker_self_reported_startup_only_not_current_code_attestation');
   assert.equal(logs.length,2);
   assert.ok(!JSON.stringify(logs).includes('b'.repeat(64)));
+  hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+    roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],
+    result_session_settings:{revision:1,max_tool_result_bytes:8192,previous_max_tool_result_bytes:1048576},
+    active_max_tool_result_bytes:1048576})}]});
+  const resultLimit=await api.readPersonalConfig({deviceId:id},hub,store,ctx);
+  assert.equal(resultLimit.worker_result_session_settings.max_tool_result_bytes,8192);
+  assert.equal(resultLimit.active_max_tool_result_bytes,1048576);
+  hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+    roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],
+    result_session_settings:{revision:1,max_tool_result_bytes:1,previous_max_tool_result_bytes:1048576},
+    active_max_tool_result_bytes:1048576})}]});
+  assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
   const connected=dev;
   const configBody={schema:'hermes-personal-config-v1',roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file']};
   hub.call=async()=>{dev=undefined;return {content:[{type:'text',text:JSON.stringify(configBody)}]}};
@@ -216,6 +228,16 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
  const idleBefore=calls;hub.call=async()=>{calls++;throw Error('SECRET_FIXTURE')};
  const idleLost=await api.updatePersonalConfig(idleArgs,hub,store,ctx);
  assert.equal(idleLost.status,'unknown');assert.equal(idleLost.do_not_retry,true);assert.equal(calls,idleBefore+1);
+ const resultArgs={...args,key:'max_tool_result_bytes',value:8192};
+ for(const value of [8191,1048577,true])
+  assert.equal((await api.updatePersonalConfig({...resultArgs,value},hub,store,ctx)).reason,'invalid_arguments');
+ dev={...dev,tools:[...dev.tools,{name:'hermes_configure_personal_result_limit'}]};
+ hub.call=async(...a)=>{calls++;wire=a;return wrap({status:'changed',revision:1,max_tool_result_bytes:8192,
+  previous_max_tool_result_bytes:1048576,active_max_tool_result_bytes:1048576,applies_after_reconnect:true})};
+ const resultChanged=await api.updatePersonalConfig(resultArgs,hub,store,ctx);
+ assert.equal(resultChanged.status,'changed');assert.equal(resultChanged.previous_value,1048576);
+ assert.equal(resultChanged.scope,'worker_self_reported_tool_result_frame_limit_not_file_or_os_limit');
+ assert.deepEqual(wire.slice(0,3),[id,'hermes_configure_personal_result_limit',{expected_revision:0,value:8192}]);
  dev={...dev,tools:[]};
  assert.equal((await api.updatePersonalConfig(args,hub,store,ctx)).reason,'agent_capability_unavailable');
 })().catch(error=>{console.error(error);process.exitCode=1});

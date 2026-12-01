@@ -91,17 +91,24 @@ size limits, a lifetime call quota, process execution timeouts, or OS CPU and
 memory ceilings. Older workers report these values as `NO_DATA`.
 Deploy a relay that accepts these optional fields before a worker that sends
 them; an older strict relay may refuse the configuration snapshot.
-The source candidate exposes `set_config_value` for two independent settings:
+The source candidate exposes `set_config_value` for three independent settings:
 `max_calls_per_connection` from 1 to 64, and `idle_receive_timeout_seconds`
-from 5 to 50. Read the corresponding `worker_session_settings.revision` or
-`worker_idle_session_settings.revision` with `get_config`, then provide it as
-`expected_revision` with the desired value. Each setting has its own revision;
-the two snapshots are not an atomic combined observation. The worker persists
+from 5 to 50, and `max_tool_result_bytes` from 8192 to 1048576. Read the
+corresponding `worker_session_settings.revision`,
+`worker_idle_session_settings.revision` or `worker_result_session_settings.revision`
+with `get_config`, then provide it as `expected_revision` with the desired value.
+Each setting has its own revision; the snapshots are not an atomic combined observation. The worker persists
 the new revision and previous value in its owner-protected state, then requests
 a new connection. The returned active value describes the old connection; use
 a later `get_config` to observe the new connection. These are a per-connection
-call limit and receive idle timeout, not a lifetime quota, request execution
-timeout, file-size limit or OS resource boundary. A shorter idle timeout can
+call limit, receive idle timeout and serialized result-frame bound, not a
+lifetime quota, request execution timeout, file-size limit or OS resource boundary.
+The result bound includes the JSON envelope and escaped output bytes; internal
+configuration replies remain available for recovery. Oversized results are
+replaced with `H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY` and
+`HERMES_TOOL_RESULT_SIZE_LIMIT_EXCEEDED`; the tool
+may already have changed state, so do not repeat it automatically. Cached
+result retrieval is also bounded. A shorter idle timeout can
 increase reconnections; it does not cancel a running request.
 The prior value can be restored by a new versioned change. Local history is
 limited to 128 changes per setting and stores numeric values, timestamps and
@@ -116,13 +123,14 @@ marker is not recreated, because that would silently reset a previous limit.
 The private state directory is a trusted host boundary. Database files with
 reparse points or multiple hard links are refused; this does not prove safety
 against an independently privileged process racing path or link changes.
-The worker migrates the settings database from schema v1 to v2 in one
-transaction after validating v1; the v2 schema preserves the earlier call
-limit and initializes the idle timeout to the existing 50-second default.
-The immediately preceding v1 worker rejects v2, so rolling back that worker
-without a proven compatible recovery procedure is unavailable. A still older
+The worker migrates the settings database from schema v1 or v2 to v3 in one
+transaction after validating the prior schema. It preserves existing limits,
+initializes the idle timeout to 50 seconds when upgrading v1, and initializes
+the result limit to the prior 1048576-byte frame bound. The preceding v1 and v2
+workers reject v3, so rolling back without a proven compatible recovery
+procedure is unavailable. A still older
 worker that does not read the settings store can silently restore its built-in
-64-call limit and 50-second idle timeout. Verify and preserve the settings and replay journals together,
+64-call limit, 50-second idle timeout and larger result bound. Verify and preserve the settings and replay journals together,
 and block such a rollback while a narrower value would be lost unless a
 separately approved compatible recovery procedure has been proven.
 An older agent without the internal read capability returns unavailable.

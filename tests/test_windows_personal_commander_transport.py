@@ -150,6 +150,48 @@ class PersonalTransportTests(unittest.TestCase):
             self.assertEqual(body['idle_session_settings']['previous_idle_receive_timeout_seconds'],50)
             self.assertNotIn(transport.CONFIG_IDLE_TOOL,body['operations'])
 
+    def test_result_limit_applies_after_reconnect_without_reexecuting_effect(self):
+        with tempfile.TemporaryDirectory(prefix='h1063-result-setting-') as temporary:
+            settings,_=make_settings(Path(temporary).resolve())
+            tools=TOOLS+[transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA,transport.CONFIG_IDLE_SCHEMA,
+                         transport.CONFIG_RESULT_SCHEMA,transport.RECOVERY_SCHEMA]
+            cache=transport.PersonalResultCache()
+            self.addCleanup(cache.close)
+            calls=[]
+            common=dict(device_id=DEVICE,bearer=TOKEN,tools=tools,
+                        dispatch=lambda name,args:calls.append(name) or {'content':[{'type':'text','text':'x'*9000}]},
+                        is_active=lambda:True,claim_call=lambda _:True,result_cache=cache,
+                        config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            change=Socket([WELCOME,{'type':'call','id':'result-change','tool':transport.CONFIG_RESULT_TOOL,
+                                    'args':{'expected_revision':0,'value':8192}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:change,**common),'settings_reload_requested')
+            body=json.loads(change.sent[-1]['result']['content'][0]['text'])
+            self.assertEqual(body['active_max_tool_result_bytes'],transport.MAX_FRAME)
+            self.assertEqual(body['max_tool_result_bytes'],8192)
+            operation='550e8400-e29b-41d4-a716-446655440000'
+            prior='550e8400-e29b-41d4-a716-446655440001'
+            self.assertTrue(cache.record(prior,{'content':[{'type':'text','text':'y'*9000}]}))
+            after=Socket([WELCOME,{'type':'call','id':'inspect','tool':transport.CONFIG_TOOL,'args':{}},
+                          {'type':'call','id':operation,'tool':'write_file','args':{},
+                           'client':{'version':transport.RECOVERABLE_CALL_VERSION}},
+                          {'type':'call','id':'recover','tool':transport.RECOVERY_TOOL,'args':{'operationId':operation}},
+                          {'type':'call','id':'recover-prior','tool':transport.RECOVERY_TOOL,'args':{'operationId':prior}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:after,**common),'idle_timeout')
+            snapshot=json.loads(after.sent[1]['result']['content'][0]['text'])
+            self.assertEqual(snapshot['active_max_tool_result_bytes'],8192)
+            self.assertEqual(snapshot['result_session_settings']['max_tool_result_bytes'],8192)
+            self.assertNotIn(transport.CONFIG_RESULT_TOOL,snapshot['operations'])
+            result=after.sent[2]['result']
+            self.assertTrue(result['isError'])
+            self.assertEqual(result['content'][0]['text'],'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY')
+            self.assertEqual(result['content'][1]['text'],'HERMES_TOOL_RESULT_SIZE_LIMIT_EXCEEDED')
+            recovered=json.loads(after.sent[3]['result']['content'][0]['text'])
+            self.assertEqual(recovered['result'],result)
+            self.assertTrue(after.sent[4]['result']['isError'])
+            self.assertEqual(after.sent[4]['result']['content'][0]['text'],
+                             'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY')
+            self.assertEqual(calls,['write_file'])
+
     def test_stale_session_setting_does_not_change_state(self):
         with tempfile.TemporaryDirectory(prefix='h1063-session-limit-') as temporary:
             settings,_ = make_settings(Path(temporary).resolve())
