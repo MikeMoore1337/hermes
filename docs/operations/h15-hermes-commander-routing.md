@@ -117,6 +117,17 @@ An older agent without the internal read capability returns unavailable.
 a stop signal cannot be requested. A successful response means the signal was
 accepted for the associated search process; inspect search status separately to
 confirm completion. It does not prove that other processes were stopped.
+The `shutdown` tool provides a read-only owner-guided pause workflow for an
+explicitly selected owned device. If its grant is active, it returns the device
+ID and asks the owner to use Pause on the existing authenticated `/admin` page;
+it does not interpret a client argument as approval and does not change the
+grant itself. A subsequent call reports `access_disabled` only if the stored
+grant is paused. This prevents new routed calls under that grant; already
+running work may continue and the device socket may remain connected or
+reconnect. The tool does not stop the computer. The owner can use Resume in
+the same admin page to restore remote access. The reported state is not proof
+of who clicked Pause or that a prior in-flight operation finished.
+
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. An article can include an owner-scoped relay snapshot:
 a paused grant is an observed fact, while the cause of an offline or connected

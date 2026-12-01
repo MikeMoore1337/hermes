@@ -126,7 +126,7 @@ must(tools.has('read_file') && tools.has('write_file') &&
      tools.has('start_process') && tools.has('list_devices'),
      'TWO_NATIVE_MCP_REAL_FILE_AND_PROCESS_TOOLS');
 must(tools.has('get_config') && !tools.has('hermes_inspect_personal_config') && !tools.has('hermes_configure_personal_session') && !tools.has('hermes_configure_personal_idle_timeout') &&
-     !tools.has('send_file_transfer') && tools.has('set_config_value') && tools.has('get_recent_tool_calls'),
+     !tools.has('send_file_transfer') && tools.has('set_config_value') && tools.has('shutdown') && tools.has('get_recent_tool_calls'),
      'TWO_NATIVE_MCP_RESTRICTED_TOOLSET');
 const call = (name, args) => rpc('tools/call', { name, arguments: args });
 

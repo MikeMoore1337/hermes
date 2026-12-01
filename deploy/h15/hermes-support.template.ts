@@ -39,6 +39,8 @@ const SUPPORT_ARTICLES = [
 ] as const;
 const SUPPORT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 export const SUPPORT_TOOLS = [
+  {name:'shutdown', description:'Guide the owner to pause a specific device using the existing authenticated admin page, then check whether its grant is paused. This tool does not pause the device, stop running work, close its connection, or shut down the computer.',
+    inputSchema:{type:'object',properties:{deviceId:{type:'string',minLength:1,maxLength:128}},required:['deviceId'],additionalProperties:false},annotations:{readOnlyHint:true}},
   {name:'search_remote_support', description:'Search the built-in Hermes troubleshooting articles; no external support service is contacted.',
     inputSchema:{type:'object',properties:{query:{type:'string',minLength:1,maxLength:160}},required:['query'],additionalProperties:false}, annotations:{readOnlyHint:true}},
   {name:'read_remote_support_article', description:'Read a troubleshooting article and optionally an owned device’s relay snapshot. A connection is not proof of responsiveness; other causes are not diagnosed.',
@@ -54,6 +56,23 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
     hub?:{get(id:string):{ownerId:string;socket:object}|undefined}):Record<string,unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused',reason:'invalid_arguments'};
   const input = args as Record<string,unknown>;
+  if (name === 'shutdown') {
+    if (Object.keys(input).some(k => k !== 'deviceId') || typeof input.deviceId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId)) return {status:'refused',reason:'invalid_arguments'};
+    const grant=store.getDevice(input.deviceId);
+    if (!grant || grant.user_id !== userId) return {status:'refused',reason:'device_unavailable'};
+    if (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true)
+      return {status:'refused',reason:'device_state_unavailable'};
+    const guidance={deviceId:input.deviceId,administration_route:'/admin',
+      scope:'new_remote_calls_to_this_device',in_flight_calls:'may_continue',
+      transport:'may_remain_connected',host_power:'unchanged',changed_by_tool:false};
+    if (!grant.paused) return {status:'owner_action_required',...guidance,
+      action:'In the existing authenticated admin page, select this device and choose Pause. Then call shutdown again to check the grant.',
+      approval:'not_observed'};
+    return {status:'access_disabled',...guidance,grant_state:'paused',
+      confirmation:'current_grant_state_not_proof_of_who_pressed_pause',
+      recovery:'The owner can choose Resume for this device in the existing authenticated admin page.'};
+  }
   if (name === 'search_remote_support') {
     if (Object.keys(input).some(k => k !== 'query') || typeof input.query !== 'string' ||
         input.query.length < 1 || input.query.length > 160) return {status:'refused',reason:'invalid_arguments'};

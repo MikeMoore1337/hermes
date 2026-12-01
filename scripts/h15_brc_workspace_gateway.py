@@ -72,14 +72,14 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
       catch { result = {status:'refused', reason:'observability_unavailable'}; }
       return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
     }
-    if (name === 'search_remote_support' || name === 'read_remote_support_article' || name === 'report_remote_support_outcome') {
+    if (name === 'shutdown' || name === 'search_remote_support' || name === 'read_remote_support_article' || name === 'report_remote_support_outcome') {
       let result: Record<string, unknown>;
       try { result = supportAction(name, args ?? {}, store, ctx.userId,
         name === 'read_remote_support_article' && args && typeof args === 'object' && !Array.isArray(args)
           && typeof (args as Record<string, unknown>).deviceId === 'string'
           ? listUserDevices(hub, store, ctx.userId) : [], hub); }
       catch { result = {status:'refused', reason:'support_unavailable'}; }
-      return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
+      return {content:[{type:'text', text:JSON.stringify(result)}], isError:name === 'shutdown' ? result.status !== 'access_disabled' : result.status !== 'ok'};
     }
     if (name === 'get_config') {
       let result: Record<string, unknown>;

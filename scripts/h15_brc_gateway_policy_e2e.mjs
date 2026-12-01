@@ -455,6 +455,24 @@ try {
         idleAfter.worker_idle_session_settings?.idle_receive_timeout_seconds !== 10) throw Error('PERSONAL_IDLE_REVISION_MISSING');
     const directIdle=await nextClient.callTool({name:'hermes_configure_personal_idle_timeout',arguments:{deviceId:personalId}});
     if (!directIdle.isError || idleCalls !== 1) throw Error('PRIVATE_IDLE_TOOL_EXPOSED');
+    if (!catalog.tools.some(tool=>tool.name === 'shutdown')) throw Error('SHUTDOWN_GUIDANCE_NOT_ADVERTISED');
+    const pendingShutdown=await nextClient.callTool({name:'shutdown',arguments:{deviceId:personalId}});
+    const pendingShutdownValue=JSON.parse(pendingShutdown.content[0].text);
+    if (!pendingShutdown.isError || pendingShutdownValue.status !== 'owner_action_required' ||
+        pendingShutdownValue.approval !== 'not_observed' || pendingShutdownValue.changed_by_tool !== false ||
+        personalGrant.paused !== false) throw Error('SHUTDOWN_APPROVAL_GATE_FAILED');
+    personalGrant.paused=true; // Synthetic owner action; no browser or real device is used.
+    const pausedShutdown=await nextClient.callTool({name:'shutdown',arguments:{deviceId:personalId}});
+    const pausedShutdownValue=JSON.parse(pausedShutdown.content[0].text);
+    if (pausedShutdown.isError || pausedShutdownValue.status !== 'access_disabled' ||
+        pausedShutdownValue.grant_state !== 'paused' || pausedShutdownValue.in_flight_calls !== 'may_continue' ||
+        pausedShutdownValue.host_power !== 'unchanged') throw Error('SHUTDOWN_GRANT_STATE_FAILED');
+    const writesBeforePausedCall=writes;
+    const pausedCall=await nextClient.callTool({name:'write_file',arguments:{deviceId:personalId,path:'/workspace/test',content:'fixture'}});
+    if (!pausedCall.isError || writes !== writesBeforePausedCall) throw Error('PAUSED_DEVICE_CALL_FORWARDED');
+    const forgedShutdown=await nextClient.callTool({name:'shutdown',arguments:{deviceId:personalId,approved:true}});
+    if (!forgedShutdown.isError) throw Error('SHUTDOWN_CLIENT_CONFIRMATION_ACCEPTED');
+    personalGrant.paused=false;
     const configDenied=await nextClient.callTool({name:'get_config',arguments:{deviceId:'d-test'}});
     if (!configDenied.isError) throw Error('UNTRUSTED_CONFIG_READ_ACCEPTED');
     const direct=await nextClient.callTool({name:'hermes_inspect_personal_config',arguments:{deviceId:personalId}});
