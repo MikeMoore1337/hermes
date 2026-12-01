@@ -241,7 +241,18 @@ export async function handleGetMoreSearchResults(args) {
       content: [{ type: "text", text: output }],
     };
 }
-export async function handleStopSearch(args) { return originalStop(); }
+export async function handleStopSearch(args) {
+  if (success) {
+    return { content: [{type: "text", text: "terminated successfully"}] };
+  } else {
+      return {
+        content: [{
+          type: "text",
+          text: `Search session ${parsed.data.sessionId} not found or already completed.`
+        }],
+      };
+  }
+}
 """
 
 
@@ -296,6 +307,24 @@ class BrcHardeningTests(unittest.TestCase):
         })
         guard.start()
         self.addCleanup(guard.stop)
+
+    def test_missing_or_finished_search_returns_error_without_changing_message(self):
+        apply(self.root)
+        handler=self.search_handlers.read_text(encoding="utf-8")
+        stop=handler[handler.index("export async function handleStopSearch("):]
+        self.assertIn('isError: true,\n        content: [{', stop)
+        self.assertIn('not found or already completed.', stop)
+        self.assertIn('terminated successfully', stop)
+
+    def test_changed_stop_search_failure_branch_is_not_patched(self):
+        self.search_handlers.write_text(SEARCH_HANDLERS.replace('not found or already completed.',
+                                                               'unexpected stop response.'), encoding="utf-8")
+        paths=(self.dispatcher,self.edit,self.filesystem,self.filesystem_handlers,self.binary,
+               self.terminal,self.types,self.process_tools,self.search,self.search_handlers)
+        before={p:p.read_bytes() for p in paths}
+        with self.assertRaisesRegex(AuditError,"unreviewed_search_stop_handler"):
+            apply(self.root)
+        self.assertEqual({p:p.read_bytes() for p in paths},before)
 
     def test_changed_search_inputs_refuse_before_any_source_write(self):
         for target, original in ((self.search, SEARCH_MANAGER), (self.search_handlers, SEARCH_HANDLERS)):

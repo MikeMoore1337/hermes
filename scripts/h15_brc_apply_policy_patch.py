@@ -297,6 +297,12 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
     if parts[2].count(old) != 1:
         raise AuditError("unreviewed_search_timeout_handlers")
     parts[2] = parts[2].replace(old, "      if (results.wasIncomplete && !results.isError) {", 1)
+    stop_failure = ('      return {\n        content: [{\n          type: "text",\n'
+                    '          text: `Search session ${parsed.data.sessionId} not found or already completed.`')
+    if parts[3].count(stop_failure) != 1:
+        raise AuditError("unreviewed_search_stop_handler")
+    parts[3] = parts[3].replace(stop_failure,
+        stop_failure.replace('      return {\n', '      return {\n        isError: true,\n', 1), 1)
     return manager, "".join(parts)
 
 

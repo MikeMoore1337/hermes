@@ -120,6 +120,9 @@ if (process.argv[2] !== '--child') {
   assert.equal(partial.isError,true);
   assert.ok(partial.content.some(item=>item.type==='text' && item.text.includes('FIRST')));
   assert.ok(partial.content.some(item=>item.type==='text' && item.text.includes('Error - ')));
+  const missingSearch=await callTool('stop_search',{sessionId:'missing-synthetic-search'});
+  assert.equal(missingSearch.isError,true);
+  assert.match(missingSearch.content[0].text,/not found or already completed/);
   const binary=path.join(temp,'fixture.bin');
   const binaryBytes=Buffer.alloc(20000);
   for (let i=0;i<binaryBytes.length;i++) binaryBytes[i]=i%256;
