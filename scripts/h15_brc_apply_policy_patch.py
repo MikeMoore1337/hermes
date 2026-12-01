@@ -278,7 +278,13 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
     stop_new = ("    if (!session || session.isComplete || session.process.killed) {\n"
                 "      return false;\n    }\n\n"
                 "    // Acceptance of a signal is not proof of process exit.\n"
-                "    return session.process.kill('SIGTERM');")
+                "    const accepted = session.process.kill('SIGTERM');\n"
+                "    if (accepted) {\n"
+                "      session.isError = true;\n"
+                "      session.wasIncomplete = true;\n"
+                "      session.error = 'HERMES_SEARCH_CANCELLED: results may be incomplete.';\n"
+                "    }\n"
+                "    return accepted;")
     if manager.count(stop_old) != 1:
         raise AuditError("unreviewed_search_stop_manager")
     manager = manager.replace(stop_old, stop_new, 1)

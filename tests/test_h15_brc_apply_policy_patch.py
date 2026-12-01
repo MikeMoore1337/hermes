@@ -365,7 +365,9 @@ class BrcHardeningTests(unittest.TestCase):
         self.assertIn('Termination requested for search session', stop)
         manager=self.search.read_text(encoding="utf-8")
         self.assertIn('!session || session.isComplete || session.process.killed',manager)
-        self.assertIn("return session.process.kill('SIGTERM');",manager)
+        self.assertIn("const accepted = session.process.kill('SIGTERM');",manager)
+        self.assertIn("HERMES_SEARCH_CANCELLED: results may be incomplete.",manager)
+        self.assertIn("return accepted;",manager)
 
     def test_changed_stop_search_failure_branch_is_not_patched(self):
         self.search_handlers.write_text(SEARCH_HANDLERS.replace('not found or already completed.',

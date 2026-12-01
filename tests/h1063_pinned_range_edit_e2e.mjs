@@ -139,6 +139,10 @@ if (process.argv[2] !== '--child') {
   assert.notEqual(requestedSearch.isError,true);
   assert.match(requestedSearch.content[0].text,/Termination requested/);
   assert.equal(signals,2);
+  const requestedSession=searchManager.sessions.get('running-synthetic');
+  assert.equal(requestedSession.isError,true);
+  assert.equal(requestedSession.wasIncomplete,true);
+  assert.match(requestedSession.error,/HERMES_SEARCH_CANCELLED/);
   const duplicateStop=await callTool('stop_search',{sessionId:'running-synthetic'});
   assert.equal(duplicateStop.isError,true);
   assert.equal(signals,2);

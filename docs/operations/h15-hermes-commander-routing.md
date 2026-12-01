@@ -125,7 +125,9 @@ is still running.
 `stop_search` reports an error if the session is absent, already complete, or
 a stop signal cannot be requested. A successful response means the signal was
 accepted for the associated search process; inspect search status separately to
-confirm completion. It does not prove that other processes were stopped.
+confirm completion. The retained results are marked incomplete after an
+accepted cancellation, and must not be interpreted as a complete search. It
+does not prove that other processes were stopped.
 The `shutdown` tool provides a read-only owner-guided pause workflow for an
 explicitly selected owned device. If its grant is active, it returns the device
 ID and asks the owner to use Pause on the existing authenticated `/admin` page;

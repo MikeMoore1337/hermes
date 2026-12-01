@@ -578,6 +578,29 @@ try {
     if (partial) assert(searchText(result).includes('partial-marker') &&
       searchText(result).includes('INCOMPLETE'), 'MCP_SEARCH_TIMEOUT_RETAINS_PARTIAL_RESULTS');
   }
+  let ownedSearch, closed;
+  try {
+    childProcess.spawn = (_binary,_args,options) => {
+      ownedSearch=originalSpawn(process.execPath,['-e','setInterval(()=>{},1000);'],options);
+      closed=new Promise(resolve=>ownedSearch.once('close',resolve));
+      return ownedSearch;
+    };
+    syncBuiltinESMExports();
+    const started=await callTool('start_search',{...searchArgs,timeout_ms:10000});
+    const id=searchText(started).match(/session: (\S+)/)?.[1];
+    if (!id || started.isError || !ownedSearch) throw Error('MCP_SEARCH_CANCEL_START_FAILED');
+    assert(true, 'MCP_SEARCH_CANCEL_STARTED');
+    const stopped=await callTool('stop_search',{sessionId:id});
+    assert(stopped.isError !== true && searchText(stopped).includes('Termination requested'),
+      'MCP_SEARCH_CANCEL_REQUESTED');
+    await Promise.race([closed,pause(5000).then(()=>{throw Error('MCP_SEARCH_CANCEL_EXIT_TIMEOUT')})]);
+    const after=await callTool('get_more_search_results',{sessionId:id,offset:0,length:10});
+    assert(after.isError === true && !searchText(after).includes('✅ Search completed.') &&
+      /HERMES_SEARCH_CANCELLED|INCOMPLETE/.test(searchText(after)), 'MCP_SEARCH_CANCEL_INCOMPLETE');
+  } finally {
+    if (ownedSearch && ownedSearch.exitCode === null && ownedSearch.signalCode === null)
+      ownedSearch.kill('SIGKILL');
+  }
 } finally {
   childProcess.spawn = originalSpawn;
   syncBuiltinESMExports();
