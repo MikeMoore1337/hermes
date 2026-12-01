@@ -94,6 +94,15 @@ for (const name of [
 }
 console.log('HERMES_BRC_MALICIOUS_AGENT_TOOL_GATE=PASS');
 
+for (const args of [{offset:1.5},{length:0},{length:1001},{length:true}]) {
+  if (isPermittedRemoteTool('get_more_search_results',args)) throw Error('INVALID_SEARCH_PAGE_PERMITTED');
+  const before=forwarded;
+  const result=await invokeTool(hub,store,ctx,'get_more_search_results',{...args,deviceId:'d-test'});
+  if (result.ok || result.status!==403 || forwarded!==before) throw Error('INVALID_SEARCH_PAGE_FORWARDED');
+}
+for (const args of [{},{offset:-4,length:2},{offset:0,length:1000}])
+  if (!isPermittedRemoteTool('get_more_search_results',args)) throw Error('VALID_SEARCH_PAGE_REFUSED');
+
 for (const args of [{ isUrl: true, path: 'https://example.invalid' },
                    { isUrl: true, path: 'file:///etc/passwd' }]) {
   const before = forwarded;

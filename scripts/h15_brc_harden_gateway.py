@@ -147,6 +147,10 @@ const ALLOWED = new Set([
 export function isPermittedRemoteTool(name: string, args: Record<string, unknown>): boolean {
   if (!ALLOWED.has(name)) return false;
   if (name === 'read_file' && args.isUrl === true) return false;
+  if (name === 'get_more_search_results' &&
+      ((args.offset !== undefined && !Number.isSafeInteger(args.offset)) ||
+       (args.length !== undefined && (!Number.isSafeInteger(args.length) ||
+         (args.length as number) < 1 || (args.length as number) > 1000)))) return false;
   if ((name === 'import_public_project' || name === 'connect_original_vps_project' || name === 'connect_original_windows_project') &&
       (typeof args.deviceId !== 'string' || !/^h454-win-personal-[a-f0-9]{32}$/.test(args.deviceId))) return false;
   return true;
