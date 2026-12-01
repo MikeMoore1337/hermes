@@ -223,6 +223,22 @@ SEARCH_MANAGER = """        if (!session.isComplete && !session.process.killed) 
       if (session.totalMatches > 0) {
         session.isError = false;
       }
+  terminateSearch(sessionId) {
+    const session = this.sessions.get(sessionId);
+\x20\x20\x20\x20
+    if (!session) {
+      return false;
+    }
+
+    if (!session.process.killed) {
+      session.process.kill('SIGTERM');
+    }
+
+    // Don't delete session immediately - let user read final results
+    // It will be cleaned up by cleanup process
+\x20\x20\x20\x20
+    return true;
+  }
 """
 SEARCH_HANDLERS = """export async function handleStartSearch(args) {
     output += `${result.isComplete ? 'COMPLETED' : 'RUNNING'}`;
@@ -243,7 +259,7 @@ export async function handleGetMoreSearchResults(args) {
 }
 export async function handleStopSearch(args) {
   if (success) {
-    return { content: [{type: "text", text: "terminated successfully"}] };
+    return { content: [{type: "text", text: `Search session ${parsed.data.sessionId} terminated successfully.`}] };
   } else {
       return {
         content: [{
@@ -313,8 +329,11 @@ class BrcHardeningTests(unittest.TestCase):
         handler=self.search_handlers.read_text(encoding="utf-8")
         stop=handler[handler.index("export async function handleStopSearch("):]
         self.assertIn('isError: true,\n        content: [{', stop)
-        self.assertIn('not found or already completed.', stop)
-        self.assertIn('terminated successfully', stop)
+        self.assertIn('not found, already finished, or termination could not be requested.', stop)
+        self.assertIn('Termination requested for search session', stop)
+        manager=self.search.read_text(encoding="utf-8")
+        self.assertIn('!session || session.isComplete || session.process.killed',manager)
+        self.assertIn("return session.process.kill('SIGTERM');",manager)
 
     def test_changed_stop_search_failure_branch_is_not_patched(self):
         self.search_handlers.write_text(SEARCH_HANDLERS.replace('not found or already completed.',

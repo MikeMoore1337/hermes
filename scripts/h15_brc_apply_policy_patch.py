@@ -271,6 +271,18 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
             raise AuditError("unreviewed_search_timeout_branch")
         manager = manager.replace(old, new, 1)
 
+    stop_old = ("    if (!session) {\n      return false;\n    }\n\n"
+                "    if (!session.process.killed) {\n      session.process.kill('SIGTERM');\n    }\n\n"
+                "    // Don't delete session immediately - let user read final results\n"
+                "    // It will be cleaned up by cleanup process\n    \n    return true;")
+    stop_new = ("    if (!session || session.isComplete || session.process.killed) {\n"
+                "      return false;\n    }\n\n"
+                "    // Acceptance of a signal is not proof of process exit.\n"
+                "    return session.process.kill('SIGTERM');")
+    if manager.count(stop_old) != 1:
+        raise AuditError("unreviewed_search_stop_manager")
+    manager = manager.replace(stop_old, stop_new, 1)
+
     markers = ("export async function handleStartSearch(",
                "export async function handleGetMoreSearchResults(",
                "export async function handleStopSearch(")
@@ -303,6 +315,13 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
         raise AuditError("unreviewed_search_stop_handler")
     parts[3] = parts[3].replace(stop_failure,
         stop_failure.replace('      return {\n', '      return {\n        isError: true,\n', 1), 1)
+    success = 'Search session ${parsed.data.sessionId} terminated successfully.'
+    failure = 'Search session ${parsed.data.sessionId} not found or already completed.'
+    if parts[3].count(success) != 1 or parts[3].count(failure) != 1:
+        raise AuditError("unreviewed_search_stop_handler")
+    parts[3] = parts[3].replace(success, 'Termination requested for search session ${parsed.data.sessionId}.', 1)
+    parts[3] = parts[3].replace(failure,
+        'Search session ${parsed.data.sessionId} not found, already finished, or termination could not be requested.', 1)
     return manager, "".join(parts)
 
 

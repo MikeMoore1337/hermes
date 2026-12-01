@@ -113,6 +113,10 @@ worker that does not read the settings store can silently restore its built-in
 and block such a rollback while a narrower value would be lost unless a
 separately approved compatible recovery procedure has been proven.
 An older agent without the internal read capability returns unavailable.
+`stop_search` reports an error if the session is absent, already complete, or
+a stop signal cannot be requested. A successful response means the signal was
+accepted for the associated search process; inspect search status separately to
+confirm completion. It does not prove that other processes were stopped.
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. An article can include an owner-scoped relay snapshot:
 a paused grant is an observed fact, while the cause of an offline or connected
