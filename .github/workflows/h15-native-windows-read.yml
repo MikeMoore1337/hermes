@@ -69,6 +69,9 @@ on:
       - tests/test_h454_wss_capacity_patch.py
       - scripts/h454_wss_fixture_certificates.sh
       - scripts/h454_personal_search_patch.py
+      - scripts/h1063_personal_search_upgrade.py
+      - tests/test_h1063_personal_search_upgrade.py
+      - tests/h1063_personal_search_upgrade_e2e.mjs
       - scripts/h454_windows_personal_state.py
       - scripts/h454_windows_personal_dispatcher.mjs
       - scripts/h454_windows_personal_adapter_launcher.mjs
@@ -233,7 +236,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'H454_SESSION_ALIAS_DENIED' }
           python -B -m unittest -v tests.test_windows_personal_project_registration tests.test_windows_personal_registration_task
           if ($LASTEXITCODE -ne 0) { throw 'H454_PROJECT_REGISTRATION_DENIED' }
-          python -B -m unittest -v tests.test_h454_windows_native_dpapi tests.test_h454_windows_personal_session tests.test_h454_personal_replay tests.test_windows_personal_commander_config tests.test_windows_personal_commander_bundle tests.test_windows_personal_commander_transport tests.test_windows_personal_commander_status tests.test_windows_personal_commander_worker tests.test_windows_personal_appcontainer_pipe tests.test_windows_personal_psec_terminal tests.test_windows_personal_project_scan tests.test_windows_personal_yfc_psec tests.test_windows_personal_yfc_runner tests.test_windows_personal_yfc_entry tests.test_windows_personal_yfc_bootstrap tests.test_windows_personal_yfc_state tests.test_windows_personal_yfc_action tests.test_h454_personal_search_patch tests.test_windows_personal_terminal_sessions tests.test_h454_windows_personal_dispatcher tests.test_h454_windows_personal_adapter_launcher tests.test_h454_windows_personal_job
+          python -B -m unittest -v tests.test_h454_windows_native_dpapi tests.test_h454_windows_personal_session tests.test_h454_personal_replay tests.test_windows_personal_commander_config tests.test_windows_personal_commander_bundle tests.test_windows_personal_commander_transport tests.test_windows_personal_commander_status tests.test_windows_personal_commander_worker tests.test_windows_personal_appcontainer_pipe tests.test_windows_personal_psec_terminal tests.test_windows_personal_project_scan tests.test_windows_personal_yfc_psec tests.test_windows_personal_yfc_runner tests.test_windows_personal_yfc_entry tests.test_windows_personal_yfc_bootstrap tests.test_windows_personal_yfc_state tests.test_windows_personal_yfc_action tests.test_h454_personal_search_patch tests.test_h1063_personal_search_upgrade tests.test_windows_personal_terminal_sessions tests.test_h454_windows_personal_dispatcher tests.test_h454_windows_personal_adapter_launcher tests.test_h454_windows_personal_job
           if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_DPAPI_CURRENT_USER_DENIED' }
           Write-Output 'H454_WIN32_DPAPI_CURRENT_USER=PASS'
           Write-Output 'H454_WINDOWS_OWNER_DEVICE_ACCESS=NOT_RUN'

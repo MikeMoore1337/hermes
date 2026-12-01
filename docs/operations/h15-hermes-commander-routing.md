@@ -128,6 +128,19 @@ accepted for the associated search process; inspect search status separately to
 confirm completion. The retained results are marked incomplete after an
 accepted cancellation, and must not be interpreted as a complete search. It
 does not prove that other processes were stopped.
+
+For the pinned Windows personal build, these search changes require a matching
+manager and handler pair. The offline helper
+`python -m scripts.h1063_personal_search_upgrade --manager <absolute-manager> --handlers <absolute-handlers> --output-dir <new-absolute-directory>`
+accepts only the previously hardened input hashes and writes two new files to
+a new directory; it does not install them. Candidate assembly must place both
+files in their respective bundle paths, regenerate and verify the complete
+bundle manifest, and retain the prior bundle for an approved rollback. The
+Windows runner checks both new file hashes before starting a process. A prior
+bundle therefore cannot be mixed with the new runner. This preparation is not
+an authorization or evidence of delivery, and the same transformation is not
+claimed to cover a different Linux personal bundle.
+
 The `shutdown` tool provides a read-only owner-guided pause workflow for an
 explicitly selected owned device. If its grant is active, it returns the device
 ID and asks the owner to use Pause on the existing authenticated `/admin` page;

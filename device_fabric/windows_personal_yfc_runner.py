@@ -23,7 +23,8 @@ from device_fabric.windows_personal_project_hot_registration import WindowsProje
 from device_fabric.windows_personal_terminal_sessions import PersonalTerminalSessions
 from device_fabric.windows_personal_yfc_psec import APP_NAME, GIT_ROOT, YFC_DEV, YfcDevPsecTerminal
 
-SEARCH_MANAGER_SHA256 = "14bd3140d7e239d2e84f80d2dbe987cc86755243ca9f59590fb5dad816097f5f"
+SEARCH_MANAGER_SHA256 = "2bd067d7ebe7abc34c0c7195ccdda3df6c5dd6c2608e97eefd5ee39acc01b063"
+SEARCH_HANDLERS_SHA256 = "e958c93c4437ef348c8ec838355e20864a003948e196cec53170f9cd0a2c885e"
 
 
 class YfcRunnerDenied(ValueError):
@@ -77,10 +78,12 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             return bundle.verify(release, expected_manifest, candidate.bundle_sha256)
         # Verify executable bytes before launching even the no-op probe.
         verify_bundle()
-        search = release / "bundle" / "packages" / "agent" / "dist" / "core" / "search-manager.js"
-        if (not search.is_file() or search.stat().st_size > 1024 * 1024
-            or hashlib.sha256(search.read_bytes()).hexdigest() != SEARCH_MANAGER_SHA256):
-            raise ValueError()
+        core = release / "bundle" / "packages" / "agent" / "dist" / "core"
+        for search, expected in ((core / "search-manager.js", SEARCH_MANAGER_SHA256),
+                                 (core / "handlers" / "search-handlers.js", SEARCH_HANDLERS_SHA256)):
+            if (not search.is_file() or search.stat().st_size > 1024 * 1024
+                or hashlib.sha256(search.read_bytes()).hexdigest() != expected):
+                raise ValueError()
         # A newly configurable root must be authenticated before any probe
         # process or filesystem scan can use it. The worker separately
         # unseals and checks the live grant before opening a session.
