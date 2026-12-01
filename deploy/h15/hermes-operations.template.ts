@@ -57,8 +57,8 @@ const operationId = {type:'string',minLength:36,maxLength:36};
 export const OPERATION_TOOLS = [
   {name:'get_config',description:'Read the selected personal device worker’s declared roots and advertised operations. Effective OS permissions and other settings are not inferred.',
     inputSchema:properties({deviceId:{type:'string',maxLength:128}}),annotations:{readOnlyHint:true}},
-  {name:'set_config_value',description:'Change calls per connection (1–64), receive idle timeout (5–50 seconds), or tool result frame limit (8192–1048576 bytes). Read the matching setting and revision from get_config; changes apply after reconnect. Never retry an unknown outcome automatically.',
-    inputSchema:{...properties({deviceId:{type:'string',maxLength:128},key:{type:'string',enum:['max_calls_per_connection','idle_receive_timeout_seconds','max_tool_result_bytes']},
+  {name:'set_config_value',description:'Change calls per connection (1–64), receive idle timeout (5–50 seconds), tool result frame limit (8192–1048576 bytes), or concurrent recoverable operations (1–4). Read the matching setting and revision from get_config. Worker settings apply after reconnect; the relay limit applies immediately. Never retry an unknown outcome automatically.',
+    inputSchema:{...properties({deviceId:{type:'string',maxLength:128},key:{type:'string',enum:['max_calls_per_connection','idle_receive_timeout_seconds','max_tool_result_bytes','max_running_recoverable_calls']},
       value:{type:'integer',minimum:1,maximum:1048576},expected_revision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER-1}}),
       required:['key','value','expected_revision']},annotations:{readOnlyHint:false,destructiveHint:true}},
   {name:'prepare_remote_tool_call',description:'For a recoverable call, reserve an operation ID, then pass it to start_remote_tool_call and later get_tool_result. Never executes the call itself.',
@@ -79,6 +79,14 @@ function init(store:SqliteStore):void {
     id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, device_id TEXT NOT NULL,
     grant_hash TEXT NOT NULL, state TEXT NOT NULL, tool TEXT,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+  store.db.exec(`CREATE TABLE IF NOT EXISTS hermes_operation_limits (
+    owner_id TEXT NOT NULL, device_id TEXT NOT NULL, grant_hash TEXT NOT NULL,
+    revision INTEGER NOT NULL, max_running INTEGER NOT NULL, previous_value INTEGER,
+    PRIMARY KEY (owner_id,device_id))`);
+  store.db.exec(`CREATE TABLE IF NOT EXISTS hermes_operation_limit_changes (
+    owner_id TEXT NOT NULL, device_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    old_value INTEGER NOT NULL, new_value INTEGER NOT NULL, ts INTEGER NOT NULL,
+    PRIMARY KEY (owner_id,device_id,revision))`);
   // After relay restart there is no reliable evidence about an in-flight effect.
   store.db.prepare("UPDATE hermes_remote_calls SET state='unknown', updated_at=? WHERE state='running'").run(Date.now());
   initialized.add(store);
@@ -86,15 +94,112 @@ function init(store:SqliteStore):void {
 function clean(store:SqliteStore, now:number):void {
   store.db.prepare("UPDATE hermes_remote_calls SET state='unknown', updated_at=? WHERE state='running' AND updated_at<?")
     .run(now,now-RUN_MS-30_000);
-  store.db.prepare("DELETE FROM hermes_remote_calls WHERE state!='running' AND updated_at<?").run(now-RETENTION_MS);
+  store.db.prepare("DELETE FROM hermes_remote_calls WHERE state NOT IN ('running','marker') AND updated_at<?").run(now-RETENTION_MS);
   const cache = resultStore(store);
   for (const [id,value] of cache) if (value.expires <= now) evict(cache,id);
   const recoveries = recoveryStores.get(store);
   if (recoveries) for (const [id,next] of recoveries) if (next + RETENTION_MS < now) recoveries.delete(id);
 }
 function hashGrant(value:string):string { return createHash('sha256').update(value).digest('hex'); }
+function limitMarker(owner:string,deviceId:string):string {
+  return 'limit-'+createHash('sha256').update(owner).update('\0').update(deviceId).digest('hex');
+}
+type RelayLimit = {revision:number;max_running_recoverable_calls:number;previous_max_running_recoverable_calls:number|null};
+function relayLimit(store:SqliteStore,owner:string,deviceId:string,tokenHash:string):RelayLimit {
+  const defaultValue=():RelayLimit => {
+    const journal=store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='hermes_remote_calls'").get();
+    if (journal && store.db.prepare('SELECT 1 FROM hermes_remote_calls WHERE id=?').get(limitMarker(owner,deviceId)))
+      throw Error('relay_limit_unavailable');
+    return {revision:0,max_running_recoverable_calls:MAX_RUNNING_PER_DEVICE,previous_max_running_recoverable_calls:null};
+  };
+  const table=store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='hermes_operation_limits'").get();
+  const changes=store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='hermes_operation_limit_changes'").get();
+  if (!table && !changes) return defaultValue();
+  if (!table || !changes) throw Error('relay_limit_unavailable');
+  const row=store.db.prepare('SELECT grant_hash,revision,max_running,previous_value FROM hermes_operation_limits WHERE owner_id=? AND device_id=?')
+    .get(owner,deviceId) as unknown as {grant_hash:string;revision:number;max_running:number;previous_value:number|null}|undefined;
+  if (!row) {
+    if (store.db.prepare('SELECT 1 FROM hermes_operation_limit_changes WHERE owner_id=? AND device_id=? LIMIT 1').get(owner,deviceId))
+      throw Error('relay_limit_unavailable');
+    return defaultValue();
+  }
+  if (row.grant_hash !== hashGrant(tokenHash) || !Number.isSafeInteger(row.revision) || row.revision < 1 ||
+      !Number.isSafeInteger(row.max_running) || row.max_running < 1 || row.max_running > MAX_RUNNING_PER_DEVICE ||
+      !Number.isSafeInteger(row.previous_value) || (row.previous_value as number) < 1 ||
+      (row.previous_value as number) > MAX_RUNNING_PER_DEVICE) throw Error('relay_limit_unavailable');
+  const marker=store.db.prepare('SELECT owner_id,device_id,grant_hash,state,tool,created_at,updated_at FROM hermes_remote_calls WHERE id=?')
+    .get(limitMarker(owner,deviceId)) as unknown as Row|undefined;
+  if (!marker || marker.owner_id!=='hermes-limit-marker' || marker.device_id!==deviceId ||
+      marker.grant_hash!==row.grant_hash || marker.state!=='marker' || marker.tool!==null ||
+      marker.created_at!==Number.MAX_SAFE_INTEGER || marker.updated_at!==Number.MAX_SAFE_INTEGER)
+    throw Error('relay_limit_unavailable');
+  const history=store.db.prepare('SELECT revision,old_value,new_value,ts FROM hermes_operation_limit_changes WHERE owner_id=? AND device_id=? ORDER BY revision LIMIT 129')
+    .all(owner,deviceId) as unknown as {revision:number;old_value:number;new_value:number;ts:number}[];
+  if (history.length !== Math.min(row.revision,128)) throw Error('relay_limit_unavailable');
+  let previous:number|undefined;
+  for (let i=0;i<history.length;i++) {
+    const item=history[i];
+    if (!Number.isSafeInteger(item.revision) || item.revision !== row.revision-history.length+i+1 ||
+        !Number.isSafeInteger(item.old_value) || item.old_value<1 || item.old_value>MAX_RUNNING_PER_DEVICE ||
+        !Number.isSafeInteger(item.new_value) || item.new_value<1 || item.new_value>MAX_RUNNING_PER_DEVICE ||
+        !Number.isSafeInteger(item.ts) || item.ts<0 || (previous !== undefined && item.old_value!==previous))
+      throw Error('relay_limit_unavailable');
+    previous=item.new_value;
+  }
+  if ((history.length===row.revision && history[0]?.old_value!==MAX_RUNNING_PER_DEVICE) ||
+      previous!==row.max_running || history.at(-1)?.old_value!==row.previous_value) throw Error('relay_limit_unavailable');
+  return {revision:row.revision,max_running_recoverable_calls:row.max_running,previous_max_running_recoverable_calls:row.previous_value};
+}
+function updateRelayLimit(store:SqliteStore,owner:string,deviceId:string,tokenHash:string,
+    expectedRevision:number,value:number):Record<string,unknown> {
+  let transaction=false;
+  try {
+    init(store);
+    store.db.exec('BEGIN IMMEDIATE'); transaction=true;
+    const grant=store.getDevice(deviceId);
+    if (!grant || grant.device_id!==deviceId || grant.user_id!==owner || grant.paused || grant.token_hash!==tokenHash) {
+      store.db.exec('ROLLBACK'); transaction=false;
+      return {status:'refused',reason:'device_unavailable'};
+    }
+    const previous=relayLimit(store,owner,deviceId,tokenHash);
+    if (previous.revision!==expectedRevision) {
+      store.db.exec('ROLLBACK'); transaction=false;
+      return {status:'refused',reason:'settings_revision_changed'};
+    }
+    if (previous.revision===0) {
+      const count=store.db.prepare('SELECT count(*) AS n FROM hermes_operation_limits').get() as {n:number};
+      const own=store.db.prepare('SELECT count(*) AS n FROM hermes_operation_limits WHERE owner_id=?').get(owner) as {n:number};
+      if (count.n>=4096 || own.n>=1024) {
+        store.db.exec('ROLLBACK'); transaction=false;
+        return {status:'refused',reason:'settings_capacity'};
+      }
+    }
+    const revision=previous.revision+1, now=Date.now();
+    if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(now) || now<0) throw Error('relay_limit_unavailable');
+    store.db.prepare(`INSERT INTO hermes_operation_limits(owner_id,device_id,grant_hash,revision,max_running,previous_value)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(owner_id,device_id) DO UPDATE SET
+      revision=excluded.revision,max_running=excluded.max_running,previous_value=excluded.previous_value`)
+      .run(owner,deviceId,hashGrant(tokenHash),revision,value,previous.max_running_recoverable_calls);
+    store.db.prepare('INSERT INTO hermes_operation_limit_changes VALUES(?,?,?,?,?,?)')
+      .run(owner,deviceId,revision,previous.max_running_recoverable_calls,value,now);
+    store.db.prepare('DELETE FROM hermes_operation_limit_changes WHERE owner_id=? AND device_id=? AND revision<=?')
+      .run(owner,deviceId,revision-128);
+    if (previous.revision===0) store.db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)')
+      .run(limitMarker(owner,deviceId),'hermes-limit-marker',deviceId,hashGrant(tokenHash),'marker',null,
+        Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER);
+    store.audit({ts:now,user_id:owner,device_id:deviceId,client:null,tool:'set_config_value',
+      args_hash:null,ok:1,ms:0,error:null});
+    store.db.exec('COMMIT'); transaction=false;
+    return {status:'changed',deviceId,key:'max_running_recoverable_calls',revision,value,
+      previous_value:previous.max_running_recoverable_calls,active_value:value,applies_after_reconnect:false,
+      scope:'relay_recoverable_calls_only_not_direct_calls_or_os_limit'};
+  } catch {
+    if (transaction) { try { store.db.exec('ROLLBACK'); } catch { /* Outcome remains unknown. */ } }
+    return {status:'unknown',reason:'settings_result_unknown_do_not_retry',do_not_retry:true};
+  }
+}
 function visible(store:SqliteStore, row:Row|undefined, owner:string):row is Row {
-  if (!row || row.owner_id !== owner) return false;
+  if (!row || row.state === 'marker' || row.owner_id !== owner) return false;
   const grant = store.getDevice(row.device_id);
   return !!grant && grant.user_id === owner && !grant.paused && hashGrant(grant.token_hash) === row.grant_hash;
 }
@@ -259,6 +364,8 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
     const reportedVersion = typeof observed.info.agentVersion === 'string' &&
       /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(observed.info.agentVersion)
       ? observed.info.agentVersion : null;
+    let relaySettings:RelayLimit|'NO_DATA'='NO_DATA';
+    try { if (store.db) relaySettings=relayLimit(store,ctx.userId,id,tokenHash); } catch { /* No inferred limit on error. */ }
     return {status:'ok',deviceId:id,reported_agent_version:reportedVersion,
       version_scope:'self_reported_not_release_sha',configured_release_sha:body.configured_release_sha ?? null,
       release_scope:'configured_not_installed_code_attestation',roots:body.roots,advertised_operations:body.operations,
@@ -270,6 +377,8 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
       worker_idle_session_settings:body.idle_session_settings ?? 'NO_DATA',
       worker_result_session_settings:body.result_session_settings ?? 'NO_DATA',
       active_max_tool_result_bytes:body.active_max_tool_result_bytes ?? 'NO_DATA',
+      relay_operation_settings:relaySettings,
+      relay_operation_settings_scope:'recoverable_calls_only_not_direct_calls_or_os_limit',
       session_settings_scope:'worker_self_reported_configured_value_applies_on_next_connection',
       dispatcher_limits:body.limits ?? 'NO_DATA',
       limits_scope:'dispatcher_configuration_not_os_or_hard_cap',
@@ -280,9 +389,10 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
 export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
     ctx:InvokeContext):Promise<Record<string,unknown>> {
   const args=inputObject(raw,['deviceId','key','value','expected_revision']);
-  if (!args || !['max_calls_per_connection','idle_receive_timeout_seconds','max_tool_result_bytes'].includes(args.key as string) ||
+  if (!args || !['max_calls_per_connection','idle_receive_timeout_seconds','max_tool_result_bytes','max_running_recoverable_calls'].includes(args.key as string) ||
       !Number.isSafeInteger(args.value) ||
-      (args.key === 'max_tool_result_bytes' ? (args.value as number)<8192 || (args.value as number)>1048576 :
+      (args.key === 'max_running_recoverable_calls' ? (args.value as number)<1 || (args.value as number)>MAX_RUNNING_PER_DEVICE :
+       args.key === 'max_tool_result_bytes' ? (args.value as number)<8192 || (args.value as number)>1048576 :
        args.key === 'idle_receive_timeout_seconds' ? (args.value as number)<5 || (args.value as number)>50 :
         (args.value as number)<1 || (args.value as number)>64) ||
       !Number.isSafeInteger(args.expected_revision) || (args.expected_revision as number)<0 ||
@@ -298,6 +408,8 @@ export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:Sql
       !['x64','arm64'].includes(dev.info.arch) ||
       (dev.socket as typeof dev.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== grant.token_hash)
     return {status:'refused',reason:'device_unavailable'};
+  if (args.key==='max_running_recoverable_calls')
+    return updateRelayLimit(store,ctx.userId,id,grant.token_hash,args.expected_revision as number,args.value as number);
   const isIdle=args.key === 'idle_receive_timeout_seconds';
   const isResult=args.key === 'max_tool_result_bytes';
   const internalTool=isResult ? CONFIG_RESULT_TOOL : isIdle ? CONFIG_IDLE_TOOL : CONFIG_SET_TOOL;
@@ -416,9 +528,9 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
       return {status:'refused',reason:'device_unavailable'};
     store.db.exec('BEGIN IMMEDIATE');
     try {
-      const count = store.db.prepare('SELECT count(*) AS n FROM hermes_remote_calls').get() as {n:number};
+      const count = store.db.prepare("SELECT count(*) AS n FROM hermes_remote_calls WHERE state!='marker'").get() as {n:number};
       if (count.n >= MAX_RECORDS) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_capacity'}; }
-      const ownerCount = store.db.prepare('SELECT count(*) AS n FROM hermes_remote_calls WHERE owner_id=?')
+      const ownerCount = store.db.prepare("SELECT count(*) AS n FROM hermes_remote_calls WHERE owner_id=? AND state!='marker'")
         .get(ctx.userId) as {n:number};
       if (ownerCount.n >= MAX_OWNER_RECORDS) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_owner_capacity'}; }
       const id = randomUUID();
@@ -481,7 +593,10 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
     }
     const running = store.db.prepare("SELECT count(*) AS n FROM hermes_remote_calls WHERE device_id=? AND state='running'")
       .get(row.device_id) as {n:number};
-    if (running.n >= MAX_RUNNING_PER_DEVICE) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_device_busy'}; }
+    const currentGrant=store.getDevice(row.device_id);
+    if (!currentGrant || currentGrant.user_id!==ctx.userId || currentGrant.paused) throw Error('relay_limit_unavailable');
+    const limit=relayLimit(store,ctx.userId,row.device_id,currentGrant.token_hash);
+    if (running.n >= limit.max_running_recoverable_calls) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_device_busy'}; }
     const changed = store.db.prepare("UPDATE hermes_remote_calls SET state='running',tool=?,updated_at=? WHERE id=? AND owner_id=? AND state='waiting'")
       .run(args.tool,now,id,ctx.userId);
     if (changed.changes !== 1) { store.db.exec('ROLLBACK'); return {status:'refused',reason:'operation_already_started_or_finished_do_not_retry'}; }

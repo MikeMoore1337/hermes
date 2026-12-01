@@ -300,6 +300,7 @@ try {
   await rm(migrationDir,{recursive:true,force:true});
 }
 store.db = new DatabaseSync(':memory:');
+store.db.exec('CREATE TABLE audit (user_id TEXT,device_id TEXT,tool TEXT)');
 store.recentAudit = (user, limit) => {
   if (user !== ctx.userId || limit !== 100) throw Error('AUDIT_SCOPE_INVALID');
   return [{device_id:'d-test',tool:'write_file',ts:123,ok:0,ms:9,error:'CALL_TIMEOUT',args_hash:syntheticSecret},
@@ -554,6 +555,21 @@ try {
         resultAfter.active_max_tool_result_bytes !== 1048576) throw Error('PERSONAL_RESULT_LIMIT_REVISION_MISSING');
     const directResult=await nextClient.callTool({name:'hermes_configure_personal_result_limit',arguments:{deviceId:personalId}});
     if (!directResult.isError || resultCalls !== 1) throw Error('PRIVATE_RESULT_LIMIT_TOOL_EXPOSED');
+    const relayChanged=await nextClient.callTool({name:'set_config_value',arguments:{deviceId:personalId,
+      key:'max_running_recoverable_calls',value:1,expected_revision:0}});
+    const relayValue=JSON.parse(relayChanged.content[0].text);
+    if (relayChanged.isError || relayValue.status!=='changed' || relayValue.previous_value!==4 ||
+        relayValue.applies_after_reconnect!==false ||
+        relayValue.scope!=='relay_recoverable_calls_only_not_direct_calls_or_os_limit')
+      throw Error('RELAY_CONCURRENCY_LIMIT_WRITE_FAILED');
+    const relayAfter=JSON.parse((await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}})).content[0].text);
+    if (relayAfter.relay_operation_settings?.revision!==1 ||
+        relayAfter.relay_operation_settings?.max_running_recoverable_calls!==1)
+      throw Error('RELAY_CONCURRENCY_LIMIT_REVISION_MISSING');
+    const staleRelay=await nextClient.callTool({name:'set_config_value',arguments:{deviceId:personalId,
+      key:'max_running_recoverable_calls',value:2,expected_revision:0}});
+    if (!staleRelay.isError || JSON.parse(staleRelay.content[0].text).reason!=='settings_revision_changed')
+      throw Error('RELAY_CONCURRENCY_STALE_REVISION_ACCEPTED');
     if (!catalog.tools.some(tool=>tool.name === 'shutdown')) throw Error('SHUTDOWN_GUIDANCE_NOT_ADVERTISED');
     const pendingShutdown=await nextClient.callTool({name:'shutdown',arguments:{deviceId:personalId}});
     const pendingShutdownValue=JSON.parse(pendingShutdown.content[0].text);

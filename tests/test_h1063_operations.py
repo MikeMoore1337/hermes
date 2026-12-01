@@ -14,6 +14,89 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class OperationTests(unittest.TestCase):
+    def test_relay_concurrency_limit_is_versioned_scoped_and_enforced(self):
+        node=shutil.which('node')
+        if not node:
+            self.skipTest('Node unavailable')
+        version=subprocess.run([node,'--version'],capture_output=True,text=True,check=True).stdout.strip()
+        if int(version.removeprefix('v').split('.')[0]) < 24:
+            self.skipTest('Node 24 required')
+        with tempfile.TemporaryDirectory() as temporary:
+            folder=Path(temporary)
+            module=folder/'operations.ts'
+            shutil.copyfile(ROOT/'deploy/h15/hermes-operations.template.ts',module)
+            (folder/'package.json').write_text('{"type":"module"}',encoding='utf-8')
+            (folder/'hermes-policy.js').write_text("export function isPermittedRemoteTool(n){return n==='write_file'}\n",encoding='utf-8')
+            code=r"""
+const assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite'),{pathToFileURL}=require('node:url');
+(async()=>{
+ const api=await import(pathToFileURL(process.argv[1]).href),db=new DatabaseSync(':memory:');
+ db.exec('CREATE TABLE audit (user_id TEXT,device_id TEXT,tool TEXT,ok INTEGER)');
+ const id='h454-win-personal-'+'a'.repeat(32),name='H454 Windows personal Commander';
+ let grant={device_id:id,user_id:'owner',token_hash:'token',name,platform:'win32',paused:0},failAudit=false;
+ const dev={ownerId:'owner',info:{deviceId:id,name,platform:'win32',arch:'x64'},
+  socket:{hermesAuthTokenHash:'token'},tools:[{name:'hermes_inspect_personal_config'}]};
+ const store={db,getDevice:key=>key===id?grant:undefined,audit:row=>{
+  if(failAudit) throw Error('fixture audit failure');
+  db.prepare('INSERT INTO audit VALUES (?,?,?,?)').run(row.user_id,row.device_id,row.tool,row.ok);
+ }};
+ const hub={resolveDefault:()=>id,get:key=>key===id?dev:undefined,
+  call:async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+   roots:[{access_path:'D:/fixture',original_path:'D:/fixture'}],operations:['write_file']})}]})};
+ const ctx={userId:'owner',clientId:'fixture'},other={...ctx,userId:'other'};
+ const set=(revision,value,who=ctx)=>api.updatePersonalConfig({deviceId:id,key:'max_running_recoverable_calls',
+  expected_revision:revision,value},hub,store,who);
+ const read=()=>api.readPersonalConfig({deviceId:id},hub,store,ctx);
+ assert.equal((await read()).relay_operation_settings.max_running_recoverable_calls,4);
+ assert.equal((await set(0,5)).reason,'invalid_arguments');
+ assert.equal((await set(0,2,other)).reason,'device_unavailable');
+ const changed=await set(0,2);
+ assert.equal(changed.status,'changed');assert.equal(changed.applies_after_reconnect,false);
+ assert.equal(changed.previous_value,4);assert.equal((await read()).relay_operation_settings.revision,1);
+ assert.equal((await set(0,3)).reason,'settings_revision_changed');
+ let pending=[];const invoke=()=>new Promise(resolve=>pending.push(resolve));
+ const action=(name,args)=>api.operationAction(name,args,hub,store,ctx,invoke);
+ const start=()=>{const p=action('prepare_remote_tool_call',{deviceId:id});return {id:p.operationId,
+  result:action('start_remote_tool_call',{operationId:p.operationId,tool:'write_file',arguments:{}})}};
+ const a=start(),b=start();assert.equal(a.result.state,'running');assert.equal(b.result.state,'running');
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(pending.length,2);
+ assert.equal((await set(1,1)).status,'changed');
+ const c=start();assert.equal(c.result.reason,'operation_device_busy');
+ pending.shift()({ok:true,result:{content:[]}});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(action('start_remote_tool_call',{operationId:c.id,tool:'write_file',arguments:{}}).reason,'operation_device_busy');
+ pending.shift()({ok:true,result:{content:[]}});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(action('start_remote_tool_call',{operationId:c.id,tool:'write_file',arguments:{}}).state,'running');
+ await new Promise(resolve=>setImmediate(resolve));pending.shift()({ok:true,result:{content:[]}});
+ await new Promise(resolve=>setImmediate(resolve));
+ failAudit=true;assert.equal((await set(2,4)).status,'unknown');failAudit=false;
+ assert.equal((await read()).relay_operation_settings.max_running_recoverable_calls,1);
+ assert.equal((await set(2,4)).status,'changed');
+ const history=db.prepare('SELECT old_value,new_value FROM hermes_operation_limit_changes ORDER BY revision').all();
+ assert.deepEqual(history.map(x=>[x.old_value,x.new_value]),[[4,2],[2,1],[1,4]]);
+ const marker=db.prepare("SELECT * FROM hermes_remote_calls WHERE state='marker'").get();
+ db.prepare('DELETE FROM hermes_remote_calls WHERE id=?').run(marker.id);
+ assert.equal((await read()).relay_operation_settings,'NO_DATA');
+ assert.equal((await set(3,4)).status,'unknown');
+ db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)').run(
+   marker.id,marker.owner_id,marker.device_id,marker.grant_hash,marker.state,marker.tool,marker.created_at,marker.updated_at);
+ grant={...grant,token_hash:'rotated'};dev.socket.hermesAuthTokenHash='rotated';
+ assert.equal((await read()).relay_operation_settings,'NO_DATA');
+ assert.equal((await set(3,4)).status,'unknown');
+ const rotated=action('prepare_remote_tool_call',{deviceId:id});
+ assert.throws(()=>action('start_remote_tool_call',{operationId:rotated.operationId,tool:'write_file',arguments:{}}));
+ grant={...grant,token_hash:'token'};dev.socket.hermesAuthTokenHash='token';
+ db.exec('DROP TABLE hermes_operation_limit_changes; DROP TABLE hermes_operation_limits');
+ assert.equal((await read()).relay_operation_settings,'NO_DATA');
+ const restarted=await import(pathToFileURL(process.argv[1]).href+'?restart=1');
+ const again=restarted.operationAction('prepare_remote_tool_call',{deviceId:id},hub,store,ctx,invoke);
+ assert.throws(()=>restarted.operationAction('start_remote_tool_call',
+  {operationId:again.operationId,tool:'write_file',arguments:{}},hub,store,ctx,invoke));
+ db.close();
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+            result=subprocess.run([node,'-e',code,str(module)],capture_output=True,text=True,timeout=15)
+            self.assertEqual(result.returncode,0,result.stderr)
+
     def test_personal_config_is_owner_bound_and_rechecks_revocation(self):
         node = shutil.which('node')
         if not node:
@@ -303,6 +386,7 @@ const {pathToFileURL}=require('node:url');
 const url=pathToFileURL(process.argv[1]).href, api=await import(url);
 let grant={user_id:'owner',token_hash:'SYNTHETIC_TOKEN_HASH',paused:0};
 const db=new DatabaseSync(':memory:'), store={db,getDevice:id=>['device-1','device-2'].includes(id)?grant:undefined};
+db.exec('CREATE TABLE audit (user_id TEXT,device_id TEXT,tool TEXT)');
 const hub={resolveDefault:()=> 'device-1',get:id=>id==='device-1'?
  {ownerId:'owner',socket:{hermesAuthTokenHash:grant.token_hash}}:undefined};
 const ctx={userId:'owner',clientId:'client-a'}, other={userId:'other',clientId:'client-b'};
@@ -454,6 +538,7 @@ db.close();
 const {DatabaseSync}=require('node:sqlite'), {pathToFileURL}=require('node:url');
 (async()=>{
 const api=await import(pathToFileURL(process.argv[1]).href), db=new DatabaseSync(process.argv[2]);
+db.exec('CREATE TABLE IF NOT EXISTS audit (user_id TEXT,device_id TEXT,tool TEXT)');
 const grant={user_id:'owner',token_hash:'synthetic',paused:0};
 const store={db,getDevice:()=>grant}, hub={resolveDefault:()=> 'd',get:()=>({ownerId:'owner',socket:{hermesAuthTokenHash:'synthetic'}})};
 const ctx={userId:'owner',clientId:'c'}; let calls=0;
@@ -502,6 +587,7 @@ db.close();
 const assert=require('node:assert/strict'), {DatabaseSync}=require('node:sqlite'), {pathToFileURL}=require('node:url');
 (async()=>{
 const api=await import(pathToFileURL(process.argv[1]).href), db=new DatabaseSync(':memory:');
+db.exec('CREATE TABLE audit (user_id TEXT,device_id TEXT,tool TEXT)');
 const id='h454-win-personal-'+'a'.repeat(32), name='H454 Windows personal Commander';
 let grant={user_id:'owner',token_hash:'synthetic',paused:0,name,platform:'win32'}, release, lookups=0, effects=0;
 const store={db,getDevice:device=>device===id?grant:undefined};

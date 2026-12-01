@@ -91,14 +91,22 @@ size limits, a lifetime call quota, process execution timeouts, or OS CPU and
 memory ceilings. Older workers report these values as `NO_DATA`.
 Deploy a relay that accepts these optional fields before a worker that sends
 them; an older strict relay may refuse the configuration snapshot.
-The source candidate exposes `set_config_value` for three independent settings:
+The source candidate exposes `set_config_value` for four independent settings:
 `max_calls_per_connection` from 1 to 64, and `idle_receive_timeout_seconds`
-from 5 to 50, and `max_tool_result_bytes` from 8192 to 1048576. Read the
+from 5 to 50, `max_tool_result_bytes` from 8192 to 1048576, and the relay's
+`max_running_recoverable_calls` from 1 to 4. Read the
 corresponding `worker_session_settings.revision`,
-`worker_idle_session_settings.revision` or `worker_result_session_settings.revision`
+`worker_idle_session_settings.revision`, `worker_result_session_settings.revision`
+or `relay_operation_settings.revision`
 with `get_config`, then provide it as `expected_revision` with the desired value.
-Each setting has its own revision; the snapshots are not an atomic combined observation. The worker persists
-the new revision and previous value in its owner-protected state, then requests
+Each setting has its own revision; the snapshots are not an atomic combined observation.
+The relay limit is stored and audited in the existing relay database, applies
+immediately to new recoverable calls, and does not cancel already running work.
+Direct calls and OS resources are outside that limit. A missing or corrupted
+previously provisioned limit, or a rotated grant, fails closed for new recoverable
+calls until owner recovery; it is not silently reset to four. Older relays ignore
+this setting, so a rollback to one can widen a narrowed limit. The worker persists
+the other settings in its owner-protected state, then requests
 a new connection. The returned active value describes the old connection; use
 a later `get_config` to observe the new connection. These are a per-connection
 call limit, receive idle timeout and serialized result-frame bound, not a
@@ -110,7 +118,7 @@ replaced with `H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY` and
 may already have changed state, so do not repeat it automatically. Cached
 result retrieval is also bounded. A shorter idle timeout can
 increase reconnections; it does not cancel a running request.
-The prior value can be restored by a new versioned change. Local history is
+The prior value can be restored by a new versioned change. History is
 limited to 128 changes per setting and stores numeric values, timestamps and
 hashed request IDs, not call contents. Relay audit stores only a fixed outcome code. If a
 response is lost, malformed, or the device reports a conflict, the relay marks
