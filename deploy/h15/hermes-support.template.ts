@@ -65,6 +65,7 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
       return {status:'refused',reason:'device_state_unavailable'};
     const guidance={deviceId:input.deviceId,administration_route:'/admin',
       scope:'new_remote_calls_to_this_device',in_flight_calls:'may_continue',
+      observed_at_ms:Date.now(),observation:'grant_snapshot_may_change',
       transport:'may_remain_connected',host_power:'unchanged',changed_by_tool:false};
     if (!grant.paused) return {status:'owner_action_required',...guidance,
       action:'In the existing authenticated admin page, select this device and choose Pause. Then call shutdown again to check the grant.',

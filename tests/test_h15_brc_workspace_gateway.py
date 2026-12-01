@@ -131,6 +131,8 @@ const disabled=api.supportAction('shutdown',{deviceId:'mine'},store,'owner');
 assert.equal(disabled.status,'access_disabled');assert.equal(disabled.grant_state,'paused');
 assert.equal(disabled.in_flight_calls,'may_continue');assert.equal(disabled.transport,'may_remain_connected');
 assert.equal(disabled.changed_by_tool,false);assert.match(disabled.recovery,/Resume/);
+assert.ok(Number.isSafeInteger(disabled.observed_at_ms));
+assert.equal(disabled.observation,'grant_snapshot_may_change');
 paused='invalid';
 assert.equal(api.supportAction('shutdown',{deviceId:'mine'},store,'owner').reason,'device_state_unavailable');
 paused=0;

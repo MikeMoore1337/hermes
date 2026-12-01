@@ -125,8 +125,9 @@ grant itself. A subsequent call reports `access_disabled` only if the stored
 grant is paused. This prevents new routed calls under that grant; already
 running work may continue and the device socket may remain connected or
 reconnect. The tool does not stop the computer. The owner can use Resume in
-the same admin page to restore remote access. The reported state is not proof
-of who clicked Pause or that a prior in-flight operation finished.
+the same admin page to restore remote access. The reported grant state is a
+timestamped snapshot that can change; it is not proof of who clicked Pause or
+that a prior in-flight operation finished.
 
 The three local support tools use fixed troubleshooting articles and record
 only fixed outcome codes. An article can include an owner-scoped relay snapshot:
