@@ -128,6 +128,9 @@ async function edit() {
                     }
                 }
             }
+            // Apply replacement
+            let edited = targetPretty;
+            // Compact and repack
             const compacted = compactXml(edited);
             zip.file(targetFile, compacted);
 }
@@ -526,6 +529,12 @@ class BrcHardeningTests(unittest.TestCase):
             apply(self.root)
         self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
         self.assertEqual(self.docx.read_text(encoding="utf-8"), changed_parts)
+        changed_raw = DOCX.replace('let edited = targetPretty;', 'let edited = changed;')
+        self.docx.write_text(changed_raw, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_docx_raw_edit"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.docx.read_text(encoding="utf-8"), changed_raw)
         self.docx.write_text(DOCX, encoding="utf-8")
         apply(self.root)
         result = self.docx.read_text(encoding="utf-8")
@@ -533,6 +542,9 @@ class BrcHardeningTests(unittest.TestCase):
         self.assertIn("h1063ExcelRequire('saxes')", result)
         self.assertIn('HERMES_DOCX_MULTIPLE_PARTS_MATCH', result)
         self.assertIn('HERMES_DOCX_PART_LIMIT', result)
+        self.assertIn('HERMES_DOCX_RAW_MATCH_UNAVAILABLE', result)
+        self.assertIn('HERMES_DOCX_RAW_ENCODING_UNSUPPORTED', result)
+        self.assertIn('let edited = targetRaw;', result)
 
     def test_excel_range_bounds_are_enforced_and_drift_fails_closed(self):
         changed = EXCEL.replace("this.parseCellRange(cellRange)", "this.parseCellRange(other)")

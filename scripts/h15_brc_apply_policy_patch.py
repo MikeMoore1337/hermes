@@ -159,22 +159,46 @@ def docx_reject_cross_part_ambiguity(raw: str) -> str:
     if raw.count(old) != 1 or 'HERMES_DOCX_MULTIPLE_PARTS_MATCH' in raw:
         raise AuditError('unreviewed_docx_part_search')
     new = r"""            let targetPretty = pretty;
+            let targetRaw = rawXml;
             let targetFile = 'word/document.xml';
             let matchCount = countOccurrences(pretty, oldStr);
             const parts = zip.file(/^word\/(?:header|footer)\d+\.xml$/i);
             if (parts.length > 128) return { success: false, editsApplied: 0,
                 errors: [{ location: 'docx', error: 'HERMES_DOCX_PART_LIMIT' }] };
             for (const part of parts) {
-                const partPretty = prettyPrintXml(part.asText());
+                const partRaw = part.asText();
+                const partPretty = prettyPrintXml(partRaw);
                 const count = countOccurrences(partPretty, oldStr);
                 if (!count) continue;
                 if (matchCount) return { success: false, editsApplied: 0,
                     errors: [{ location: 'docx', error: 'HERMES_DOCX_MULTIPLE_PARTS_MATCH' }] };
                 targetPretty = partPretty;
+                targetRaw = partRaw;
                 targetFile = part.name;
                 matchCount = count;
             }"""
     return raw.replace(old, new, 1)
+
+
+def docx_preserve_raw_part(raw: str) -> str:
+    """Use a uniquely matching raw XML fragment without normalizing its neighbors."""
+    old_start = '            // Apply replacement\n            let edited = targetPretty;'
+    old_end = '            // Compact and repack\n            const compacted = compactXml(edited);'
+    if (raw.count(old_start) != 1 or raw.count(old_end) != 1 or
+            'HERMES_DOCX_RAW_MATCH_UNAVAILABLE' in raw):
+        raise AuditError('unreviewed_docx_raw_edit')
+    new_start = """            // A pretty-printed fragment may not exist verbatim in the raw XML.
+            // Refuse rather than normalize unrelated document content.
+            const originalPart = zip.file(targetFile);
+            if (!originalPart || !Buffer.from(targetRaw, 'utf8').equals(originalPart.asNodeBuffer()))
+                return { success: false, editsApplied: 0,
+                    errors: [{ location: targetFile, error: 'HERMES_DOCX_RAW_ENCODING_UNSUPPORTED' }] };
+            if (countOccurrences(targetRaw, oldStr) !== expectedReplacements)
+                return { success: false, editsApplied: 0,
+                    errors: [{ location: targetFile, error: 'HERMES_DOCX_RAW_MATCH_UNAVAILABLE' }] };
+            let edited = targetRaw;"""
+    new_end = '            // Keep every unedited byte of the selected XML part.\n            const compacted = edited;'
+    return raw.replace(old_start, new_start, 1).replace(old_end, new_end, 1)
 
 
 def excel_range_bounds(raw: str) -> str:
@@ -757,7 +781,8 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     updated = guard_file_mutations(updated)
     updated_edit = range_edit_errors(edit_conflict_errors(edit_path.read_text(encoding="utf-8")))
     updated_excel = excel_range_bounds(excel_path.read_text(encoding="utf-8"))
-    updated_docx = docx_reject_cross_part_ambiguity(docx_validate_edited_xml(docx_path.read_text(encoding="utf-8")))
+    updated_docx = docx_preserve_raw_part(docx_reject_cross_part_ambiguity(
+        docx_validate_edited_xml(docx_path.read_text(encoding="utf-8"))))
     updated_filesystem = unknown_birthtime(filesystem_path.read_text(encoding="utf-8"))
     updated_filesystem_handlers = multiple_read_errors(filesystem_handlers_path.read_text(encoding="utf-8"))
     updated_binary = binary_read_errors(binary_path.read_text(encoding="utf-8"))
