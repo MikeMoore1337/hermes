@@ -106,6 +106,28 @@ export class ExcelFileHandler implements FileHandler {
 
 DOCX = """import PizZip from 'pizzip';
 async function edit() {
+            // Also check headers/footers for the search string
+            let targetPretty = pretty;
+            let targetFile = 'word/document.xml';
+            let matchCount = countOccurrences(pretty, oldStr);
+
+            // If not found in document.xml, search through headers/footers
+            if (matchCount === 0) {
+                const xmlFiles = ['word/header1.xml', 'word/header2.xml', 'word/header3.xml',
+                    'word/footer1.xml', 'word/footer2.xml', 'word/footer3.xml'];
+                for (const xmlPath of xmlFiles) {
+                    const f = zip.file(xmlPath);
+                    if (!f) continue;
+                    const partPretty = prettyPrintXml(f.asText());
+                    const c = countOccurrences(partPretty, oldStr);
+                    if (c > 0) {
+                        targetPretty = partPretty;
+                        targetFile = xmlPath;
+                        matchCount = c;
+                        break;
+                    }
+                }
+            }
             const compacted = compactXml(edited);
             zip.file(targetFile, compacted);
 }
@@ -498,11 +520,19 @@ class BrcHardeningTests(unittest.TestCase):
             apply(self.root)
         self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
         self.assertEqual(self.docx.read_text(encoding="utf-8"), changed)
+        changed_parts = DOCX.replace('if (matchCount === 0)', 'if (matchCount < 1)')
+        self.docx.write_text(changed_parts, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_docx_part_search"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.docx.read_text(encoding="utf-8"), changed_parts)
         self.docx.write_text(DOCX, encoding="utf-8")
         apply(self.root)
         result = self.docx.read_text(encoding="utf-8")
         self.assertLess(result.index('HERMES_DOCX_INVALID_EDITED_XML'), result.index('zip.file(targetFile, compacted)'))
         self.assertIn("h1063ExcelRequire('saxes')", result)
+        self.assertIn('HERMES_DOCX_MULTIPLE_PARTS_MATCH', result)
+        self.assertIn('HERMES_DOCX_PART_LIMIT', result)
 
     def test_excel_range_bounds_are_enforced_and_drift_fails_closed(self):
         changed = EXCEL.replace("this.parseCellRange(cellRange)", "this.parseCellRange(other)")

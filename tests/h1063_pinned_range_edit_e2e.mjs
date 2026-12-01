@@ -55,6 +55,30 @@ if (process.argv[2] !== '--child') {
   const requireBundle=createRequire(path.join(base,'dispatcher.js'));
   const Excel=requireBundle('exceljs');
   const JSZip=createRequire(requireBundle.resolve('exceljs'))('jszip');
+  const docParts=await JSZip.loadAsync(await readFile(file));
+  docParts.file('word/header7.xml','<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>A &amp; B UNIQUE_HEADER</w:t></w:r></w:p></w:hdr>');
+  const crossPart=path.join(temp,'cross-part.docx');
+  const crossBytes=await docParts.generateAsync({type:'nodebuffer'});
+  await (await import('node:fs/promises')).writeFile(crossPart,crossBytes);
+  for (const expected of [1,2]) {
+    const duplicate=await callTool('edit_block',{file_path:crossPart,old_string:'A &amp; B',new_string:'wrong',expected_replacements:expected});
+    assert.equal(duplicate.isError,true,JSON.stringify(duplicate));
+    assert.match(JSON.stringify(duplicate),/HERMES_DOCX_MULTIPLE_PARTS_MATCH/);
+    assert.deepEqual(await readFile(crossPart),crossBytes);
+  }
+  const headerOnly=await callTool('edit_block',{file_path:crossPart,old_string:'UNIQUE_HEADER',new_string:'UPDATED_HEADER'});
+  assert.notEqual(headerOnly.isError,true,JSON.stringify(headerOnly));
+  const readHeader=await JSZip.loadAsync(await readFile(crossPart));
+  assert.match(await readHeader.file('word/header7.xml').async('string'),/UPDATED_HEADER/);
+  const manyParts=await JSZip.loadAsync(await readFile(file));
+  for(let i=1;i<=129;i++) manyParts.file(`word/footer${i}.xml`,'<x/>');
+  const tooManyParts=path.join(temp,'too-many-parts.docx');
+  const tooManyBytes=await manyParts.generateAsync({type:'nodebuffer'});
+  await (await import('node:fs/promises')).writeFile(tooManyParts,tooManyBytes);
+  const limited=await callTool('edit_block',{file_path:tooManyParts,old_string:'A &amp; B',new_string:'wrong'});
+  assert.equal(limited.isError,true,JSON.stringify(limited));
+  assert.match(JSON.stringify(limited),/HERMES_DOCX_PART_LIMIT/);
+  assert.deepEqual(await readFile(tooManyParts),tooManyBytes);
   const workbook=new Excel.Workbook(), sheet=workbook.addWorksheet('Sheet1');
   sheet.getCell('A1').value='before';
   sheet.getCell('B1').value='SYNTHETIC_NEIGHBOR';

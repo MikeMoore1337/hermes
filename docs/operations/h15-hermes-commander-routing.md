@@ -204,7 +204,10 @@ underlying XML, so literal XML special characters must be escaped (for example,
 `&amp;`). Before rewriting the archive, the candidate checks that the edited
 XML is well formed; malformed XML or an unavailable parser causes an error
 without writing the file. This check is not a full Office schema or lossless
-round-trip validation. Unsupported DOCX range edits are refused.
+round-trip validation. Matching text in more than one of `document.xml` or
+the numbered `headerN.xml` / `footerN.xml` parts is refused without a write;
+at most 128 such header/footer parts are inspected. Other DOCX parts are not
+included in this ambiguity check. Unsupported DOCX range edits are refused.
 
 For personal agents, `list_processes` retains at most 256 eligible OS process
 handles for 30 seconds and returns a `snapshotId`. `kill_process` requires the

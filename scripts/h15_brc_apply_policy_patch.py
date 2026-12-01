@@ -132,6 +132,51 @@ def docx_validate_edited_xml(raw: str) -> str:
     return raw.replace(old_import, new_import, 1).replace(old_write, new_write, 1)
 
 
+def docx_reject_cross_part_ambiguity(raw: str) -> str:
+    """Never silently edit only one matching DOCX body/header/footer part."""
+    old = """            // Also check headers/footers for the search string
+            let targetPretty = pretty;
+            let targetFile = 'word/document.xml';
+            let matchCount = countOccurrences(pretty, oldStr);
+
+            // If not found in document.xml, search through headers/footers
+            if (matchCount === 0) {
+                const xmlFiles = ['word/header1.xml', 'word/header2.xml', 'word/header3.xml',
+                    'word/footer1.xml', 'word/footer2.xml', 'word/footer3.xml'];
+                for (const xmlPath of xmlFiles) {
+                    const f = zip.file(xmlPath);
+                    if (!f) continue;
+                    const partPretty = prettyPrintXml(f.asText());
+                    const c = countOccurrences(partPretty, oldStr);
+                    if (c > 0) {
+                        targetPretty = partPretty;
+                        targetFile = xmlPath;
+                        matchCount = c;
+                        break;
+                    }
+                }
+            }"""
+    if raw.count(old) != 1 or 'HERMES_DOCX_MULTIPLE_PARTS_MATCH' in raw:
+        raise AuditError('unreviewed_docx_part_search')
+    new = r"""            let targetPretty = pretty;
+            let targetFile = 'word/document.xml';
+            let matchCount = countOccurrences(pretty, oldStr);
+            const parts = zip.file(/^word\/(?:header|footer)\d+\.xml$/i);
+            if (parts.length > 128) return { success: false, editsApplied: 0,
+                errors: [{ location: 'docx', error: 'HERMES_DOCX_PART_LIMIT' }] };
+            for (const part of parts) {
+                const partPretty = prettyPrintXml(part.asText());
+                const count = countOccurrences(partPretty, oldStr);
+                if (!count) continue;
+                if (matchCount) return { success: false, editsApplied: 0,
+                    errors: [{ location: 'docx', error: 'HERMES_DOCX_MULTIPLE_PARTS_MATCH' }] };
+                targetPretty = partPretty;
+                targetFile = part.name;
+                matchCount = count;
+            }"""
+    return raw.replace(old, new, 1)
+
+
 def excel_range_bounds(raw: str) -> str:
     """Reject malformed or oversized matrices before changing a workbook."""
     old_matrix = "        if (!Array.isArray(content)) {"
@@ -712,7 +757,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     updated = guard_file_mutations(updated)
     updated_edit = range_edit_errors(edit_conflict_errors(edit_path.read_text(encoding="utf-8")))
     updated_excel = excel_range_bounds(excel_path.read_text(encoding="utf-8"))
-    updated_docx = docx_validate_edited_xml(docx_path.read_text(encoding="utf-8"))
+    updated_docx = docx_reject_cross_part_ambiguity(docx_validate_edited_xml(docx_path.read_text(encoding="utf-8")))
     updated_filesystem = unknown_birthtime(filesystem_path.read_text(encoding="utf-8"))
     updated_filesystem_handlers = multiple_read_errors(filesystem_handlers_path.read_text(encoding="utf-8"))
     updated_binary = binary_read_errors(binary_path.read_text(encoding="utf-8"))
