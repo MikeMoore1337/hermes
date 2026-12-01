@@ -32,7 +32,7 @@ import json,sys
 from pathlib import Path
 from device_fabric.linux_native_replay import LinuxReadReplay
 from device_fabric.personal_session_settings import PersonalSessionSettings
-from device_fabric.windows_personal_commander_transport import CONFIG_SCHEMA,CONFIG_SET_SCHEMA,run_session
+from device_fabric.windows_personal_commander_transport import CONFIG_SCHEMA,CONFIG_SET_SCHEMA,CONFIG_IDLE_SCHEMA,run_session
 from tests.test_windows_personal_commander_transport import TOOLS
 root=Path(sys.argv[1]); request=json.loads(sys.argv[2]); device='h454-linux-personal-yfc-'+'a'*32
 class Socket:
@@ -48,7 +48,7 @@ with LinuxReadReplay(root/'claims') as replay:
  settings=PersonalSessionSettings(root,device,marker_exists=replay.contains,marker_claim=replay.claim)
  socket=Socket()
  run_session(target='yfc-vps',device_id=device,bearer='brc_dev_'+'b'*64,
-  tools=TOOLS+[CONFIG_SCHEMA,CONFIG_SET_SCHEMA],connector=lambda *_a,**_k:socket,
+  tools=TOOLS+[CONFIG_SCHEMA,CONFIG_SET_SCHEMA,CONFIG_IDLE_SCHEMA],connector=lambda *_a,**_k:socket,
   dispatch=lambda *_:{'content':[]},is_active=lambda:True,claim_call=replay.claim,
   config_roots=('/workspace',),config_original_roots=('/fixture',),session_settings=settings)
  print(json.dumps(socket.sent[-1]['result']))
@@ -64,7 +64,7 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
  const grant={device_id:id,user_id:'owner',token_hash:'synthetic-hash',name,platform:'linux',paused:0};
  const dev={ownerId:'owner',info:{deviceId:id,name,platform:'linux',arch:'x64'},
   socket:{hermesAuthTokenHash:'synthetic-hash'},tools:[{name:'hermes_inspect_personal_config'},
-   {name:'hermes_configure_personal_session'}]};
+   {name:'hermes_configure_personal_session'},{name:'hermes_configure_personal_idle_timeout'}]};
  const logs=[],store={getDevice:()=>grant,audit:value=>logs.push(value)},ctx={userId:'owner',clientId:'fixture'};
  let calls=0,lose=false,connected=true,disconnectAfterRead=false;
  const hub={resolveDefault:()=>id,get:()=>connected?dev:undefined,call:async(_id,tool,args)=>{
@@ -74,12 +74,14 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
    {cwd:source,encoding:'utf8',timeout:15000});
   assert.equal(proc.status,0,proc.stderr);
   const result=JSON.parse(proc.stdout);
-  if(lose && tool==='hermes_configure_personal_session'){lose=false;throw Error('synthetic lost reply')}
+  if(lose && (tool==='hermes_configure_personal_session' || tool==='hermes_configure_personal_idle_timeout')){lose=false;throw Error('synthetic lost reply')}
   if(disconnectAfterRead && tool==='hermes_inspect_personal_config'){disconnectAfterRead=false;connected=false}
   return result;
  }};
  const read=()=>api.readPersonalConfig({deviceId:id},hub,store,ctx);
  const change=(version,value)=>api.updatePersonalConfig({deviceId:id,key:'max_calls_per_connection',
+  expected_revision:version,value},hub,store,ctx);
+ const idle=(version,value)=>api.updatePersonalConfig({deviceId:id,key:'idle_receive_timeout_seconds',
   expected_revision:version,value},hub,store,ctx);
  let state=await read();assert.equal(state.worker_session_settings.revision,0);
  assert.equal(state.worker_transport_limits.max_calls_per_connection,64);
@@ -94,6 +96,17 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
  const restore=await change(1,64);assert.equal(restore.status,'changed');assert.equal(restore.revision,2);
  state=await read();assert.equal(state.worker_session_settings.max_calls_per_connection,64);
  assert.equal(state.worker_session_settings.previous_max_calls_per_connection,3);
+ assert.equal(state.worker_idle_session_settings.idle_receive_timeout_seconds,50);
+ lose=true;const idleLost=await idle(0,10);
+ assert.equal(idleLost.status,'unknown');assert.equal(idleLost.do_not_retry,true);
+ state=await read();assert.equal(state.worker_idle_session_settings.revision,1);
+ assert.equal(state.worker_idle_session_settings.previous_idle_receive_timeout_seconds,50);
+ assert.equal(state.worker_transport_limits.idle_receive_timeout_seconds,10);
+ const staleIdle=await idle(0,10);assert.equal(staleIdle.status,'unknown');
+ assert.equal(staleIdle.device_reported_reason,'settings_revision_changed');
+ const idleRestore=await idle(1,50);assert.equal(idleRestore.status,'changed');
+ state=await read();assert.equal(state.worker_transport_limits.idle_receive_timeout_seconds,50);
+ assert.equal(state.worker_idle_session_settings.previous_idle_receive_timeout_seconds,10);
  const narrow=await change(2,1);assert.equal(narrow.status,'changed');
  disconnectAfterRead=true;state=await read();
  assert.equal(state.status,'ok');assert.equal(state.worker_transport_limits.max_calls_per_connection,1);

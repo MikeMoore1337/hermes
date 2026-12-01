@@ -35,6 +35,7 @@ VPS_REGISTRATION_TOOL = "connect_original_vps_project"
 WINDOWS_REGISTRATION_TOOL = "connect_original_windows_project"
 CONFIG_TOOL = "hermes_inspect_personal_config"
 CONFIG_SET_TOOL = "hermes_configure_personal_session"
+CONFIG_IDLE_TOOL = "hermes_configure_personal_idle_timeout"
 LOCAL_LIMITS_TOOL = "hermes_local_limits"
 CONFIG_SCHEMA = {"name": CONFIG_TOOL,
                  "description": "Internal read of this worker's declared local scope.",
@@ -45,6 +46,12 @@ CONFIG_SET_SCHEMA = {"name": CONFIG_SET_TOOL,
                          "expected_revision": {"type": "integer", "minimum": 0},
                          "value": {"type": "integer", "minimum": 1, "maximum": MAX_CALLS}},
                          "required": ["expected_revision", "value"], "additionalProperties": False}}
+CONFIG_IDLE_SCHEMA = {"name": CONFIG_IDLE_TOOL,
+                      "description": "Internal versioned change of the bounded receive idle timeout.",
+                      "inputSchema": {"type": "object", "properties": {
+                          "expected_revision": {"type": "integer", "minimum": 0},
+                          "value": {"type": "integer", "minimum": 5, "maximum": IDLE_RECEIVE_SECONDS}},
+                          "required": ["expected_revision", "value"], "additionalProperties": False}}
 RECOVERY_TOOL = "hermes_get_cached_result"
 RECOVERY_SCHEMA = {"name": RECOVERY_TOOL,
                    "description": "Internal owner-bound read of a recent operation result; never re-executes it.",
@@ -212,7 +219,10 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
             if (config_roots is None or not callable(getattr(session_settings, 'read', None)) or
                     not callable(getattr(session_settings, 'set_max_calls', None))):
                 raise ValueError()
-            allowed_tool_sets += tuple(group | {CONFIG_SET_TOOL} for group in allowed_tool_sets if CONFIG_TOOL in group)
+            with_config = tuple(group | {CONFIG_SET_TOOL} for group in allowed_tool_sets if CONFIG_TOOL in group)
+            allowed_tool_sets += with_config
+            if callable(getattr(session_settings, 'read_idle', None)) and callable(getattr(session_settings, 'set_idle', None)):
+                allowed_tool_sets += tuple(group | {CONFIG_IDLE_TOOL} for group in with_config)
         if config_limits is not None and (config_roots is None or not callable(config_limits)):
             raise ValueError()
         if config_release_sha is not None and (config_roots is None or type(config_release_sha) is not str or
@@ -233,6 +243,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
             raise ValueError()
         _active(is_active)
         active_calls = MAX_CALLS
+        active_idle = IDLE_RECEIVE_SECONDS
         if session_settings is not None:
             configured = session_settings.read()
             if (type(configured) is not dict or set(configured) != {'revision', 'max_calls_per_connection',
@@ -246,6 +257,19 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     (configured['revision'] == 0) != (configured['previous_max_calls_per_connection'] is None)):
                 raise ValueError()
             active_calls = configured['max_calls_per_connection']
+            if CONFIG_IDLE_TOOL in {tool['name'] for tool in tools}:
+                idle = session_settings.read_idle()
+                if (type(idle) is not dict or set(idle) != {'revision', 'idle_receive_timeout_seconds',
+                        'previous_idle_receive_timeout_seconds'} or type(idle['revision']) is not int or
+                        not 0 <= idle['revision'] <= 2**53 - 1 or
+                        type(idle['idle_receive_timeout_seconds']) is not int or
+                        not 5 <= idle['idle_receive_timeout_seconds'] <= IDLE_RECEIVE_SECONDS or
+                        (idle['previous_idle_receive_timeout_seconds'] is not None and
+                         (type(idle['previous_idle_receive_timeout_seconds']) is not int or
+                          not 5 <= idle['previous_idle_receive_timeout_seconds'] <= IDLE_RECEIVE_SECONDS)) or
+                        (idle['revision'] == 0) != (idle['previous_idle_receive_timeout_seconds'] is None)):
+                    raise ValueError()
+                active_idle = idle['idle_receive_timeout_seconds']
         greeting = {"type": "hello", "protocol": 1, "device": {"deviceId": device_id,
             "name": device_name, "platform": system, "arch": arch, "hostname": hostname,
             "agentVersion": "2.0.2", "coreVersion": "hermes-personal-1"}, "tools": tools}
@@ -258,7 +282,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
             seen: set[str] = set()
             while len(seen) < active_calls:
                 try:
-                    message = _decode(ws.recv(timeout=IDLE_RECEIVE_SECONDS))
+                    message = _decode(ws.recv(timeout=active_idle))
                 except TimeoutError:
                     return "idle_timeout"
                 _active(is_active)
@@ -301,12 +325,14 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                             'roots': [{'access_path': access, 'original_path': original}
                                       for access, original in zip(config_roots, config_original_roots)],
                             'operations': sorted(tool['name'] for tool in tools
-                                                 if tool['name'] not in (CONFIG_TOOL, CONFIG_SET_TOOL, RECOVERY_TOOL)),
+                                                 if tool['name'] not in (CONFIG_TOOL, CONFIG_SET_TOOL, CONFIG_IDLE_TOOL, RECOVERY_TOOL)),
                             'transport_limits': {'max_message_bytes': MAX_FRAME,
                                                  'max_calls_per_connection': active_calls,
-                                                 'idle_receive_timeout_seconds': IDLE_RECEIVE_SECONDS}}
+                                                 'idle_receive_timeout_seconds': active_idle}}
                     if session_settings is not None:
                         body['session_settings'] = session_settings.read()
+                        if CONFIG_IDLE_TOOL in {tool['name'] for tool in tools}:
+                            body['idle_session_settings'] = session_settings.read_idle()
                     if config_release_sha is not None:
                         body['configured_release_sha'] = config_release_sha
                     if config_bundle_sha256 is not None:
@@ -359,6 +385,31 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     except Exception:
                         body = {'status':'unknown', 'reason':'settings_write_unknown_do_not_retry'}
                         result = {'isError':True, 'content':[{'type':'text','text':json.dumps(body, separators=(',', ':'))}]}
+                elif name == CONFIG_IDLE_TOOL:
+                    if (session_settings is None or set(args) != {'expected_revision', 'value'} or
+                            type(args['expected_revision']) is not int or not 0 <= args['expected_revision'] < 2**53 - 1 or
+                            type(args['value']) is not int or not 5 <= args['value'] <= IDLE_RECEIVE_SECONDS):
+                        raise ValueError()
+                    from device_fabric.personal_session_settings import SettingsConflict
+                    settings_reload = True
+                    try:
+                        changed = session_settings.set_idle(expected_revision=args['expected_revision'],
+                                                            value=args['value'], request_id=ident)
+                        if (type(changed) is not dict or set(changed) != {'revision', 'idle_receive_timeout_seconds',
+                                'previous_idle_receive_timeout_seconds'} or changed['revision'] != args['expected_revision'] + 1 or
+                                changed['idle_receive_timeout_seconds'] != args['value'] or
+                                type(changed['previous_idle_receive_timeout_seconds']) is not int or
+                                not 5 <= changed['previous_idle_receive_timeout_seconds'] <= IDLE_RECEIVE_SECONDS):
+                            raise ValueError()
+                        body = {'status':'changed', **changed, 'active_idle_receive_timeout_seconds':active_idle,
+                                'applies_after_reconnect':True}
+                        result = {'content':[{'type':'text','text':json.dumps(body, separators=(',', ':'))}]}
+                    except SettingsConflict:
+                        body = {'status':'conflict', 'reason':'settings_revision_changed'}
+                        result = {'isError':True, 'content':[{'type':'text','text':json.dumps(body, separators=(',', ':'))}]}
+                    except Exception:
+                        body = {'status':'unknown', 'reason':'settings_write_unknown_do_not_retry'}
+                        result = {'isError':True, 'content':[{'type':'text','text':json.dumps(body, separators=(',', ':'))}]}
                 elif name == RECOVERY_TOOL:
                     if (result_cache is None or set(args) != {'operationId'} or
                             type(args.get('operationId')) is not str or OPERATION_ID.fullmatch(args['operationId']) is None):
@@ -375,7 +426,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 if len(raw.encode("ascii")) > MAX_FRAME or bearer in raw:
                     raise ValueError()
                 client = message.get('client')
-                if (result_cache is not None and name not in (RECOVERY_TOOL, CONFIG_TOOL, CONFIG_SET_TOOL) and type(client) is dict
+                if (result_cache is not None and name not in (RECOVERY_TOOL, CONFIG_TOOL, CONFIG_SET_TOOL, CONFIG_IDLE_TOOL) and type(client) is dict
                         and client.get('version') == RECOVERABLE_CALL_VERSION):
                     result_cache.record(ident, result)
                 _active(is_active)

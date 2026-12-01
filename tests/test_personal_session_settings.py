@@ -183,6 +183,92 @@ class PersonalSessionSettingsTests(unittest.TestCase):
             self.store()
         self.assertFalse(target.exists())
 
+    def test_idle_limit_persists_is_versioned_and_independent(self):
+        store = self.store()
+        self.assertEqual(store.read_idle(), {'revision':0,'idle_receive_timeout_seconds':50,
+                                            'previous_idle_receive_timeout_seconds':None})
+        changed = store.set_idle(expected_revision=0,value=10,request_id='idle-1')
+        self.assertEqual(changed, {'revision':1,'idle_receive_timeout_seconds':10,
+                                   'previous_idle_receive_timeout_seconds':50})
+        store.set_max_calls(expected_revision=0,value=4,request_id='calls-1')
+        restarted = self.store()
+        self.assertEqual(restarted.read_idle(), changed)
+        self.assertEqual(restarted.read()['max_calls_per_connection'],4)
+        with self.assertRaises(SettingsConflict):
+            restarted.set_idle(expected_revision=0,value=9,request_id='idle-2')
+        with self.assertRaises(SettingsDenied):
+            restarted.set_idle(expected_revision=1,value=9,request_id='calls-1')
+        with self.assertRaises(SettingsDenied):
+            restarted.set_max_calls(expected_revision=1,value=9,request_id='idle-1')
+        for value in (0,4,51,True,1.5,'10'):
+            with self.subTest(value=value), self.assertRaises(SettingsDenied):
+                restarted.set_idle(expected_revision=1,value=value,request_id='idle-3')
+        restored=restarted.set_idle(expected_revision=1,value=50,request_id='idle-restore')
+        self.assertEqual(restored['previous_idle_receive_timeout_seconds'],10)
+        self.assertEqual(self.store().read_idle(),restored)
+
+    def test_v1_store_migrates_atomically_without_resetting_existing_limit(self):
+        store=self.store()
+        store.set_max_calls(expected_revision=0,value=3,request_id='prior-change')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE idle_changes')
+            db.execute('DROP TABLE idle_settings')
+            db.execute('PRAGMA user_version=1')
+            db.commit()
+        migrated=self.store()
+        self.assertEqual(migrated.read()['max_calls_per_connection'],3)
+        self.assertEqual(migrated.read()['revision'],1)
+        self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],50)
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(2,))
+            with self.assertRaises(ValueError):
+                migrated._validate(db,version=1)
+
+    def test_invalid_idle_history_fails_closed(self):
+        store=self.store()
+        store.set_idle(expected_revision=0,value=10,request_id='idle-1')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('UPDATE idle_changes SET old_value=4')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            store.read()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+
+    def test_corrupt_v1_is_not_migrated_or_reset(self):
+        store=self.store()
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE idle_changes')
+            db.execute('DROP TABLE idle_settings')
+            db.execute('PRAGMA user_version=1')
+            db.execute('UPDATE settings SET max_calls=3 WHERE id=1')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(1,))
+            self.assertEqual(db.execute('SELECT revision,max_calls FROM settings').fetchone(),(0,3))
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='idle_settings'").fetchone())
+
+    def test_interrupted_schema_migration_recovers_prior_state(self):
+        store=self.store()
+        store.set_max_calls(expected_revision=0,value=3,request_id='prior-change')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE idle_changes')
+            db.execute('DROP TABLE idle_settings')
+            db.execute('PRAGMA user_version=1')
+            db.commit()
+        code=('import os,sqlite3,sys; db=sqlite3.connect(sys.argv[1],isolation_level=None); '
+              'db.execute("PRAGMA synchronous=FULL"); db.execute("BEGIN IMMEDIATE"); '
+              'db.execute("CREATE TABLE idle_settings (value INTEGER)"); '
+              'db.execute("PRAGMA user_version=2"); os._exit(23)')
+        child=subprocess.run([sys.executable,'-B','-c',code,str(store.path)],capture_output=True,timeout=15)
+        self.assertEqual(child.returncode,23,child.stderr.decode(errors='replace'))
+        migrated=self.store()
+        self.assertEqual(migrated.read()['max_calls_per_connection'],3)
+        self.assertEqual(migrated.read()['revision'],1)
+        self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],50)
+
     def test_simultaneous_first_provision_has_one_creator_and_no_reset(self):
         barrier=Barrier(2)
         def claim(marker):

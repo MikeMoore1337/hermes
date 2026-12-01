@@ -120,6 +120,36 @@ class PersonalTransportTests(unittest.TestCase):
             self.assertNotIn(transport.CONFIG_SET_TOOL,next_config['operations'])
             self.assertEqual(len(next_socket.sent),3)
 
+    def test_idle_setting_applies_after_reconnect_without_extending_timeout(self):
+        class TrackingSocket(Socket):
+            def __init__(self, frames):
+                super().__init__(frames)
+                self.timeouts=[]
+            def recv(self, *, timeout):
+                self.timeouts.append(timeout)
+                return super().recv(timeout=timeout)
+        with tempfile.TemporaryDirectory(prefix='h1063-idle-setting-') as temporary:
+            settings,_=make_settings(Path(temporary).resolve())
+            tools=TOOLS+[transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA,transport.CONFIG_IDLE_SCHEMA]
+            common=dict(device_id=DEVICE,bearer=TOKEN,tools=tools,dispatch=lambda *_:{'content':[]},
+                        is_active=lambda:True,claim_call=lambda _:True,
+                        config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            socket=TrackingSocket([WELCOME,{'type':'call','id':'idle-change','tool':transport.CONFIG_IDLE_TOOL,
+                                          'args':{'expected_revision':0,'value':10}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:socket,**common),
+                             'settings_reload_requested')
+            result=json.loads(socket.sent[-1]['result']['content'][0]['text'])
+            self.assertEqual(result['active_idle_receive_timeout_seconds'],50)
+            self.assertEqual(result['idle_receive_timeout_seconds'],10)
+            self.assertEqual(socket.timeouts,[50,50])
+            next_socket=TrackingSocket([WELCOME,{'type':'call','id':'idle-inspect','tool':transport.CONFIG_TOOL,'args':{}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:next_socket,**common),'idle_timeout')
+            body=json.loads(next_socket.sent[-1]['result']['content'][0]['text'])
+            self.assertEqual(next_socket.timeouts,[10,10,10])
+            self.assertEqual(body['transport_limits']['idle_receive_timeout_seconds'],10)
+            self.assertEqual(body['idle_session_settings']['previous_idle_receive_timeout_seconds'],50)
+            self.assertNotIn(transport.CONFIG_IDLE_TOOL,body['operations'])
+
     def test_stale_session_setting_does_not_change_state(self):
         with tempfile.TemporaryDirectory(prefix='h1063-session-limit-') as temporary:
             settings,_ = make_settings(Path(temporary).resolve())

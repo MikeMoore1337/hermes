@@ -17,7 +17,7 @@ const { DeviceHub } = await import(pathToFileURL(path.join(root, 'packages/relay
 const pinned = pinnedToolCatalog();
 const pinnedNames = new Set(pinned.map(t => t.name));
 if (!['read_file', 'write_file', 'start_process'].every(t => pinnedNames.has(t)) ||
-    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_local_limits'].some(t => pinnedNames.has(t)) ||
+    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_local_limits'].some(t => pinnedNames.has(t)) ||
     pinned.some(t => !t.inputSchema || typeof t.inputSchema !== 'object')) {
   throw Error('CHATGPT_PRE_PAIR_STABLE_TOOLS_INVALID');
 }
@@ -52,7 +52,7 @@ const device = {
   tools: [
     'get_config', 'get_recent_tool_calls', 'set_config_value',
     'send_file_transfer', 'start_process', 'read_file', 'write_file',
-    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_local_limits'
+    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_local_limits'
   ].map((name) => ({
     name, description: name, inputSchema: { type: 'object', properties: {} },
   })),
@@ -78,7 +78,7 @@ const ctx = { userId: 'test-owner', clientId: 'test-client' };
 const listed = new Set(liveTools(hub, store, ctx.userId).tools.map((t) => t.name));
 for (const name of [
   'get_config', 'get_recent_tool_calls', 'set_config_value',
-  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_local_limits',
+  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_local_limits',
 ]) {
   if (listed.has(name) || isPermittedRemoteTool(name, {})) throw Error('UNSAFE_TOOL_ADVERTISED:' + name);
   const before = forwarded;
@@ -375,10 +375,11 @@ try {
       paused:false,name:'H454 Windows personal Commander',platform:'win32'};
     const personalDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:personalGrant.token_hash},
       info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64',agentVersion:'2.0.2'},
-      tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config','hermes_configure_personal_session'].map(name=>({name}))};
+      tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config','hermes_configure_personal_session','hermes_configure_personal_idle_timeout'].map(name=>({name}))};
     hub.get=id=>id === personalId ? personalDevice : id === 'd-test' ? device : undefined;
     store.getDevice=id=>id === personalId ? personalGrant : id === 'd-test' ? grant : {user_id:'another-owner'};
-    let writes=0, lookups=0, settingsCalls=0, sessionSettings={revision:0,max_calls_per_connection:64,previous_max_calls_per_connection:null};
+    let writes=0, lookups=0, settingsCalls=0, idleCalls=0, sessionSettings={revision:0,max_calls_per_connection:64,previous_max_calls_per_connection:null};
+    let idleSettings={revision:0,idle_receive_timeout_seconds:50,previous_idle_receive_timeout_seconds:null};
     hub.call=async (_id,name,args)=>{
       if (name === 'write_file') { writes++; throw Error('DEVICE_DISCONNECTED'); }
       if (name === 'hermes_get_cached_result') {
@@ -391,13 +392,20 @@ try {
           limits:{file_read_lines:1000,file_write_lines:50,telemetry_enabled:false,
             blocked_commands:['shutdown','format'],default_shell:'cmd.exe'},configured_release_sha:'a'.repeat(40),
           startup_verified_manifest_sha256:'b'.repeat(64),transport_limits:{max_message_bytes:1048576,
-            max_calls_per_connection:64,idle_receive_timeout_seconds:50},session_settings:sessionSettings})}]};
+            max_calls_per_connection:64,idle_receive_timeout_seconds:50},session_settings:sessionSettings,idle_session_settings:idleSettings})}]};
       if (name === 'hermes_configure_personal_session') {
         settingsCalls++;
         if (args.expected_revision !== 0 || args.value !== 4) throw Error('SETTINGS_ARGUMENT_DRIFT');
         sessionSettings={revision:1,max_calls_per_connection:4,previous_max_calls_per_connection:64};
         return {content:[{type:'text',text:JSON.stringify({status:'changed',revision:1,max_calls_per_connection:4,
           previous_max_calls_per_connection:64,active_max_calls_per_connection:64,applies_after_reconnect:true})}]};
+      }
+      if (name === 'hermes_configure_personal_idle_timeout') {
+        idleCalls++;
+        if (args.expected_revision !== 0 || args.value !== 10) throw Error('IDLE_ARGUMENT_DRIFT');
+        idleSettings={revision:1,idle_receive_timeout_seconds:10,previous_idle_receive_timeout_seconds:50};
+        return {content:[{type:'text',text:JSON.stringify({status:'changed',revision:1,idle_receive_timeout_seconds:10,
+          previous_idle_receive_timeout_seconds:50,active_idle_receive_timeout_seconds:50,applies_after_reconnect:true})}]};
       }
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
@@ -437,6 +445,16 @@ try {
     const afterChange=JSON.parse((await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}})).content[0].text);
     if (afterChange.worker_session_settings?.revision !== 1 ||
         afterChange.worker_session_settings?.max_calls_per_connection !== 4) throw Error('PERSONAL_CONFIG_REVISION_MISSING');
+    const idleChanged=await nextClient.callTool({name:'set_config_value',arguments:{deviceId:personalId,
+      key:'idle_receive_timeout_seconds',value:10,expected_revision:0}});
+    const idleValue=JSON.parse(idleChanged.content[0].text);
+    if (idleChanged.isError || idleValue.status !== 'changed' || idleValue.previous_value !== 50 || idleCalls !== 1)
+      throw Error('PERSONAL_IDLE_WRITE_FAILED');
+    const idleAfter=JSON.parse((await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}})).content[0].text);
+    if (idleAfter.worker_idle_session_settings?.revision !== 1 ||
+        idleAfter.worker_idle_session_settings?.idle_receive_timeout_seconds !== 10) throw Error('PERSONAL_IDLE_REVISION_MISSING');
+    const directIdle=await nextClient.callTool({name:'hermes_configure_personal_idle_timeout',arguments:{deviceId:personalId}});
+    if (!directIdle.isError || idleCalls !== 1) throw Error('PRIVATE_IDLE_TOOL_EXPOSED');
     const configDenied=await nextClient.callTool({name:'get_config',arguments:{deviceId:'d-test'}});
     if (!configDenied.isError) throw Error('UNTRUSTED_CONFIG_READ_ACCEPTED');
     const direct=await nextClient.callTool({name:'hermes_inspect_personal_config',arguments:{deviceId:personalId}});

@@ -201,6 +201,21 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   '"revision":1,"max_calls_per_connection":4,"previous_max_calls_per_connection":64,'+
   '"active_max_calls_per_connection":64,"applies_after_reconnect":true}'}]});
  assert.equal((await api.updatePersonalConfig(args,hub,store,ctx)).status,'unknown');
+ const idleArgs={...args,key:'idle_receive_timeout_seconds',value:10};
+ for (const bad of [{...idleArgs,value:4},{...idleArgs,value:51},{...idleArgs,value:true}])
+  assert.equal((await api.updatePersonalConfig(bad,hub,store,ctx)).reason,'invalid_arguments');
+ assert.equal((await api.updatePersonalConfig(idleArgs,hub,store,ctx)).reason,'agent_capability_unavailable');
+ dev={...dev,tools:[...dev.tools,{name:'hermes_configure_personal_idle_timeout'}]};
+ hub.call=async(...a)=>{calls++;wire=a;return wrap({status:'changed',revision:1,
+   idle_receive_timeout_seconds:10,previous_idle_receive_timeout_seconds:50,
+   active_idle_receive_timeout_seconds:50,applies_after_reconnect:true})};
+ const idleResult=await api.updatePersonalConfig(idleArgs,hub,store,ctx);
+ assert.equal(idleResult.status,'changed');assert.equal(idleResult.previous_value,50);
+ assert.equal(idleResult.scope,'worker_self_reported_connection_idle_timeout_not_request_timeout');
+ assert.deepEqual(wire.slice(0,3),[id,'hermes_configure_personal_idle_timeout',{expected_revision:0,value:10}]);
+ const idleBefore=calls;hub.call=async()=>{calls++;throw Error('SECRET_FIXTURE')};
+ const idleLost=await api.updatePersonalConfig(idleArgs,hub,store,ctx);
+ assert.equal(idleLost.status,'unknown');assert.equal(idleLost.do_not_retry,true);assert.equal(calls,idleBefore+1);
  dev={...dev,tools:[]};
  assert.equal((await api.updatePersonalConfig(args,hub,store,ctx)).reason,'agent_capability_unavailable');
 })().catch(error=>{console.error(error);process.exitCode=1});

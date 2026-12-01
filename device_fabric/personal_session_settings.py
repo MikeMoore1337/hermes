@@ -16,11 +16,12 @@ import stat
 import time
 from typing import Callable
 
-from device_fabric.windows_personal_commander_transport import MAX_CALLS
+from device_fabric.windows_personal_commander_transport import IDLE_RECEIVE_SECONDS, MAX_CALLS
 
 APPLICATION_ID = 0x48324346
 MAX_BYTES = 1024 * 1024
 MAX_HISTORY = 128
+MIN_IDLE_SECONDS = 5
 MAX_REVISION = 2**53 - 1
 REPARSE = 0x400
 IDENTIFIER = re.compile(r'[A-Za-z0-9_-]{1,128}\Z')
@@ -85,7 +86,26 @@ class PersonalSessionSettings:
                                'new_value INTEGER NOT NULL, request_hash BLOB NOT NULL, ts INTEGER NOT NULL)')
                     db.execute('INSERT INTO settings VALUES (1,?,?,?)', (self._device_hash, 0, MAX_CALLS))
                     db.execute('COMMIT')
-                db.execute('BEGIN')
+                # The v1 schema was only an unreleased candidate. Validate it
+                # before an atomic, fail-closed transition; older workers refuse
+                # the v2 schema rather than ignoring a narrowed setting.
+                db.execute('BEGIN IMMEDIATE')
+                version = db.execute('PRAGMA user_version').fetchone()
+                if version == (1,):
+                    self._validate(db, version=1)
+                    page_size = db.execute('PRAGMA page_size').fetchone()[0]
+                    if (type(page_size) is not int or page_size < 512 or page_size > 65536 or
+                            page_size & (page_size - 1)):
+                        raise ValueError()
+                    pages = MAX_BYTES // page_size
+                    if db.execute(f'PRAGMA max_page_count={pages}').fetchone() != (pages,):
+                        raise ValueError()
+                    db.execute('CREATE TABLE idle_settings (id INTEGER PRIMARY KEY CHECK(id=1), '
+                               'revision INTEGER NOT NULL, idle_seconds INTEGER NOT NULL)')
+                    db.execute('CREATE TABLE idle_changes (revision INTEGER PRIMARY KEY, old_value INTEGER NOT NULL, '
+                               'new_value INTEGER NOT NULL, request_hash BLOB NOT NULL, ts INTEGER NOT NULL)')
+                    db.execute('INSERT INTO idle_settings VALUES (1,0,?)', (IDLE_RECEIVE_SECONDS,))
+                    db.execute('PRAGMA user_version=2')
                 self._validate(db)
                 db.execute('COMMIT')
             self._check_file()
@@ -104,12 +124,13 @@ class PersonalSessionSettings:
         if os.name != 'nt' and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
             raise ValueError()
 
-    def _validate(self, db: sqlite3.Connection) -> None:
+    def _validate(self, db: sqlite3.Connection, *, version: int = 2) -> None:
         if (db.execute('PRAGMA application_id').fetchone() != (APPLICATION_ID,) or
-                db.execute('PRAGMA user_version').fetchone() != (1,) or
+                db.execute('PRAGMA user_version').fetchone() != (version,) or
                 db.execute('PRAGMA quick_check(1)').fetchone() != ('ok',) or
                 db.execute("SELECT name,type FROM sqlite_master ORDER BY name").fetchall() !=
-                [('changes', 'table'), ('settings', 'table')] or
+                ([('changes', 'table'), ('settings', 'table')] if version == 1 else
+                 [('changes', 'table'), ('idle_changes', 'table'), ('idle_settings', 'table'), ('settings', 'table')]) or
                 db.execute('PRAGMA table_info(settings)').fetchall() != [
                     (0, 'id', 'INTEGER', 0, None, 1), (1, 'device_hash', 'BLOB', 1, None, 0),
                     (2, 'revision', 'INTEGER', 1, None, 0), (3, 'max_calls', 'INTEGER', 1, None, 0)] or
@@ -133,8 +154,8 @@ class PersonalSessionSettings:
             raise ValueError()
         seen = set()
         previous = None
-        for index, (version, old, new, request_hash, timestamp) in enumerate(history):
-            if (type(version) is not int or version != revision - len(history) + index + 1 or
+        for index, (history_revision, old, new, request_hash, timestamp) in enumerate(history):
+            if (type(history_revision) is not int or history_revision != revision - len(history) + index + 1 or
                     type(old) is not int or not 1 <= old <= MAX_CALLS or
                     type(new) is not int or not 1 <= new <= MAX_CALLS or
                     type(request_hash) is not bytes or len(request_hash) != 32 or request_hash in seen or
@@ -146,6 +167,105 @@ class PersonalSessionSettings:
         if ((history and len(history) == revision and history[0][1] != MAX_CALLS) or
                 (previous is not None and previous != current)):
             raise ValueError()
+        if version == 2:
+            self._validate_idle(db, seen)
+        elif version != 1:
+            raise ValueError()
+
+    def _validate_idle(self, db: sqlite3.Connection, existing_requests: set[bytes]) -> None:
+        if (db.execute('PRAGMA table_info(idle_settings)').fetchall() != [
+                (0, 'id', 'INTEGER', 0, None, 1), (1, 'revision', 'INTEGER', 1, None, 0),
+                (2, 'idle_seconds', 'INTEGER', 1, None, 0)] or
+                db.execute('PRAGMA table_info(idle_changes)').fetchall() != [
+                (0, 'revision', 'INTEGER', 0, None, 1), (1, 'old_value', 'INTEGER', 1, None, 0),
+                (2, 'new_value', 'INTEGER', 1, None, 0), (3, 'request_hash', 'BLOB', 1, None, 0),
+                (4, 'ts', 'INTEGER', 1, None, 0)]):
+            raise ValueError()
+        rows = db.execute('SELECT id,revision,idle_seconds FROM idle_settings').fetchall()
+        if (len(rows) != 1 or rows[0][0] != 1 or type(rows[0][1]) is not int or
+                not 0 <= rows[0][1] <= MAX_REVISION or type(rows[0][2]) is not int or
+                not MIN_IDLE_SECONDS <= rows[0][2] <= IDLE_RECEIVE_SECONDS):
+            raise ValueError()
+        revision, current = rows[0][1:]
+        if revision == 0 and current != IDLE_RECEIVE_SECONDS:
+            raise ValueError()
+        if db.execute('SELECT count(*) FROM idle_changes').fetchone()[0] > MAX_HISTORY:
+            raise ValueError()
+        history = db.execute('SELECT revision,old_value,new_value,request_hash,ts FROM idle_changes ORDER BY revision').fetchall()
+        if len(history) != min(revision, MAX_HISTORY):
+            raise ValueError()
+        previous = None
+        seen = set(existing_requests)
+        for index, (history_revision, old, new, request_hash, timestamp) in enumerate(history):
+            if (type(history_revision) is not int or history_revision != revision - len(history) + index + 1 or
+                    type(old) is not int or not MIN_IDLE_SECONDS <= old <= IDLE_RECEIVE_SECONDS or
+                    type(new) is not int or not MIN_IDLE_SECONDS <= new <= IDLE_RECEIVE_SECONDS or
+                    type(request_hash) is not bytes or len(request_hash) != 32 or request_hash in seen or
+                    type(timestamp) is not int or not 0 <= timestamp <= MAX_REVISION or
+                    (previous is not None and previous != old)):
+                raise ValueError()
+            seen.add(request_hash)
+            previous = new
+        if ((history and len(history) == revision and history[0][1] != IDLE_RECEIVE_SECONDS) or
+                (previous is not None and previous != current)):
+            raise ValueError()
+
+    def read_idle(self) -> dict:
+        try:
+            self._check_file()
+            with closing(self._connect()) as db:
+                db.execute('BEGIN')
+                self._validate(db)
+                revision, value = db.execute('SELECT revision,idle_seconds FROM idle_settings WHERE id=1').fetchone()
+                previous = db.execute('SELECT old_value FROM idle_changes WHERE revision=?', (revision,)).fetchone()
+                db.execute('COMMIT')
+            self._check_file()
+            return {'revision': revision, 'idle_receive_timeout_seconds': value,
+                    'previous_idle_receive_timeout_seconds': previous[0] if previous is not None else None}
+        except Exception:
+            raise SettingsDenied('personal_settings_denied') from None
+
+    def set_idle(self, *, expected_revision: int, value: int, request_id: str) -> dict:
+        try:
+            if (type(expected_revision) is not int or not 0 <= expected_revision < MAX_REVISION or
+                    type(value) is not int or not MIN_IDLE_SECONDS <= value <= IDLE_RECEIVE_SECONDS or
+                    type(request_id) is not str or IDENTIFIER.fullmatch(request_id) is None):
+                raise ValueError()
+            request_hash = hashlib.sha256(request_id.encode('ascii')).digest()
+            self._check_file()
+            with closing(self._connect()) as db:
+                db.execute('PRAGMA synchronous=FULL')
+                db.execute('BEGIN IMMEDIATE')
+                self._validate(db)
+                revision, old = db.execute('SELECT revision,idle_seconds FROM idle_settings WHERE id=1').fetchone()
+                if revision != expected_revision:
+                    db.execute('ROLLBACK')
+                    raise SettingsConflict('personal_settings_conflict')
+                if (db.execute('SELECT 1 FROM changes WHERE request_hash=?', (request_hash,)).fetchone() or
+                        db.execute('SELECT 1 FROM idle_changes WHERE request_hash=?', (request_hash,)).fetchone()):
+                    raise ValueError()
+                page_size = db.execute('PRAGMA page_size').fetchone()[0]
+                if (type(page_size) is not int or page_size < 512 or page_size > 65536 or
+                        page_size & (page_size - 1)):
+                    raise ValueError()
+                pages = MAX_BYTES // page_size
+                if db.execute(f'PRAGMA max_page_count={pages}').fetchone() != (pages,):
+                    raise ValueError()
+                new_revision = revision + 1
+                timestamp = int(time.time())
+                if not 0 <= timestamp <= MAX_REVISION:
+                    raise ValueError()
+                db.execute('UPDATE idle_settings SET revision=?,idle_seconds=? WHERE id=1', (new_revision, value))
+                db.execute('INSERT INTO idle_changes VALUES (?,?,?,?,?)', (new_revision, old, value, request_hash, timestamp))
+                db.execute('DELETE FROM idle_changes WHERE revision<=?', (new_revision - MAX_HISTORY,))
+                db.execute('COMMIT')
+            self._check_file()
+            return {'revision':new_revision,'idle_receive_timeout_seconds':value,
+                    'previous_idle_receive_timeout_seconds':old}
+        except SettingsConflict:
+            raise
+        except Exception:
+            raise SettingsDenied('personal_settings_denied') from None
 
     def read(self) -> dict:
         try:
@@ -178,7 +298,8 @@ class PersonalSessionSettings:
                 if revision != expected_revision:
                     db.execute('ROLLBACK')
                     raise SettingsConflict('personal_settings_conflict')
-                if db.execute('SELECT 1 FROM changes WHERE request_hash=?', (request_hash,)).fetchone():
+                if (db.execute('SELECT 1 FROM changes WHERE request_hash=?', (request_hash,)).fetchone() or
+                        db.execute('SELECT 1 FROM idle_changes WHERE request_hash=?', (request_hash,)).fetchone()):
                     raise ValueError()
                 page_size = db.execute('PRAGMA page_size').fetchone()[0]
                 if (type(page_size) is not int or page_size < 512 or page_size > 65536 or
