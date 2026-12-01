@@ -35,7 +35,7 @@ const ID = /^[A-Za-z0-9_-]{8,128}$/;
 const PROJECT_NAME = /^[a-z][a-z0-9-]{1,79}$/;
 export const RECENT_CALLS_TOOL = {
   name: 'get_recent_tool_calls',
-  description: 'Read up to 100 recent relay audit entries for your currently owned devices. Arguments and results are excluded; this is not a long-operation result store.',
+  description: 'Read up to 100 recent relay audit entries and separately listed recoverable operation metadata for your currently owned devices. Operation IDs are not matched to individual audit entries. Arguments and results are excluded.',
   inputSchema: { type: 'object', properties: {
     deviceId: { type: 'string', minLength: 1, maxLength: 128 },
     limit: { type: 'integer', minimum: 1, maximum: 100 },

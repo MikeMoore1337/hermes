@@ -290,7 +290,16 @@ try {
   const history = await client.callTool({name:'get_recent_tool_calls',arguments:{}});
   const body = JSON.parse(history.content[0].text);
   if (history.isError || body.entries.length !== 1 || body.entries[0].status !== 'unknown' ||
+      body.recoverable_operations?.reason !== 'operation_journal_not_initialized' ||
       JSON.stringify(history).includes(syntheticSecret)) throw Error('AUDIT_TOOL_BOUNDARY_FAILED');
+  const savedDb=store.db;
+  store.db={prepare(){throw Error('synthetic unavailable')}};
+  const missingJournal=await client.callTool({name:'get_recent_tool_calls',arguments:{}});
+  store.db=savedDb;
+  const missingJournalBody=JSON.parse(missingJournal.content[0].text);
+  if (missingJournal.isError || missingJournalBody.entries.length !== 1 ||
+      missingJournalBody.recoverable_operations?.reason !== 'operation_journal_unavailable')
+    throw Error('AUDIT_MISSING_JOURNAL_MUST_NOT_HIDE_AUDIT');
   const foreign = await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-foreign'}});
   if (!foreign.isError || JSON.parse(foreign.content[0].text).reason !== 'device_unavailable')
     throw Error('AUDIT_TOOL_FOREIGN_DEVICE_EXPOSED');
@@ -363,6 +372,20 @@ try {
       opResult.result.content[0].text !== 'SYNTHETIC_OPERATION_RESULT' || wireId !== operation.operationId ||
       wireVersion !== 'hermes-recovery-v1')
     throw Error('OPERATION_RESULT_FAILED');
+  const historyAfter=await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-test'}});
+  const operationHistory=JSON.parse(historyAfter.content[0].text).recoverable_operations;
+  if (historyAfter.isError || operationHistory?.scope !== 'operation_metadata_not_joined_to_audit_entries' ||
+      operationHistory.operations?.[0]?.operationId !== operation.operationId ||
+      operationHistory.operations?.[0]?.state !== 'success' ||
+      JSON.stringify(historyAfter).includes('SYNTHETIC_PRIVATE_INPUT') ||
+      JSON.stringify(historyAfter).includes('SYNTHETIC_OPERATION_RESULT'))
+    throw Error('AUDIT_OPERATION_METADATA_SCOPE_INVALID');
+  const savedGrant=grant;
+  grant={...grant,token_hash:'rotated-synthetic-hash'};
+  const rotatedHistory=await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-test'}});
+  grant=savedGrant;
+  if (rotatedHistory.isError || JSON.parse(rotatedHistory.content[0].text).recoverable_operations?.operations?.length !== 0)
+    throw Error('AUDIT_ROTATED_GRANT_EXPOSED_OPERATION');
   const duplicate = await client.callTool({name:'start_remote_tool_call',arguments:startArgs});
   if (!duplicate.isError || invoked !== 1) throw Error('OPERATION_REPLAYED');
   if (JSON.stringify(store.db.prepare('SELECT * FROM hermes_remote_calls').all()).includes('SYNTHETIC_'))

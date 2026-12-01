@@ -45,6 +45,15 @@ apply. No result body is written to the replay journal or SQLite.
 
 `get_recent_tool_calls` is a filtered view of the latest 100 existing audit
 entries for currently owned devices; it is not the operation result store.
+It also returns a separate bounded snapshot of recoverable operation metadata
+for the selected device and current owner/grant. Each operation has its own ID,
+state and timestamps; the audit database does not record that ID, so no audit
+entry is claimed to match an operation by timestamp. If the operation journal
+has not yet been initialized or cannot be read, that section is unavailable;
+reading history does not create or clean the journal. Operation arguments and
+result bodies are excluded. States are stored snapshots and may be stale;
+`get_tool_result` performs the normal expiry handling. Grant pause or rotation
+can hide older operations.
 `get_usage_stats` can report the age of an owner's current relay connection;
 this is a connection snapshot, not responsiveness or historical uptime.
 Its per-device call counts cover only currently owned device entries among the

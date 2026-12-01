@@ -16,7 +16,7 @@ LIST = "      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId
 CALL = "    const out = await invokeTool(hub, store, ctx, name, args as Record<string, unknown> | undefined);"
 NEWIMP = "import { RECENT_CALLS_TOOL, recentToolCalls, OBSERVABILITY_TOOLS, usageSnapshot, viewerIdentity, LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, listApprovedWorkspaces, resolveApprovedWorkspace, addDiscoveredWorkspaces, addDiscoveredPersonalWorkspaces, discoveredPersonalWorkspaceAction, preferPersonalWorkspace, addPersonalGitObservation, sandboxProjectAction, importPublicProject, connectOriginalVpsProject, connectOriginalWindowsProject, personalWindowsProjectAction } from './hermes-workspaces.js';"
 SUPPORT_IMPORT = "import { SUPPORT_TOOLS, supportAction } from './hermes-support.js';"
-OPERATION_IMPORT = "import { OPERATION_TOOLS, operationAction, readPersonalConfig, updatePersonalConfig } from './hermes-operations.js';"
+OPERATION_IMPORT = "import { OPERATION_TOOLS, operationAction, recentOperationMetadata, readPersonalConfig, updatePersonalConfig } from './hermes-operations.js';"
 NEWLIST = ("      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDeviceId(t.inputSchema) })),\n"
            "      RECENT_CALLS_TOOL, ...OBSERVABILITY_TOOLS, ...SUPPORT_TOOLS, ...OPERATION_TOOLS,\n"
            "      LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL] };")
@@ -61,7 +61,14 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
     }
     if (name === 'get_recent_tool_calls') {
       let result: Record<string, unknown>;
-      try { result = recentToolCalls(args ?? {}, store, ctx.userId); }
+      try {
+        result = recentToolCalls(args ?? {}, store, ctx.userId);
+        if (result.status === 'ok') {
+          const input = (args ?? {}) as {deviceId?:string;limit?:number};
+          try { result.recoverable_operations = recentOperationMetadata(store,ctx.userId,input.deviceId,input.limit ?? 25); }
+          catch { result.recoverable_operations = {status:'unavailable',reason:'operation_journal_unavailable'}; }
+        }
+      }
       catch { result = {status:'refused', reason:'history_unavailable'}; }
       return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.status !== 'ok'};
     }

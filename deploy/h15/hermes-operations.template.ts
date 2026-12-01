@@ -109,6 +109,25 @@ function view(row:Row):Record<string,unknown> {
   return {operationId:row.id,deviceId:row.device_id,state:row.state,tool:row.tool,
     created_at_ms:row.created_at,updated_at_ms:row.updated_at};
 }
+// Read the existing operation journal without creating it or performing its
+// opportunistic cleanup. Audit entries do not contain operation IDs, so these
+// records must not be presented as a per-entry audit join.
+export function recentOperationMetadata(store:SqliteStore, owner:string, deviceId:string|undefined,
+    limit:number):Record<string,unknown> {
+  if ((deviceId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(deviceId)) ||
+      !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    return {status:'unavailable',reason:'invalid_arguments'};
+  if (deviceId && store.getDevice(deviceId)?.user_id !== owner)
+    return {status:'unavailable',reason:'device_unavailable'};
+  const table = store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='hermes_remote_calls'").get();
+  if (!table) return {status:'unavailable',reason:'operation_journal_not_initialized'};
+  const rows = store.db.prepare('SELECT * FROM hermes_remote_calls WHERE owner_id=? ORDER BY created_at DESC LIMIT 1024')
+    .all(owner) as unknown as Row[];
+  return {status:'ok',scope:'operation_metadata_not_joined_to_audit_entries',
+    state_scope:'stored_snapshot_not_live_or_expiry_reconciled',
+    operations:rows.filter(row => (!deviceId || row.device_id === deviceId) && visible(store,row,owner))
+      .slice(0,limit).map(view)};
+}
 function personalProfile(id:string):{name:string;platform:string}|null {
   return /^h454-win-personal-[0-9a-f]{32}$/.test(id)
     ? {name:'H454 Windows personal Commander',platform:'win32'}
