@@ -229,14 +229,26 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
             for file, text in ((patcher.HUB, '\n'.join((patcher.HUB_OPTIONS, patcher.HUB_ID,
                                                          patcher.PENDING, patcher.PENDING_SET, patcher.HEARTBEAT,
                                                          patcher.CONNECTED,patcher.ATTACH,patcher.SET_DEVICE,patcher.HELLO,patcher.INCOMING))),
-                               (patcher.INVOKE, patcher.INVOKE_OPTIONS + '\n' + patcher.INVOKE_CALL),
+                               (patcher.INVOKE, patcher.INVOKE_OPTIONS + '\n' + patcher.INVOKE_CALL + '\n' +
+                                ('device_id: deviceId, client: ctx.clientId, tool, args_hash: argsHash(args), ok:\n' * 2)),
+                               (patcher.SQLITE, '\n'.join((patcher.AUDIT_TYPE, patcher.AUDIT_SCHEMA, patcher.AUDIT_METHOD))),
                                (patcher.APP, 'hermesAuthTokenHash\n' + patcher.APP_ATTACH)):
                 path = root / file
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding='utf-8')
+            sqlite_path = root / patcher.SQLITE
+            sqlite_original = sqlite_path.read_text(encoding='utf-8')
+            hub_original = (root / patcher.HUB).read_text(encoding='utf-8')
+            sqlite_path.write_text(sqlite_original.replace('INSERT INTO audit', 'INSERT INTO changed_audit'), encoding='utf-8')
+            with self.assertRaisesRegex(AuditError, 'operation_patch_marker_drift'):
+                patcher.apply(root)
+            self.assertEqual((root / patcher.HUB).read_text(encoding='utf-8'), hub_original)
+            sqlite_path.write_text(sqlite_original, encoding='utf-8')
             patcher.apply(root)
             self.assertIn('opts.requestId ?? randomUUID()', (root / patcher.HUB).read_text())
             self.assertIn('requestId: opts.requestId', (root / patcher.INVOKE).read_text())
+            self.assertIn('operation_id: typeof opts.requestId', (root / patcher.INVOKE).read_text())
+            self.assertIn('ALTER TABLE audit ADD COLUMN operation_id TEXT', (root / patcher.SQLITE).read_text())
             prior = (root / patcher.HUB).read_bytes()
             with self.assertRaises(AuditError):
                 patcher.apply(root)
@@ -290,6 +302,9 @@ let history=api.recentOperationMetadata(store,'owner','device-1',25);
 assert.equal(db.prepare('SELECT total_changes() AS n').get().n,changesBeforeHistory);
 assert.equal(history.scope,'operation_metadata_not_joined_to_audit_entries');
 assert.deepEqual(history.operations.map(x=>x.operationId),[prep.operationId]);
+assert.equal(api.verifiedAuditOperation(store,'owner','device-1',prep.operationId,'write_file'),false);
+assert.equal(api.verifiedAuditOperation(store,'owner','device-2',prep.operationId,'write_file'),false);
+assert.equal(api.verifiedAuditOperation(store,'other','device-1',prep.operationId,'write_file'),false);
 assert.deepEqual(api.recentOperationMetadata(store,'owner','device-2',1).operations.map(x=>x.operationId),['second-fixture']);
 assert.equal(api.recentOperationMetadata(store,'other','device-1',25).reason,'device_unavailable');
 assert.equal(api.recentOperationMetadata(store,'owner','device-1',101).reason,'invalid_arguments');
@@ -303,6 +318,8 @@ const input={content:'SECRET_CONTENT'};
 const start=call('start_remote_tool_call',{operationId:prep.operationId,tool:'write_file',arguments:input});
 input.content='CHANGED_AFTER_START';
 assert.equal(start.state,'running');
+assert.equal(api.verifiedAuditOperation(store,'owner','device-1',prep.operationId,'write_file'),true);
+assert.equal(api.verifiedAuditOperation(store,'owner','device-1',prep.operationId,'read_file'),false);
 history=api.recentOperationMetadata(store,'owner','device-1',25);
 assert.equal(history.operations[0].state,'running');
 assert.equal(history.operations[0].tool,'write_file');
@@ -325,6 +342,7 @@ assert.equal(call('get_tool_result',{operationId:prep.operationId}).status,'refu
 assert.equal(api.recentOperationMetadata(store,'owner','device-1',25).reason,'device_unavailable');
 grant={...grant,user_id:'owner',token_hash:'ROTATED'};
 assert.equal(call('get_tool_result',{operationId:prep.operationId}).status,'refused');
+assert.equal(api.verifiedAuditOperation(store,'owner','device-1',prep.operationId,'write_file'),false);
 assert.deepEqual(call('list_remote_tool_calls',{deviceId:'device-1'}).operations,[]);
 assert.deepEqual(api.recentOperationMetadata(store,'owner','device-1',25).operations,[]);
 grant={...grant,token_hash:'SYNTHETIC_TOKEN_HASH',paused:1};

@@ -9,6 +9,7 @@ from scripts.h15_remote_commander_candidate_audit import AuditError, UPSTREAM_SH
 
 HUB = Path('packages/relay/src/device-hub.ts')
 INVOKE = Path('packages/relay/src/mcp/invoke.ts')
+SQLITE = Path('packages/relay/src/store/sqlite.ts')
 APP = Path('packages/relay/src/app.ts')
 HUB_OPTIONS = 'opts: { client?: { name?: string; version?: string }; timeoutMs?: number } = {}'
 INVOKE_OPTIONS = 'opts: { timeoutMs?: number } = {}'
@@ -69,27 +70,64 @@ HUB_ID_PATCH = """    if (opts.requestId !== undefined && !/^[0-9a-f]{8}-[0-9a-f
 INVOKE_CALL = 'client: { name: ctx.clientId }, timeoutMs: opts.timeoutMs });'
 INVOKE_CALL_PATCH = ("client: { name: ctx.clientId, version: opts.requestId ? 'hermes-recovery-v1' : undefined }, "
                      'timeoutMs: opts.timeoutMs, requestId: opts.requestId });')
+AUDIT_TYPE = 'export interface AuditRow { id: number;'
+AUDIT_SCHEMA = '    this.db.exec(SCHEMA);'
+AUDIT_METHOD = """  audit(row: Omit<AuditRow, 'id'>): void {
+    this.db.prepare('INSERT INTO audit (ts,user_id,device_id,client,tool,args_hash,ok,ms,error) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(row.ts, row.user_id, row.device_id, row.client, row.tool, row.args_hash, row.ok, row.ms, row.error);
+  }"""
+AUDIT_METHOD_PATCH = """  audit(row: Omit<AuditRow, 'id'>): void {
+    this.db.prepare('INSERT INTO audit (ts,user_id,device_id,client,tool,args_hash,ok,ms,error,operation_id) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(row.ts, row.user_id, row.device_id, row.client, row.tool, row.args_hash, row.ok, row.ms, row.error, row.operation_id ?? null);
+  }"""
+AUDIT_MIGRATION = """    this.db.exec(SCHEMA);
+    // Additive and backward-compatible with older INSERTs that name columns.
+    // Serialize concurrent starters and fail before serving on malformed schema.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = this.db.prepare('PRAGMA table_info(audit)').all() as {name:string;type:string;notnull:number;pk:number}[];
+      const operation = columns.find(column => column.name === 'operation_id');
+      if (!operation) this.db.exec('ALTER TABLE audit ADD COLUMN operation_id TEXT');
+      else if (operation.type.toUpperCase() !== 'TEXT' || operation.notnull !== 0 || operation.pk !== 0)
+        throw Error('HERMES_AUDIT_OPERATION_COLUMN_INVALID');
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }"""
 
 
 def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> None:
     if sha != UPSTREAM_SHA:
         raise AuditError('unreviewed_upstream_sha')
     evaluate(root, sha=sha)
-    hub, invoke = root / HUB, root / INVOKE
+    hub, invoke, sqlite = root / HUB, root / INVOKE, root / SQLITE
     if any(p.is_symlink() or p.parent.is_symlink() or not p.is_file() or p.stat().st_size > 120_000
-           for p in (hub, invoke)):
+           for p in (hub, invoke, sqlite)):
         raise AuditError('operation_patch_source_invalid')
     hub_text, invoke_text = hub.read_text(encoding='utf-8'), invoke.read_text(encoding='utf-8')
+    sqlite_text = sqlite.read_text(encoding='utf-8')
+    audit_marker = 'device_id: deviceId, client: ctx.clientId, tool, args_hash: argsHash(args), ok:'
     if (any(hub_text.count(marker) != 1 for marker in (HUB_OPTIONS, HUB_ID)) or
         invoke_text.count(INVOKE_OPTIONS) != 1 or invoke_text.count(INVOKE_CALL) != 1 or
-        'requestId: opts.requestId' in invoke_text or 'DUPLICATE_REQUEST_ID' in hub_text):
+        'requestId: opts.requestId' in invoke_text or 'DUPLICATE_REQUEST_ID' in hub_text or
+        invoke_text.count(audit_marker) != 2 or
+        any(sqlite_text.count(marker) != 1 for marker in (AUDIT_TYPE, AUDIT_SCHEMA, AUDIT_METHOD)) or
+        'HERMES_AUDIT_OPERATION_COLUMN_INVALID' in sqlite_text):
         raise AuditError('operation_patch_marker_drift')
     updated_hub = hub_text.replace(HUB_OPTIONS, HUB_OPTIONS.replace('timeoutMs?: number', 'timeoutMs?: number; requestId?: string'))
     updated_hub = updated_hub.replace(HUB_ID, HUB_ID_PATCH)
     updated_invoke = invoke_text.replace(INVOKE_OPTIONS, 'opts: { timeoutMs?: number; requestId?: string } = {}')
     updated_invoke = updated_invoke.replace(INVOKE_CALL, INVOKE_CALL_PATCH)
+    updated_invoke = updated_invoke.replace(audit_marker,
+        "device_id: deviceId, client: ctx.clientId, tool, args_hash: argsHash(args), operation_id: "
+        "typeof opts.requestId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(opts.requestId) "
+        "? opts.requestId : null, ok:")
+    updated_sqlite = sqlite_text.replace(AUDIT_TYPE, 'export interface AuditRow { operation_id?: string | null; id: number;', 1)
+    updated_sqlite = updated_sqlite.replace(AUDIT_SCHEMA, AUDIT_MIGRATION, 1).replace(AUDIT_METHOD, AUDIT_METHOD_PATCH, 1)
     hub.write_text(updated_hub, encoding='utf-8')
     invoke.write_text(updated_invoke, encoding='utf-8')
+    sqlite.write_text(updated_sqlite, encoding='utf-8')
 
 
 def apply_heartbeat(root: Path, *, sha: str = UPSTREAM_SHA) -> None:

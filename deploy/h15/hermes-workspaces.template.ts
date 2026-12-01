@@ -35,7 +35,7 @@ const ID = /^[A-Za-z0-9_-]{8,128}$/;
 const PROJECT_NAME = /^[a-z][a-z0-9-]{1,79}$/;
 export const RECENT_CALLS_TOOL = {
   name: 'get_recent_tool_calls',
-  description: 'Read up to 100 recent relay audit entries and separately listed recoverable operation metadata for your currently owned devices. Operation IDs are not matched to individual audit entries. Arguments and results are excluded.',
+  description: 'Read up to 100 recent relay audit entries and recoverable operation metadata for your currently owned devices. New recoverable calls can include a verified operation ID; older audit entries have none. Arguments and results are excluded.',
   inputSchema: { type: 'object', properties: {
     deviceId: { type: 'string', minLength: 1, maxLength: 128 },
     limit: { type: 'integer', minimum: 1, maximum: 100 },
@@ -43,7 +43,7 @@ export const RECENT_CALLS_TOOL = {
   annotations: { title: 'Recent Hermes calls', readOnlyHint: true },
 };
 
-type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: number;
+type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: number; operation_id?: unknown;
   ms: number | null; error: string | null };
 type AuditReader = { recentAudit(userId: string, limit?: number): AuditEntry[];
   getDevice(id: string): { user_id: string; paused?: number | boolean; token_hash?: string } | undefined };
@@ -60,7 +60,8 @@ const AUDIT_ERRORS = new Set(['UNKNOWN_TOOL', 'CALL_TIMEOUT', 'DEVICE_REPLACED',
 // The same audit code can also come from a device result after dispatch.
 // Even UNKNOWN_TOOL therefore does not establish that no side effect occurred.
 
-export function recentToolCalls(args: unknown, store: AuditReader, userId: string): Record<string, unknown> {
+export function recentToolCalls(args: unknown, store: AuditReader, userId: string,
+    verifyOperation?:(deviceId:string,operationId:unknown,tool:string)=>boolean): Record<string, unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused', reason:'invalid_arguments'};
   const input = args as Record<string, unknown>;
   if (Object.keys(input).some(key => !['deviceId', 'limit'].includes(key)) ||
@@ -81,6 +82,8 @@ export function recentToolCalls(args: unknown, store: AuditReader, userId: strin
       duration_ms: Number.isSafeInteger(row.ms) && (row.ms as number) >= 0 ? row.ms : null,
       status: row.ok === 1 ? 'success' : AUDIT_ERRORS.has(row.error ?? '') ? 'unknown' : 'error',
       error_category: row.ok === 1 ? null : AUDIT_ERRORS.has(row.error ?? '') ? row.error : 'OTHER',
+      operationId: typeof row.device_id === 'string' && verifyOperation?.(row.device_id,row.operation_id,row.tool) === true
+        ? row.operation_id : null,
     }));
   return {status:'ok', entries, scope:'latest_100_owner_audit_entries', operation_result_available:false};
 }

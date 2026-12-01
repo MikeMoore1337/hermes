@@ -4,6 +4,8 @@
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 
 const root = process.cwd();
 const { liveTools, createMcpServer } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/server.js')).href);
@@ -271,6 +273,32 @@ const requireRelay = createRequire(path.join(root, 'packages/relay/package.json'
 const { Client } = await import(pathToFileURL(requireRelay.resolve('@modelcontextprotocol/sdk/client/index.js')).href);
 const { InMemoryTransport } = await import(pathToFileURL(requireRelay.resolve('@modelcontextprotocol/sdk/inMemory.js')).href);
 const { DatabaseSync } = await import('node:sqlite');
+const { SqliteStore } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/store/sqlite.js')).href);
+const migrationDir=await mkdtemp(path.join(tmpdir(),'h1063-audit-migration-'));
+if (!path.resolve(migrationDir).startsWith(path.resolve(tmpdir())+path.sep) ||
+    !path.basename(migrationDir).startsWith('h1063-audit-migration-')) throw Error('AUDIT_MIGRATION_TEMP_INVALID');
+try {
+  const file=path.join(migrationDir,'legacy.sqlite');
+  const legacy=new DatabaseSync(file);
+  legacy.exec('CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, user_id TEXT, device_id TEXT, client TEXT, tool TEXT NOT NULL, args_hash TEXT, ok INTEGER NOT NULL, ms INTEGER, error TEXT)');
+  legacy.exec("INSERT INTO audit (ts,user_id,device_id,client,tool,args_hash,ok,ms,error) VALUES (1,'owner','device',NULL,'read_file',NULL,1,1,NULL)");
+  legacy.close();
+  const upgraded=new SqliteStore(file);
+  if (upgraded.recentAudit('owner')[0].operation_id !== null) throw Error('AUDIT_OLD_ROW_CHANGED');
+  const operationId='e8392803-99e9-4c8c-a9df-3be5b9e93e07';
+  upgraded.audit({ts:2,user_id:'owner',device_id:'device',client:null,tool:'write_file',args_hash:null,ok:1,ms:1,error:null,operation_id:operationId});
+  if (upgraded.recentAudit('owner')[0].operation_id !== operationId) throw Error('AUDIT_OPERATION_ID_NOT_STORED');
+  upgraded.db.close();
+  const oldWriter=new DatabaseSync(file);
+  oldWriter.exec("INSERT INTO audit (ts,user_id,device_id,client,tool,args_hash,ok,ms,error) VALUES (3,'owner','device',NULL,'read_file',NULL,1,1,NULL)");
+  oldWriter.close();
+  const reopened=new SqliteStore(file);
+  if (reopened.recentAudit('owner').length !== 3 || reopened.recentAudit('owner')[0].operation_id !== null)
+    throw Error('AUDIT_OLD_WRITER_COMPATIBILITY_FAILED');
+  reopened.db.close();
+} finally {
+  await rm(migrationDir,{recursive:true,force:true});
+}
 store.db = new DatabaseSync(':memory:');
 store.recentAudit = (user, limit) => {
   if (user !== ctx.userId || limit !== 100) throw Error('AUDIT_SCOPE_INVALID');
@@ -372,9 +400,17 @@ try {
       opResult.result.content[0].text !== 'SYNTHETIC_OPERATION_RESULT' || wireId !== operation.operationId ||
       wireVersion !== 'hermes-recovery-v1')
     throw Error('OPERATION_RESULT_FAILED');
+  const completedAudit=auditRows.at(-1);
+  if (completedAudit?.operation_id !== operation.operationId) throw Error('OPERATION_AUDIT_ID_MISSING');
+  store.recentAudit=(user,limit) => {
+    if (user !== ctx.userId || limit !== 100) throw Error('AUDIT_SCOPE_INVALID');
+    return [completedAudit];
+  };
   const historyAfter=await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-test'}});
-  const operationHistory=JSON.parse(historyAfter.content[0].text).recoverable_operations;
+  const linkedHistory=JSON.parse(historyAfter.content[0].text);
+  const operationHistory=linkedHistory.recoverable_operations;
   if (historyAfter.isError || operationHistory?.scope !== 'operation_metadata_not_joined_to_audit_entries' ||
+      linkedHistory.entries?.[0]?.operationId !== operation.operationId ||
       operationHistory.operations?.[0]?.operationId !== operation.operationId ||
       operationHistory.operations?.[0]?.state !== 'success' ||
       JSON.stringify(historyAfter).includes('SYNTHETIC_PRIVATE_INPUT') ||
@@ -384,7 +420,9 @@ try {
   grant={...grant,token_hash:'rotated-synthetic-hash'};
   const rotatedHistory=await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-test'}});
   grant=savedGrant;
-  if (rotatedHistory.isError || JSON.parse(rotatedHistory.content[0].text).recoverable_operations?.operations?.length !== 0)
+  const rotatedBody=JSON.parse(rotatedHistory.content[0].text);
+  if (rotatedHistory.isError || rotatedBody.recoverable_operations?.operations?.length !== 0 ||
+      rotatedBody.entries?.[0]?.operationId !== null)
     throw Error('AUDIT_ROTATED_GRANT_EXPOSED_OPERATION');
   const duplicate = await client.callTool({name:'start_remote_tool_call',arguments:startArgs});
   if (!duplicate.isError || invoked !== 1) throw Error('OPERATION_REPLAYED');

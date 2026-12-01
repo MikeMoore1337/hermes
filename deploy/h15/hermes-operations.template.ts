@@ -109,9 +109,14 @@ function view(row:Row):Record<string,unknown> {
   return {operationId:row.id,deviceId:row.device_id,state:row.state,tool:row.tool,
     created_at_ms:row.created_at,updated_at_ms:row.updated_at};
 }
-// Read the existing operation journal without creating it or performing its
-// opportunistic cleanup. Audit entries do not contain operation IDs, so these
-// records must not be presented as a per-entry audit join.
+export function verifiedAuditOperation(store:SqliteStore, owner:string, deviceId:string, operationId:unknown, tool:string):boolean {
+  if (typeof operationId !== 'string' || !ID.test(operationId) ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(deviceId)) return false;
+  try {
+    const row = get(store,operationId);
+    return !!row && row.device_id === deviceId && row.tool === tool && visible(store,row,owner);
+  } catch { return false; }
+}
 export function recentOperationMetadata(store:SqliteStore, owner:string, deviceId:string|undefined,
     limit:number):Record<string,unknown> {
   if ((deviceId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(deviceId)) ||

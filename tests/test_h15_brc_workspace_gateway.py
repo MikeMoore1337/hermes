@@ -36,7 +36,7 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         self.assertIn("listUserDevices(hub, store, ctx.userId)", content)
         self.assertLess(content.index("name === 'resolve_workspace'"), content.index("const out = await invokeTool"))
         self.assertIn("name === 'get_recent_tool_calls'", content)
-        self.assertIn("recentToolCalls(args ?? {}, store, ctx.userId)", content)
+        self.assertIn("recentToolCalls(args ?? {}, store, ctx.userId,", content)
         self.assertNotIn("h15-win-05be75515428", self.module.read_text())
 
     def test_duplicate_refused_without_changes(self):
