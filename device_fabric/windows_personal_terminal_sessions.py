@@ -64,31 +64,40 @@ class PersonalTerminalSessions:
         self._sessions: dict[int, _Session] = {}
         self._closed = False
 
-    def _collect(self, session: _Session) -> None:
+    def _collect(self, session: _Session) -> bool:
         for _ in range(8):
             chunk = session.terminal.read()
             if not chunk:
-                return
+                return True
             if type(chunk) is not bytes or session.bytes_seen + len(chunk) > MAX_OUTPUT:
                 session.overflow = True
                 session.terminal.close()
                 raise ValueError()
             session.bytes_seen += len(chunk)
             session.data += session.decoder.decode(chunk, final=False)
+        return False
+
+    def _finish_output(self, session: _Session) -> None:
+        """Drain the exited job's pipe before finalizing its text decoder."""
+        if session.finalized:
+            return
+        # A completed job has no remaining writers. Each nonempty read counts
+        # towards MAX_OUTPUT, so even short reads cannot make this unbounded.
+        while not self._collect(session):
+            pass
+        session.data += session.decoder.decode(b"", final=True)
+        session.finalized = True
 
     def _drain(self, session: _Session) -> None:
         """Drain bounded output even when the client is not polling."""
         while not session.stop.is_set():
             try:
                 with session.lock:
-                    if session.stop.is_set() or session.overflow:
+                    if session.stop.is_set() or session.overflow or session.finalized:
                         return
                     self._collect(session)
                     if session.terminal.poll() is not None:
-                        self._collect(session)
-                        if not session.finalized:
-                            session.data += session.decoder.decode(b"", final=True)
-                            session.finalized = True
+                        self._finish_output(session)
                         return
             except Exception:
                 with session.lock:
@@ -106,13 +115,11 @@ class PersonalTerminalSessions:
             with session.lock:
                 if session.failed:
                     raise ValueError()
-                self._collect(session)
+                if not session.finalized:
+                    self._collect(session)
                 status = session.terminal.poll()
                 if status is not None:
-                    self._collect(session)
-                    if not session.finalized:
-                        session.data += session.decoder.decode(b"", final=True)
-                        session.finalized = True
+                    self._finish_output(session)
                     return status
                 now = self._clock()
                 if len(session.data) > previous:

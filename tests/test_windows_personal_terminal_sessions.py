@@ -113,6 +113,21 @@ class TerminalSessionsTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(session.bytes_seen, 65536)
 
+    def test_exited_process_drains_fragmented_output_before_finalizing(self):
+        for background in (True, False):
+            with self.subTest(background=background):
+                terminal = Terminal(1, "synthetic", command="interactive")
+                terminal.status = 0
+                terminal.chunks = [b"x"] * 15 + [b"\xd0", b"\xb0"] + [b"y"] * 10
+                session = sessions._Session(terminal, "utf-8")
+                if background:
+                    self.broker._drain(session)
+                else:
+                    self.assertEqual(self.broker._wait(session, 0), 0)
+                self.assertTrue(session.finalized)
+                self.assertEqual(session.data, "x" * 15 + "а" + "y" * 10)
+                self.assertEqual(terminal.chunks, [])
+
     def test_finished_processes_do_not_exhaust_active_session_limit(self):
         for _ in range(sessions.MAX_RETAINED + 1):
             result = self.broker.dispatch("start_process", {"command": "failed", "timeout_ms": 0})
