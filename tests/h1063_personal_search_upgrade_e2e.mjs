@@ -50,12 +50,18 @@ search.sessions.set('refused', { isComplete: false, process: { killed: false, ki
 assert.equal((await handleStopSearch({ sessionId: 'refused' })).isError, true);
 assert.equal(calls, 1);
 const child = { killed: false, kill: () => { calls++; child.killed = true; return true; } };
-search.sessions.set('running', { isComplete: false, process: child });
+search.sessions.set('running', { isComplete: false, process: child,
+  results: [{ type: 'file', file: 'partial-result' }], totalMatches: 1, totalContextLines: 0,
+  startTime: Date.now(), lastReadTime: Date.now() });
 const stopped = await handleStopSearch({ sessionId: 'running' });
 assert.match(text(stopped), /Termination requested/);
 assert.equal(calls, 2);
 assert.equal(search.sessions.get('running').isError, true);
 assert.equal(search.sessions.get('running').wasIncomplete, true);
+const partial = await handleGetMoreSearchResults({ sessionId: 'running', offset: 0, length: 10 });
+assert.equal(partial.isError, true);
+assert.match(text(partial), /INCOMPLETE/);
+assert.match(text(partial), /partial-result/);
 assert.equal((await handleStopSearch({ sessionId: 'running' })).isError, true);
 assert.equal(calls, 2);
 const page = { results: Array.from({ length: 5 }, (_, i) => ({ type: 'file', file: `synthetic-${i}` })),
