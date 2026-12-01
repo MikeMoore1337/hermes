@@ -39,8 +39,8 @@ const SUPPORT_ARTICLES = [
 ] as const;
 const SUPPORT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 export const SUPPORT_TOOLS = [
-  {name:'shutdown', description:'Guide the owner to pause a specific device using the existing authenticated admin page, then check whether its grant is paused. This tool does not pause the device, stop running work, close its connection, or shut down the computer.',
-    inputSchema:{type:'object',properties:{deviceId:{type:'string',minLength:1,maxLength:128}},required:['deviceId'],additionalProperties:false},annotations:{readOnlyHint:true}},
+  {name:'shutdown', description:'Guide the owner to pause a specific device in the existing authenticated admin page. Once paused, request closure of its verified relay connection and check again until no live connection is observed. Running work may continue; the computer is not shut down.',
+    inputSchema:{type:'object',properties:{deviceId:{type:'string',minLength:1,maxLength:128}},required:['deviceId'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true}},
   {name:'search_remote_support', description:'Search the built-in Hermes troubleshooting articles; no external support service is contacted.',
     inputSchema:{type:'object',properties:{query:{type:'string',minLength:1,maxLength:160}},required:['query'],additionalProperties:false}, annotations:{readOnlyHint:true}},
   {name:'read_remote_support_article', description:'Read a troubleshooting article and optionally an owned device’s relay snapshot. A connection is not proof of responsiveness; other causes are not diagnosed.',
@@ -53,7 +53,7 @@ type SupportAudit = {getDevice(id:string): {device_id?:string;user_id:string;nam
 type DeviceObservation = {deviceId?:unknown; online?:unknown; paused?:unknown};
 export function supportAction(name:string, args:unknown, store:SupportAudit, userId:string,
     devices:DeviceObservation[] = [],
-    hub?:{get(id:string):{ownerId:string;socket:object}|undefined}):Record<string,unknown> {
+    hub?:{get(id:string):{ownerId:string;socket:object;info?:{deviceId?:unknown}}|undefined}):Record<string,unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused',reason:'invalid_arguments'};
   const input = args as Record<string,unknown>;
   if (name === 'shutdown') {
@@ -69,12 +69,36 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
     const guidance={deviceId:input.deviceId,deviceName,administration_route:'/admin',
       scope:'new_remote_calls_to_this_device',in_flight_calls:'may_continue',
       observed_at_ms:Date.now(),observation:'grant_snapshot_may_change',
-      transport:'may_remain_connected',host_power:'unchanged',changed_by_tool:false};
+      host_power:'unchanged',changed_by_tool:false,grant_changed_by_tool:false};
     if (!grant.paused) return {status:'owner_action_required',...guidance,
       action:'In the existing authenticated admin page, select this device and choose Pause. Then call shutdown again to check the grant.',
       approval:'not_observed'};
-    return {status:'access_disabled',...guidance,grant_state:'paused',
+    let transport='unavailable', changed=false;
+    try {
+      if (hub) {
+        const live=hub.get(input.deviceId);
+        if (!live) transport='no_live_socket_observed';
+        else {
+          const socket=live.socket as {hermesAuthTokenHash?:unknown;readyState?:unknown;terminate?:()=>void};
+          const current=store.getDevice(input.deviceId);
+          if (live.ownerId !== userId || live.info?.deviceId !== input.deviceId ||
+              typeof grant.token_hash !== 'string' || socket.hermesAuthTokenHash !== grant.token_hash ||
+              !current || current.device_id !== input.deviceId || current.user_id !== userId ||
+              current.token_hash !== grant.token_hash || (current.paused !== 1 && current.paused !== true))
+            transport='identity_or_grant_unverified';
+          else if (socket.readyState === 3) transport='socket_closed_observed';
+          else if (socket.readyState === 2) transport='disconnect_pending';
+          else if ((socket.readyState === 0 || socket.readyState === 1) && typeof socket.terminate === 'function') {
+            socket.terminate(); changed=true; transport='disconnect_requested';
+          } else transport='socket_state_unverified';
+        }
+      }
+    } catch { transport='disconnect_request_failed'; }
+    const disconnected=transport === 'no_live_socket_observed' || transport === 'socket_closed_observed';
+    return {status:disconnected ? 'access_disabled' : 'disconnect_unconfirmed',...guidance,
+      changed_by_tool:changed,transport,grant_state:'paused',
       confirmation:'current_grant_state_not_proof_of_who_pressed_pause',
+      ...(disconnected ? {} : {action:'Call shutdown again to check whether the connection closed; do not retry an uncertain running operation.'}),
       recovery:'The owner can choose Resume for this device in the existing authenticated admin page.'};
   }
   if (name === 'search_remote_support') {

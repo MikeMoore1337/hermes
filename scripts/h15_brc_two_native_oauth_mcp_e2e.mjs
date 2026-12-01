@@ -268,10 +268,19 @@ const paused = await fetch(base + '/admin/device', {
   body: form({ device_id: 'ci-native-two', action: 'pause' }),
 });
 must(paused.status === 302, 'TWO_NATIVE_OWNER_PAUSE_APPLIED');
-const shutdownAfter = await call('shutdown', {deviceId:'ci-native-two'});
-const afterBody = JSON.parse(shutdownAfter.content?.[0]?.text ?? '{}');
+let shutdownAfter,afterBody;
+const disconnectDeadline=Date.now()+10000;
+do {
+  shutdownAfter=await call('shutdown',{deviceId:'ci-native-two'});
+  afterBody=JSON.parse(shutdownAfter.content?.[0]?.text ?? '{}');
+  if (afterBody.status==='access_disabled') break;
+  must(shutdownAfter.isError === true && afterBody.status==='disconnect_unconfirmed',
+    'TWO_NATIVE_SHUTDOWN_UNEXPECTED_STATE');
+  await new Promise(resolve=>setTimeout(resolve,100));
+} while (Date.now()<disconnectDeadline);
 must(shutdownAfter.isError !== true && afterBody.status === 'access_disabled' &&
      afterBody.grant_state === 'paused' && afterBody.changed_by_tool === false &&
+     ['no_live_socket_observed','socket_closed_observed'].includes(afterBody.transport) &&
      afterBody.host_power === 'unchanged' && afterBody.in_flight_calls === 'may_continue',
      'TWO_NATIVE_SHUTDOWN_OWNER_PAUSE_OBSERVED');
 const pauseResult = await call('read_file', {
@@ -295,6 +304,14 @@ const resumed = await fetch(base + '/admin/device', {
   body:form({device_id:'ci-native-two',action:'resume'}),
 });
 must(resumed.status === 302, 'TWO_NATIVE_OWNER_RESUME_APPLIED');
+let returned=false;
+const reconnectDeadline=Date.now()+15000;
+do {
+  const devices=JSON.parse((await call('list_devices',{})).content?.[0]?.text ?? '{}').devices ?? [];
+  returned=devices.some(device=>device.deviceId==='ci-native-two' && device.online===true);
+  if (!returned) await new Promise(resolve=>setTimeout(resolve,200));
+} while (!returned && Date.now()<reconnectDeadline);
+must(returned,'TWO_NATIVE_DEVICE_RECONNECT_AFTER_RESUME');
 const resumedRead = await call('read_file',{deviceId:'ci-native-two',path:'/workspace/identity.txt'});
 must(resumedRead.isError !== true && JSON.stringify(resumedRead).includes('real-ci-agent-two'),
      'TWO_NATIVE_DEVICE_RECOVERED_AFTER_RESUME');

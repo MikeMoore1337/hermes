@@ -450,7 +450,9 @@ try {
     const personalId='h454-win-personal-' + 'a'.repeat(32);
     const personalGrant={device_id:personalId,user_id:ctx.userId,token_hash:'ci-personal-hash',
       paused:false,name:'H454 Windows personal Commander',platform:'win32'};
-    const personalDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:personalGrant.token_hash},
+    let disconnectRequests=0;
+    const personalDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:personalGrant.token_hash,readyState:1,
+      terminate(){disconnectRequests++;this.readyState=2;}},
       info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64',agentVersion:'2.0.2'},
       tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config','hermes_configure_personal_session','hermes_configure_personal_idle_timeout'].map(name=>({name}))};
     hub.get=id=>id === personalId ? personalDevice : id === 'd-test' ? device : undefined;
@@ -542,15 +544,22 @@ try {
     personalGrant.paused=true; // Synthetic owner action; no browser or real device is used.
     const pausedShutdown=await nextClient.callTool({name:'shutdown',arguments:{deviceId:personalId}});
     const pausedShutdownValue=JSON.parse(pausedShutdown.content[0].text);
-    if (pausedShutdown.isError || pausedShutdownValue.status !== 'access_disabled' ||
+    if (!pausedShutdown.isError || pausedShutdownValue.status !== 'disconnect_unconfirmed' ||
+        pausedShutdownValue.transport !== 'disconnect_requested' || disconnectRequests !== 1 ||
+        pausedShutdownValue.changed_by_tool !== true || pausedShutdownValue.grant_changed_by_tool !== false ||
         pausedShutdownValue.grant_state !== 'paused' || pausedShutdownValue.in_flight_calls !== 'may_continue' ||
         pausedShutdownValue.host_power !== 'unchanged') throw Error('SHUTDOWN_GRANT_STATE_FAILED');
+    personalDevice.socket.readyState=3;
+    const disconnectedShutdown=await nextClient.callTool({name:'shutdown',arguments:{deviceId:personalId}});
+    if (disconnectedShutdown.isError || JSON.parse(disconnectedShutdown.content[0].text).status !== 'access_disabled')
+      throw Error('SHUTDOWN_CLOSED_SOCKET_NOT_CONFIRMED');
     const writesBeforePausedCall=writes;
     const pausedCall=await nextClient.callTool({name:'write_file',arguments:{deviceId:personalId,path:'/workspace/test',content:'fixture'}});
     if (!pausedCall.isError || writes !== writesBeforePausedCall) throw Error('PAUSED_DEVICE_CALL_FORWARDED');
     const forgedShutdown=await nextClient.callTool({name:'shutdown',arguments:{deviceId:personalId,approved:true}});
     if (!forgedShutdown.isError) throw Error('SHUTDOWN_CLIENT_CONFIRMATION_ACCEPTED');
     personalGrant.paused=false;
+    personalDevice.socket.readyState=1;
     const configDenied=await nextClient.callTool({name:'get_config',arguments:{deviceId:'d-test'}});
     if (!configDenied.isError) throw Error('UNTRUSTED_CONFIG_READ_ACCEPTED');
     const direct=await nextClient.callTool({name:'hermes_inspect_personal_config',arguments:{deviceId:personalId}});
@@ -722,6 +731,42 @@ revokedHub.tick();
 if (!revokedTerminated || await revokedPending !== 'DEVICE_DISCONNECTED') throw Error('REVOKED_BUSY_DEVICE_RETAINED');
 revokedHub.close();
 console.log('HERMES_BRC_BOUNDED_BUSY_HEARTBEAT=PASS');
+
+// Actual loopback socket: a paused grant closes only its verified connection.
+const {supportAction}=await import(pathToFileURL(path.join(root,'packages/relay/dist/mcp/hermes-support.js')).href);
+const {once}=await import('node:events');
+const WebSocket=requireRelay('ws');
+const shutdownServer=new WebSocket.WebSocketServer({host:'127.0.0.1',port:0});
+await once(shutdownServer,'listening');
+const accepted=once(shutdownServer,'connection');
+const shutdownClient=new WebSocket(`ws://127.0.0.1:${shutdownServer.address().port}`);
+const [shutdownSocket]=await accepted;
+shutdownSocket.hermesAuthTokenHash='fixture-hash';
+const shutdownHub=new DeviceHub('fixture',()=>{});
+shutdownHub.devices.set('fixture-device',{ownerId:'owner',info:{deviceId:'fixture-device'},
+  socket:shutdownSocket,tools:[],lastSeen:Date.now()});
+shutdownSocket.on('close',()=>shutdownHub.devices.delete('fixture-device'));
+let syntheticPaused=false;
+const shutdownStore={getDevice:id=>id==='fixture-device' ?
+  {device_id:id,user_id:'owner',token_hash:'fixture-hash',paused:syntheticPaused} : undefined};
+const checkShutdown=()=>supportAction('shutdown',{deviceId:'fixture-device'},shutdownStore,'owner',[],shutdownHub);
+try {
+  if (checkShutdown().status!=='owner_action_required' || shutdownSocket.readyState!==WebSocket.OPEN)
+    throw Error('SHUTDOWN_ACTIVE_GRANT_CLOSED');
+  syntheticPaused=true;
+  const closed=once(shutdownClient,'close');
+  const requested=checkShutdown();
+  if (requested.status!=='disconnect_unconfirmed' || requested.transport!=='disconnect_requested')
+    throw Error('SHUTDOWN_TERMINATION_NOT_REQUESTED');
+  await Promise.race([closed,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error('SHUTDOWN_SOCKET_TIMEOUT')),5000);t.unref()})]);
+  await new Promise(resolve=>setImmediate(resolve));
+  if (checkShutdown().status!=='access_disabled') throw Error('SHUTDOWN_SOCKET_NOT_CLOSED');
+} finally {
+  shutdownClient.terminate();
+  shutdownHub.close();
+  await new Promise(resolve=>shutdownServer.close(resolve));
+}
+console.log('HERMES_PAUSED_DEVICE_LOOPBACK_DISCONNECT=PASS');
 
 console.log('HERMES_BRC_LEGITIMATE_TOOLS_AND_AUDIT=PASS');
 console.log('HERMES_BRC_GATEWAY_IMMUTABLE_POLICY_E2E=PASS');
