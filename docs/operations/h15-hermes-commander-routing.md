@@ -118,6 +118,10 @@ to 1000. A negative offset starts at that many results from the end; length
 still limits the returned page. Reading a tail page refreshes its retention
 clock, and the response notes when more results remain in that tail window.
 
+`list_searches` includes retained running and completed search sessions until
+they are cleaned up. A listed session alone does not establish that its process
+is still running.
+
 `stop_search` reports an error if the session is absent, already complete, or
 a stop signal cannot be requested. A successful response means the signal was
 accepted for the associated search process; inspect search status separately to

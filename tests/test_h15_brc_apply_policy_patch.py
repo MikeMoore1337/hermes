@@ -278,6 +278,11 @@ export async function handleStopSearch(args) {
       };
   }
 }
+export async function handleListSearches() {
+  if (sessions.length === 0) return {content:[{type:"text",text:"No active searches."}]};
+  let output = `Active Searches (${sessions.length}):\\n\\n`;
+  return {content:[{type:"text",text:output}]};
+}
 """
 
 
@@ -332,6 +337,13 @@ class BrcHardeningTests(unittest.TestCase):
         })
         guard.start()
         self.addCleanup(guard.stop)
+
+    def test_search_list_labels_retained_sessions_without_calling_them_active(self):
+        apply(self.root)
+        handler=self.search_handlers.read_text(encoding="utf-8")
+        self.assertIn('No retained search sessions.',handler)
+        self.assertIn('Retained Search Sessions (${sessions.length}):',handler)
+        self.assertNotIn('No active searches.',handler)
 
     def test_search_tail_page_is_bounded_and_refreshes_last_read(self):
         apply(self.root)

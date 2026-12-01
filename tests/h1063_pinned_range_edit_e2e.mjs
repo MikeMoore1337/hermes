@@ -162,6 +162,17 @@ if (process.argv[2] !== '--child') {
     assert.equal(result.isError,true);
     assert.match(result.content[0].text,/HERMES_SEARCH_PAGE_INVALID/);
   }
+  searchManager.sessions.clear();
+  const noSearches=await callTool('list_searches',{});
+  assert.match(noSearches.content[0].text,/No retained search sessions/);
+  searchManager.sessions.set('completed-synthetic',{isComplete:true,isError:false,startTime:Date.now(),
+    totalMatches:1,totalContextLines:0,options:{searchType:'files',pattern:'synthetic'}});
+  const retained=await callTool('list_searches',{});
+  assert.notEqual(retained.isError,true);
+  assert.match(retained.content[0].text,/Retained Search Sessions \(1\)/);
+  assert.match(retained.content[0].text,/COMPLETED/);
+  assert.doesNotMatch(retained.content[0].text,/Active Searches/);
+  searchManager.sessions.clear();
   const binary=path.join(temp,'fixture.bin');
   const binaryBytes=Buffer.alloc(20000);
   for (let i=0;i<binaryBytes.length;i++) binaryBytes[i]=i%256;

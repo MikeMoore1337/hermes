@@ -351,6 +351,12 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
     parts[3] = parts[3].replace(success, 'Termination requested for search session ${parsed.data.sessionId}.', 1)
     parts[3] = parts[3].replace(failure,
         'Search session ${parsed.data.sessionId} not found, already finished, or termination could not be requested.', 1)
+    empty_label = 'No active searches.'
+    list_label = 'Active Searches (${sessions.length}):'
+    if parts[3].count(empty_label) != 1 or parts[3].count(list_label) != 1:
+        raise AuditError("unreviewed_search_list_handler")
+    parts[3] = parts[3].replace(empty_label, 'No retained search sessions.', 1)
+    parts[3] = parts[3].replace(list_label, 'Retained Search Sessions (${sessions.length}):', 1)
     return manager, "".join(parts)
 
 

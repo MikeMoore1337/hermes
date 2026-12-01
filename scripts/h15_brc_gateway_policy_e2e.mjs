@@ -38,6 +38,8 @@ if (searchPage.inputSchema.properties?.offset?.type !== 'integer' ||
     searchPage.inputSchema.properties?.length?.minimum !== 1 ||
     searchPage.inputSchema.properties?.length?.maximum !== 1000)
   throw Error('MCP_SEARCH_PAGE_SCHEMA_INVALID');
+if (!pinned.find(t=>t.name==='list_searches').description.includes('including running and completed'))
+  throw Error('MCP_SEARCH_SESSION_DESCRIPTION_INVALID');
 const kill = pinned.find(t=>t.name==='kill_process');
 if (kill.inputSchema.properties?.snapshotId?.pattern!=='^[a-f0-9]{32}$' ||
     kill.inputSchema.required?.includes('snapshotId') ||

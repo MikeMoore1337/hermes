@@ -110,6 +110,8 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
       length:{...length,type:'integer',minimum:1,maximum:1000}}},
       description:t.description + '\\nOffset must be an integer and length must be 1..1000. A negative offset starts at that many results from the end; length limits the returned page.'};
   }
+  if (t.name === 'list_searches')
+    return {...t,description:'List retained search sessions on the selected device, including running and completed sessions that have not yet been cleaned up. A listed session is not proof that its process is still running.'};
   if (t.name === 'interact_with_process')
     return {...t,description:'Send input to an existing permitted terminal session and read its response. Session availability and permissions depend on the selected device.'};
   if (t.name === 'kill_process') {
