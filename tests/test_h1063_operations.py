@@ -79,9 +79,13 @@ const assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite')
  assert.equal((await set(3,4)).status,'unknown');
  db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)').run(
    marker.id,marker.owner_id,marker.device_id,marker.grant_hash,marker.state,marker.tool,marker.created_at,marker.updated_at);
+ for(let revision=3;revision<133;revision++)
+   assert.equal((await set(revision,revision%2+1)).status,'changed');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM hermes_operation_limit_changes').get().n,128);
+ assert.equal((await read()).relay_operation_settings.revision,133);
  grant={...grant,token_hash:'rotated'};dev.socket.hermesAuthTokenHash='rotated';
  assert.equal((await read()).relay_operation_settings,'NO_DATA');
- assert.equal((await set(3,4)).status,'unknown');
+ assert.equal((await set(133,4)).status,'unknown');
  const rotated=action('prepare_remote_tool_call',{deviceId:id});
  assert.throws(()=>action('start_remote_tool_call',{operationId:rotated.operationId,tool:'write_file',arguments:{}}));
  grant={...grant,token_hash:'token'};dev.socket.hermesAuthTokenHash='token';

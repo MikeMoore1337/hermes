@@ -105,7 +105,11 @@ immediately to new recoverable calls, and does not cancel already running work.
 Direct calls and OS resources are outside that limit. A missing or corrupted
 previously provisioned limit, or a rotated grant, fails closed for new recoverable
 calls until owner recovery; it is not silently reset to four. Older relays ignore
-this setting, so a rollback to one can widen a narrowed limit. The worker persists
+this setting, so a rollback to one can widen a narrowed limit. The missing-setting
+check relies on a marker in the existing operation journal; loss of that journal
+and both setting tables together cannot be detected by this check and also loses
+operation replay metadata. Protect and restore the relay database as a unit.
+The worker persists
 the other settings in its owner-protected state, then requests
 a new connection. The returned active value describes the old connection; use
 a later `get_config` to observe the new connection. These are a per-connection
