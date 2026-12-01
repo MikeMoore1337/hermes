@@ -282,6 +282,16 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
     if manager.count(stop_old) != 1:
         raise AuditError("unreviewed_search_stop_manager")
     manager = manager.replace(stop_old, stop_new, 1)
+    tail_old = ("      const tailCount = Math.abs(offset);\n"
+                "      const tailResults = allResults.slice(-tailCount);")
+    tail_new = ("      const tailStart = Math.max(0, allResults.length - Math.abs(offset));\n"
+                "      const tailResults = allResults.slice(tailStart, tailStart + length);\n"
+                "      session.lastReadTime = Date.now();")
+    more_old = "        hasMoreResults: false, // Tail always returns what's available"
+    more_new = "        hasMoreResults: tailStart + tailResults.length < allResults.length,"
+    if manager.count(tail_old) != 1 or manager.count(more_old) != 1:
+        raise AuditError("unreviewed_search_pagination")
+    manager = manager.replace(tail_old, tail_new, 1).replace(more_old, more_new, 1)
 
     markers = ("export async function handleStartSearch(",
                "export async function handleGetMoreSearchResults(",
@@ -305,6 +315,25 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
             if parts[index].count(old) != 1:
                 raise AuditError("unreviewed_search_timeout_handlers")
             parts[index] = parts[index].replace(old, new, 1)
+    search_call = "    const results = searchManager.readSearchResults("
+    pagination_guard = ("    if (!Number.isSafeInteger(parsed.data.offset) || !Number.isSafeInteger(parsed.data.length) ||\n"
+                        "        parsed.data.length < 1 || parsed.data.length > 1000) {\n"
+                        "      return { isError: true, content: [{ type: \"text\",\n"
+                        "        text: 'HERMES_SEARCH_PAGE_INVALID: offset must be an integer and length must be 1..1000.' }] };\n"
+                        "    }\n")
+    tail_label = '      output += `Showing last ${results.returnedCount} results\\n\\n`;'
+    tail_label_new = '      output += `Showing ${results.returnedCount} results from the requested tail window\\n\\n`;'
+    if parts[2].count(search_call) != 1 or parts[2].count(tail_label) != 1:
+        raise AuditError("unreviewed_search_pagination")
+    parts[2] = parts[2].replace(search_call, pagination_guard + search_call, 1)
+    parts[2] = parts[2].replace(tail_label, tail_label_new, 1)
+    finish = "\n    if (results.isComplete) {"
+    if parts[2].count(finish) != 1:
+        raise AuditError("unreviewed_search_pagination")
+    parts[2] = parts[2].replace(finish,
+        "\n    if (offset < 0 && results.hasMoreResults) {\n"
+        "      output += `\\nMore results remain in the requested tail window.`;\n"
+        "    }\n\n" + finish, 1)
     old = "      if (results.wasIncomplete) {"
     if parts[2].count(old) != 1:
         raise AuditError("unreviewed_search_timeout_handlers")

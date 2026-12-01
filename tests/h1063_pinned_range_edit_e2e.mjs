@@ -142,6 +142,26 @@ if (process.argv[2] !== '--child') {
   const duplicateStop=await callTool('stop_search',{sessionId:'running-synthetic'});
   assert.equal(duplicateStop.isError,true);
   assert.equal(signals,2);
+  const pageSession={results:Array.from({length:5},(_,i)=>({type:'file',file:'synthetic-'+i})),
+    totalMatches:5,totalContextLines:0,isComplete:true,isError:false,startTime:Date.now(),lastReadTime:1};
+  searchManager.sessions.set('pagination-synthetic',pageSession);
+  const tailPage=await callTool('get_more_search_results',{sessionId:'pagination-synthetic',offset:-4,length:2});
+  assert.notEqual(tailPage.isError,true);
+  assert.match(tailPage.content[0].text,/synthetic-1/);
+  assert.match(tailPage.content[0].text,/synthetic-2/);
+  assert.doesNotMatch(tailPage.content[0].text,/synthetic-3|synthetic-4/);
+  assert.match(tailPage.content[0].text,/More results remain/);
+  assert.ok(pageSession.lastReadTime>1);
+  const page=await callTool('get_more_search_results',{sessionId:'pagination-synthetic',offset:1,length:2});
+  assert.notEqual(page.isError,true);
+  assert.match(page.content[0].text,/synthetic-1/);
+  assert.match(page.content[0].text,/synthetic-2/);
+  assert.doesNotMatch(page.content[0].text,/synthetic-3/);
+  for (const bad of [{offset:0,length:0},{offset:0,length:1001},{offset:0,length:1.5},{offset:1.5,length:2}]) {
+    const result=await callTool('get_more_search_results',{sessionId:'pagination-synthetic',...bad});
+    assert.equal(result.isError,true);
+    assert.match(result.content[0].text,/HERMES_SEARCH_PAGE_INVALID/);
+  }
   const binary=path.join(temp,'fixture.bin');
   const binaryBytes=Buffer.alloc(20000);
   for (let i=0;i<binaryBytes.length;i++) binaryBytes[i]=i%256;

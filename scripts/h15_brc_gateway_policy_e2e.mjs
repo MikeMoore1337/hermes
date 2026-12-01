@@ -33,6 +33,11 @@ if (JSON.stringify(localRead.inputSchema.properties?.isUrl?.enum)!=='[false]' ||
 for (const name of ['edit_block','write_file'])
   if (!pinned.find(t=>t.name===name).description.includes('write_file and edit_block refuse .xls'))
     throw Error('MCP_EXCEL_PRESERVATION_LIMIT_MISSING');
+const searchPage = pinned.find(t=>t.name==='get_more_search_results');
+if (searchPage.inputSchema.properties?.offset?.type !== 'integer' ||
+    searchPage.inputSchema.properties?.length?.minimum !== 1 ||
+    searchPage.inputSchema.properties?.length?.maximum !== 1000)
+  throw Error('MCP_SEARCH_PAGE_SCHEMA_INVALID');
 const kill = pinned.find(t=>t.name==='kill_process');
 if (kill.inputSchema.properties?.snapshotId?.pattern!=='^[a-f0-9]{32}$' ||
     kill.inputSchema.required?.includes('snapshotId') ||

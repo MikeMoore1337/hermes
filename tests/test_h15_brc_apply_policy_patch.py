@@ -223,6 +223,9 @@ SEARCH_MANAGER = """        if (!session.isComplete && !session.process.killed) 
       if (session.totalMatches > 0) {
         session.isError = false;
       }
+      const tailCount = Math.abs(offset);
+      const tailResults = allResults.slice(-tailCount);
+        hasMoreResults: false, // Tail always returns what's available
   terminateSearch(sessionId) {
     const session = this.sessions.get(sessionId);
 \x20\x20\x20\x20
@@ -248,7 +251,13 @@ SEARCH_HANDLERS = """export async function handleStartSearch(args) {
     };
 }
 export async function handleGetMoreSearchResults(args) {
+    const results = searchManager.readSearchResults(
+      parsed.data.sessionId, parsed.data.offset, parsed.data.length);
     output += `${results.isComplete ? 'COMPLETED' : 'IN PROGRESS'}`;
+      output += `Showing last ${results.returnedCount} results\\n\\n`;
+    if (results.isComplete) {
+        showCompleted();
+    }
       output += `\\n✅ Search completed.`;
       if (results.wasIncomplete) {
         permissionWarning();
@@ -323,6 +332,17 @@ class BrcHardeningTests(unittest.TestCase):
         })
         guard.start()
         self.addCleanup(guard.stop)
+
+    def test_search_tail_page_is_bounded_and_refreshes_last_read(self):
+        apply(self.root)
+        manager=self.search.read_text(encoding="utf-8")
+        handlers=self.search_handlers.read_text(encoding="utf-8")
+        self.assertIn('allResults.slice(tailStart, tailStart + length)',manager)
+        self.assertIn('session.lastReadTime = Date.now();',manager)
+        self.assertIn('tailStart + tailResults.length < allResults.length',manager)
+        self.assertIn('HERMES_SEARCH_PAGE_INVALID',handlers)
+        self.assertIn('parsed.data.length > 1000',handlers)
+        self.assertIn('More results remain in the requested tail window.',handlers)
 
     def test_missing_or_finished_search_returns_error_without_changing_message(self):
         apply(self.root)

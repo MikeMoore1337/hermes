@@ -113,6 +113,11 @@ worker that does not read the settings store can silently restore its built-in
 and block such a rollback while a narrower value would be lost unless a
 separately approved compatible recovery procedure has been proven.
 An older agent without the internal read capability returns unavailable.
+`get_more_search_results` accepts an integer offset and a page length from 1
+to 1000. A negative offset starts at that many results from the end; length
+still limits the returned page. Reading a tail page refreshes its retention
+clock, and the response notes when more results remain in that tail window.
+
 `stop_search` reports an error if the session is absent, already complete, or
 a stop signal cannot be requested. A successful response means the signal was
 accepted for the associated search process; inspect search status separately to

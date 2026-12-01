@@ -99,6 +99,17 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
     return {...t,inputSchema:{...schema,properties:{...schema.properties,paths:{...paths,minItems:1,maxItems:32}}},
       description:t.description + '\\nAt most 32 paths are accepted. When supported by the selected agent, detected generic binary files return bounded base64 JSON pages; other requested file content is retained if a file fails.'};
   }
+  if (t.name === 'get_more_search_results') {
+    const schema = t.inputSchema as {properties?:Record<string,unknown>};
+    const offset = schema.properties?.offset as Record<string,unknown>|undefined;
+    const length = schema.properties?.length as Record<string,unknown>|undefined;
+    if (!offset || offset.type !== 'number' || !length || length.type !== 'number')
+      throw Error('HERMES_PINNED_SEARCH_PAGE_SCHEMA_CHANGED');
+    return {...t,inputSchema:{...schema,properties:{...schema.properties,
+      offset:{...offset,type:'integer',minimum:Number.MIN_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER},
+      length:{...length,type:'integer',minimum:1,maximum:1000}}},
+      description:t.description + '\\nOffset must be an integer and length must be 1..1000. A negative offset starts at that many results from the end; length limits the returned page.'};
+  }
   if (t.name === 'interact_with_process')
     return {...t,description:'Send input to an existing permitted terminal session and read its response. Session availability and permissions depend on the selected device.'};
   if (t.name === 'kill_process') {
