@@ -257,12 +257,23 @@ must(disallowed.isError === true, 'TWO_NATIVE_DIRECT_CONFIG_ACCESS_DENIED');
 
 // The synthetic admin can pause exactly one device while the other
 // remains available. Validate through the same MCP HTTP client.
+const shutdownBefore = await call('shutdown', {deviceId:'ci-native-two'});
+const beforeBody = JSON.parse(shutdownBefore.content?.[0]?.text ?? '{}');
+must(shutdownBefore.isError === true && beforeBody.status === 'owner_action_required' &&
+     beforeBody.changed_by_tool === false && beforeBody.approval === 'not_observed',
+     'TWO_NATIVE_SHUTDOWN_REQUIRES_OWNER_ACTION');
 const paused = await fetch(base + '/admin/device', {
   method: 'POST', redirect: 'manual',
   headers: { cookie, origin: base, 'content-type': 'application/x-www-form-urlencoded' },
   body: form({ device_id: 'ci-native-two', action: 'pause' }),
 });
 must(paused.status === 302, 'TWO_NATIVE_OWNER_PAUSE_APPLIED');
+const shutdownAfter = await call('shutdown', {deviceId:'ci-native-two'});
+const afterBody = JSON.parse(shutdownAfter.content?.[0]?.text ?? '{}');
+must(shutdownAfter.isError !== true && afterBody.status === 'access_disabled' &&
+     afterBody.grant_state === 'paused' && afterBody.changed_by_tool === false &&
+     afterBody.host_power === 'unchanged' && afterBody.in_flight_calls === 'may_continue',
+     'TWO_NATIVE_SHUTDOWN_OWNER_PAUSE_OBSERVED');
 const pauseResult = await call('read_file', {
   deviceId: 'ci-native-two', path: '/workspace/identity.txt',
 });
@@ -278,6 +289,19 @@ const stillOnline = await call('resolve_workspace', { project: 'YFC-sandbox' });
 must(stillOnline.isError !== true &&
      JSON.parse(stillOnline.content?.[0]?.text ?? '{}').deviceId === 'ci-native-one',
      'H15_OWNER_WORKSPACE_UNRELATED_DEVICE_PAUSE_UNAFFECTED');
+const resumed = await fetch(base + '/admin/device', {
+  method:'POST', redirect:'manual',
+  headers:{cookie,origin:base,'content-type':'application/x-www-form-urlencoded'},
+  body:form({device_id:'ci-native-two',action:'resume'}),
+});
+must(resumed.status === 302, 'TWO_NATIVE_OWNER_RESUME_APPLIED');
+const resumedRead = await call('read_file',{deviceId:'ci-native-two',path:'/workspace/identity.txt'});
+must(resumedRead.isError !== true && JSON.stringify(resumedRead).includes('real-ci-agent-two'),
+     'TWO_NATIVE_DEVICE_RECOVERED_AFTER_RESUME');
+const shutdownResumed = await call('shutdown',{deviceId:'ci-native-two'});
+must(shutdownResumed.isError === true &&
+     JSON.parse(shutdownResumed.content?.[0]?.text ?? '{}').status === 'owner_action_required',
+     'TWO_NATIVE_SHUTDOWN_STATE_RECHECKED_AFTER_RESUME');
 
 const malformedToken = await fetch(base + '/mcp', {
   method: 'POST',
