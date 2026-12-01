@@ -104,6 +104,13 @@ export class ExcelFileHandler implements FileHandler {
 }
 """
 
+DOCX = """import PizZip from 'pizzip';
+async function edit() {
+            const compacted = compactXml(edited);
+            zip.file(targetFile, compacted);
+}
+"""
+
 TERMINAL = """import { spawn } from 'child_process';
 const MAX_WAIT_OUTPUT_CHARS = 2 * 1024 * 1024;
 class TerminalManager {
@@ -296,6 +303,7 @@ class BrcHardeningTests(unittest.TestCase):
                      "packages/agent/src/core/tools/improved-process-tools.ts", "packages/agent/src/core/terminal-manager.ts",
                      "packages/agent/src/core/types.ts",
                      "packages/agent/src/core/utils/files/binary.ts",
+                     "packages/agent/src/core/utils/files/docx.ts",
                      "packages/agent/src/core/utils/files/excel.ts",
                      "packages/agent/src/core/search-manager.ts",
                      "packages/agent/src/core/handlers/search-handlers.ts"):
@@ -321,6 +329,8 @@ class BrcHardeningTests(unittest.TestCase):
         self.binary.write_text(BINARY, encoding="utf-8")
         self.excel = self.binary.parent / "excel.ts"
         self.excel.write_text(EXCEL, encoding="utf-8")
+        self.docx = self.binary.parent / "docx.ts"
+        self.docx.write_text(DOCX, encoding="utf-8")
         self.terminal = self.root / "packages/agent/src/core/terminal-manager.ts"
         self.terminal.write_text(TERMINAL, encoding="utf-8")
         self.types = self.root / "packages/agent/src/core/types.ts"
@@ -480,6 +490,19 @@ class BrcHardeningTests(unittest.TestCase):
             apply(self.root)
         self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
         self.assertEqual(self.edit.read_text(encoding="utf-8"), changed)
+
+    def test_docx_changed_handler_refuses_before_writing_other_files(self):
+        changed = DOCX.replace("zip.file(targetFile, compacted)", "zip.file(targetFile, other)")
+        self.docx.write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_docx_handler"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.docx.read_text(encoding="utf-8"), changed)
+        self.docx.write_text(DOCX, encoding="utf-8")
+        apply(self.root)
+        result = self.docx.read_text(encoding="utf-8")
+        self.assertLess(result.index('HERMES_DOCX_INVALID_EDITED_XML'), result.index('zip.file(targetFile, compacted)'))
+        self.assertIn("h1063ExcelRequire('saxes')", result)
 
     def test_excel_range_bounds_are_enforced_and_drift_fails_closed(self):
         changed = EXCEL.replace("this.parseCellRange(cellRange)", "this.parseCellRange(other)")

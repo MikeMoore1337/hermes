@@ -43,6 +43,15 @@ if (process.argv[2] !== '--child') {
   assert.notEqual(valid.isError,true);
   const after=await callTool('read_file',{path:file});
   assert.ok(JSON.stringify(after).includes('SYNTHETIC_UPDATED'));
+  const docBeforeInvalid=await readFile(file);
+  for (const invalidText of ['A & B','<broken>']) {
+    const invalidDoc=await callTool('edit_block',{file_path:file,old_string:'SYNTHETIC_UPDATED',new_string:invalidText});
+    assert.equal(invalidDoc.isError,true,JSON.stringify(invalidDoc));
+    assert.match(JSON.stringify(invalidDoc),/HERMES_DOCX_INVALID_EDITED_XML/);
+    assert.deepEqual(await readFile(file),docBeforeInvalid);
+  }
+  const escapedDoc=await callTool('edit_block',{file_path:file,old_string:'SYNTHETIC_UPDATED',new_string:'A &amp; B'});
+  assert.notEqual(escapedDoc.isError,true,JSON.stringify(escapedDoc));
   const requireBundle=createRequire(path.join(base,'dispatcher.js'));
   const Excel=requireBundle('exceljs');
   const JSZip=createRequire(requireBundle.resolve('exceljs'))('jszip');

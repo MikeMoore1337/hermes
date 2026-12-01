@@ -186,8 +186,12 @@ still change the workbook between inspection and dispatch. The guard
 does not restrict independently permitted terminal commands.
 For XLSX range edits, a supplied cell range is a hard boundary: matrices that
 would spill beyond it are refused before the workbook is saved. Lowercase
-cell coordinates are normalized. DOCX text edits use `old_string` and
-`new_string`; unsupported DOCX range edits are refused.
+cell coordinates are normalized. DOCX edits replace text or fragments in the
+underlying XML, so literal XML special characters must be escaped (for example,
+`&amp;`). Before rewriting the archive, the candidate checks that the edited
+XML is well formed; malformed XML or an unavailable parser causes an error
+without writing the file. This check is not a full Office schema or lossless
+round-trip validation. Unsupported DOCX range edits are refused.
 
 For personal agents, `list_processes` retains at most 256 eligible OS process
 handles for 30 seconds and returns a `snapshotId`. `kill_process` requires the

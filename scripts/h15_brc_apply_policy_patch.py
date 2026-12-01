@@ -19,6 +19,7 @@ from scripts.h15_remote_commander_candidate_audit import (
 RELATIVE = Path("packages/agent/src/dispatcher.ts")
 EDIT_RELATIVE = Path("packages/agent/src/core/tools/edit.ts")
 EXCEL_RELATIVE = Path("packages/agent/src/core/utils/files/excel.ts")
+DOCX_RELATIVE = Path("packages/agent/src/core/utils/files/docx.ts")
 FILESYSTEM_RELATIVE = Path("packages/agent/src/core/tools/filesystem.ts")
 FILESYSTEM_HANDLERS_RELATIVE = Path("packages/agent/src/core/handlers/filesystem-handlers.ts")
 BINARY_RELATIVE = Path("packages/agent/src/core/utils/files/binary.ts")
@@ -105,6 +106,30 @@ def range_edit_errors(raw: str) -> str:
            "                if (!h1063RangeResult || h1063RangeResult.success !== true)\n"
            "                    return createErrorResponse('HERMES_RANGE_EDIT_NOT_APPLIED');")
     return raw.replace(old, new, 1)
+
+
+def docx_validate_edited_xml(raw: str) -> str:
+    """Reject malformed edited XML before the DOCX archive is rewritten."""
+    old_import = "import PizZip from 'pizzip';"
+    old_write = "            zip.file(targetFile, compacted);"
+    if (raw.count(old_import) != 1 or raw.count(old_write) != 1 or
+            "HERMES_DOCX_INVALID_EDITED_XML" in raw):
+        raise AuditError("unreviewed_docx_handler")
+    new_import = old_import + "\nimport { createRequire } from 'node:module';"
+    new_write = """            // saxes is the pinned ExcelJS runtime dependency, resolved from
+            // ExcelJS so isolated pnpm layouts do not depend on hoisting.
+            // The parser performs no external entity or network resolution.
+            try {
+                const h1063Require = createRequire(import.meta.url);
+                const h1063ExcelRequire = createRequire(h1063Require.resolve('exceljs'));
+                const { SaxesParser } = h1063ExcelRequire('saxes');
+                new SaxesParser({ xmlns: true }).write(compacted).close();
+            } catch {
+                return { success: false, editsApplied: 0,
+                    errors: [{ location: targetFile, error: 'HERMES_DOCX_INVALID_EDITED_XML' }] };
+            }
+            zip.file(targetFile, compacted);"""
+    return raw.replace(old_import, new_import, 1).replace(old_write, new_write, 1)
 
 
 def excel_range_bounds(raw: str) -> str:
@@ -616,6 +641,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     path = root / RELATIVE
     edit_path = root / EDIT_RELATIVE
     excel_path = root / EXCEL_RELATIVE
+    docx_path = root / DOCX_RELATIVE
     filesystem_path = root / FILESYSTEM_RELATIVE
     filesystem_handlers_path = root / FILESYSTEM_HANDLERS_RELATIVE
     binary_path = root / BINARY_RELATIVE
@@ -637,7 +663,8 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
         raise AuditError("unsafe_excel_handler")
     if filesystem_path.is_symlink() or not filesystem_path.is_file():
         raise AuditError("unsafe_filesystem_handler")
-    for relative, reason in ((FILESYSTEM_HANDLERS_RELATIVE, "unsafe_filesystem_handler"),
+    for relative, reason in ((DOCX_RELATIVE, "unsafe_docx_handler"),
+                             (FILESYSTEM_HANDLERS_RELATIVE, "unsafe_filesystem_handler"),
                              (BINARY_RELATIVE, "unsafe_binary_handler")):
         current = root
         for part in relative.parts:
@@ -685,6 +712,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     updated = guard_file_mutations(updated)
     updated_edit = range_edit_errors(edit_conflict_errors(edit_path.read_text(encoding="utf-8")))
     updated_excel = excel_range_bounds(excel_path.read_text(encoding="utf-8"))
+    updated_docx = docx_validate_edited_xml(docx_path.read_text(encoding="utf-8"))
     updated_filesystem = unknown_birthtime(filesystem_path.read_text(encoding="utf-8"))
     updated_filesystem_handlers = multiple_read_errors(filesystem_handlers_path.read_text(encoding="utf-8"))
     updated_binary = binary_read_errors(binary_path.read_text(encoding="utf-8"))
@@ -699,6 +727,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     path.write_text(updated, encoding="utf-8")
     edit_path.write_text(updated_edit, encoding="utf-8")
     excel_path.write_text(updated_excel, encoding="utf-8")
+    docx_path.write_text(updated_docx, encoding="utf-8")
     filesystem_path.write_text(updated_filesystem, encoding="utf-8")
     filesystem_handlers_path.write_text(updated_filesystem_handlers, encoding="utf-8")
     binary_path.write_text(updated_binary, encoding="utf-8")

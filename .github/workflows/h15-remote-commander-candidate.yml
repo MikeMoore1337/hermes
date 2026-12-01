@@ -1399,6 +1399,7 @@ jobs:
           packages/agent/src/core/tools/improved-process-tools.ts
           packages/agent/src/core/types.ts
           packages/agent/src/core/utils/files/binary.ts
+          packages/agent/src/core/utils/files/docx.ts
           packages/agent/src/core/utils/files/excel.ts
           packages/agent/src/dispatcher.ts
           packages/relay/src/app.ts
