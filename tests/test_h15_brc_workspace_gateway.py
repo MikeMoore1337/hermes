@@ -63,7 +63,7 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         def bounded_stat(path, *args, **kwargs):
             result = real_stat(path, *args, **kwargs)
             if path.name == 'hermes-workspaces.template.ts':
-                return SimpleNamespace(st_mode=result.st_mode, st_size=60 * 1024 + 1)
+                return SimpleNamespace(st_mode=result.st_mode, st_size=64 * 1024 + 1)
             return result
         with patch.object(Path, 'stat', bounded_stat):
             with self.assertRaisesRegex(AuditError, 'unsafe_workspace_template'):
@@ -80,6 +80,18 @@ class H15WorkspaceMcpTests(unittest.TestCase):
             return content
         with patch.object(Path,'read_text',altered_read):
             with self.assertRaisesRegex(AuditError,'operation_template_drift'):
+                apply(self.root,REGISTRY)
+        self.assertFalse(self.module.exists())
+
+    def test_duplicate_support_article_id_is_denied_before_write(self):
+        real_read=Path.read_text
+        def altered_read(path,*args,**kwargs):
+            content=real_read(path,*args,**kwargs)
+            if path.name == 'hermes-support.template.ts':
+                return content.replace("{id:'resources', title:", "{id:'directory', title:")
+            return content
+        with patch.object(Path,'read_text',altered_read):
+            with self.assertRaisesRegex(AuditError,'support_article_catalog_drift'):
                 apply(self.root,REGISTRY)
         self.assertFalse(self.module.exists())
 
@@ -297,6 +309,23 @@ assert.equal(conflict.entries[0].error_category,'RESULT_UNKNOWN_DO_NOT_RETRY');
 const shutdownAudit={...auditStore,recentAudit:()=>[
  {device_id:'mine',tool:'shutdown_request',ts:16,ok:1,ms:null,error:null}]};
 assert.equal(api.recentToolCalls({},shutdownAudit,'owner').entries[0].tool,'shutdown_request');
+const supportAudit={...auditStore,recentAudit:()=>[
+ {device_id:'mine',tool:'support_outcome',ts:16,ok:1,ms:null,error:'SUPPORT_unknown-result_unresolved'},
+ {device_id:'mine',tool:'support_outcome',ts:15,ok:1,ms:null,error:'SUPPORT_recoverable-device-busy_not_attempted'},
+ {device_id:'mine',tool:'support_outcome',ts:14,ok:1,ms:null,error:'SUPPORT_secret-value_resolved'},
+ {device_id:'transferred',tool:'support_outcome',ts:13,ok:1,ms:null,error:'SUPPORT_unknown-result_resolved'},
+ {device_id:null,tool:'support_outcome',ts:12,ok:1,ms:null,error:'SUPPORT_device-offline_resolved'},
+ {device_id:null,tool:'support_outcome',ts:11,ok:1,ms:null,error:'SUPPORT_secret-value_resolved'}]};
+const supportHistory=api.recentToolCalls({},supportAudit,'owner').entries;
+assert.equal(supportHistory.length,4);assert.equal(supportHistory[0].tool,'support_outcome');
+assert.deepEqual(supportHistory[0].reported_support_outcome,{articleId:'unknown-result',outcome:'unresolved'});
+assert.deepEqual(supportHistory[1].reported_support_outcome,{articleId:'recoverable-device-busy',outcome:'not_attempted'});
+assert.equal(supportHistory[2].reported_support_outcome,null);
+assert.equal(supportHistory[3].deviceId,null);
+assert.deepEqual(supportHistory[3].reported_support_outcome,{articleId:'device-offline',outcome:'resolved'});
+assert.equal(api.recentToolCalls({deviceId:'mine'},supportAudit,'owner').entries.length,3);
+assert.equal(api.usageSnapshot({},supportAudit,'owner',[]).calls.total,3);
+assert.ok(!JSON.stringify(supportHistory).includes('secret-value'));
 assert.equal(stats.availability.online,1); assert.equal(stats.availability.uptime,'NO_DATA');
 assert.equal(stats.model_quota,'NOT_MEASURED');
 const connectedAt=Date.now()-5000;

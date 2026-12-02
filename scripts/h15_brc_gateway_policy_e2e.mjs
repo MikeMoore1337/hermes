@@ -408,6 +408,28 @@ try {
     articleId:'unknown-result',outcome:'unresolved',deviceId:'d-test'}});
   if (report.isError || auditRows.at(-1)?.error !== 'SUPPORT_unknown-result_unresolved')
     throw Error('SUPPORT_AUDIT_MISSING');
+  const priorRecent=store.recentAudit, reportedEvent=auditRows.at(-1);
+  store.recentAudit=()=>[reportedEvent];
+  const reportedHistory=await client.callTool({name:'get_recent_tool_calls',arguments:{deviceId:'d-test'}});
+  store.recentAudit=priorRecent;
+  const reportedValue=JSON.parse(reportedHistory.content[0].text).entries?.[0];
+  if (reportedHistory.isError || reportedValue?.tool!=='support_outcome' ||
+      reportedValue.reported_support_outcome?.articleId!=='unknown-result' ||
+      reportedValue.reported_support_outcome?.outcome!=='unresolved')
+    throw Error('SUPPORT_AUDIT_HISTORY_MISSING');
+  const globalReport=await client.callTool({name:'report_remote_support_outcome',arguments:{
+    articleId:'device-offline',outcome:'resolved'}});
+  const globalEvent=auditRows.at(-1);
+  store.recentAudit=()=>[globalEvent];
+  const globalHistory=await client.callTool({name:'get_recent_tool_calls',arguments:{}});
+  const globalStats=await client.callTool({name:'get_usage_stats',arguments:{}});
+  store.recentAudit=priorRecent;
+  const globalValue=JSON.parse(globalHistory.content[0].text).entries?.[0];
+  if (globalReport.isError || globalHistory.isError || globalValue?.deviceId!==null ||
+      globalValue.reported_support_outcome?.articleId!=='device-offline' ||
+      globalValue.reported_support_outcome?.outcome!=='resolved' ||
+      JSON.parse(globalStats.content[0].text).calls.total!==0)
+    throw Error('SUPPORT_GLOBAL_HISTORY_MISSING');
   for (const name of ['prepare_remote_tool_call','start_remote_tool_call','get_tool_result','list_remote_tool_calls','cancel_remote_tool_call'])
     if (!catalog.tools.some(tool => tool.name === name)) throw Error('OPERATION_TOOL_NOT_ADVERTISED');
   let invoked = 0, wireId, wireVersion;

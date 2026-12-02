@@ -35,7 +35,7 @@ const ID = /^[A-Za-z0-9_-]{8,128}$/;
 const PROJECT_NAME = /^[a-z][a-z0-9-]{1,79}$/;
 export const RECENT_CALLS_TOOL = {
   name: 'get_recent_tool_calls',
-  description: 'Read up to 100 recent relay audit entries and recoverable operation metadata for your currently owned devices. New recoverable calls can include a verified operation ID; older audit entries have none. A shutdown_request entry records intent, not confirmed disconnection. Arguments and results are excluded.',
+  description: 'Read up to 100 recent relay audit entries for your currently owned devices and device-independent support outcomes, plus recoverable operation metadata. New recoverable calls can include a verified operation ID; older audit entries have none. A shutdown_request records intent; a support outcome is user-reported, not independently verified. Call arguments and device-returned results are excluded.',
   inputSchema: { type: 'object', properties: {
     deviceId: { type: 'string', minLength: 1, maxLength: 128 },
     limit: { type: 'integer', minimum: 1, maximum: 100 },
@@ -47,7 +47,7 @@ type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: numb
   ms: number | null; error: string | null };
 type AuditReader = { recentAudit(userId: string, limit?: number): AuditEntry[];
   getDevice(id: string): { user_id: string; paused?: number | boolean; token_hash?: string } | undefined };
-const AUDIT_TOOLS = new Set(['get_config', 'set_config_value', 'shutdown_request', 'start_process', 'read_process_output', 'interact_with_process',
+const AUDIT_TOOLS = new Set(['get_config', 'set_config_value', 'shutdown_request', 'support_outcome', 'start_process', 'read_process_output', 'interact_with_process',
   'force_terminate', 'list_sessions', 'list_processes', 'kill_process', 'read_file',
   'read_multiple_files', 'write_file', 'write_pdf', 'create_directory', 'list_directory',
   'move_file', 'get_file_info', 'edit_block', 'start_search', 'get_more_search_results',
@@ -57,6 +57,12 @@ const AUDIT_TOOLS = new Set(['get_config', 'set_config_value', 'shutdown_request
 const AUDIT_ERRORS = new Set(['UNKNOWN_TOOL', 'CALL_TIMEOUT', 'DEVICE_REPLACED',
   'DEVICE_DISCONNECTED', 'DEVICE_HEARTBEAT_EXPIRED', 'RELAY_SHUTDOWN', 'REMOTE_TOOL_FAILED',
   'RESULT_UNKNOWN_DO_NOT_RETRY']);
+const SUPPORT_IDS = new Set<string>(__HERMES_SUPPORT_IDS__);
+function supportOutcome(row:AuditEntry):{articleId:string;outcome:string}|null {
+  if (row.tool!=='support_outcome' || row.ok!==1 || typeof row.error!=='string') return null;
+  const match=/^SUPPORT_([a-z][a-z0-9-]{0,63})_(resolved|unresolved|not_attempted)$/.exec(row.error);
+  return match && SUPPORT_IDS.has(match[1]) ? {articleId:match[1],outcome:match[2]} : null;
+}
 // The same audit code can also come from a device result after dispatch.
 // Even UNKNOWN_TOOL therefore does not establish that no side effect occurred.
 
@@ -73,8 +79,9 @@ export function recentToolCalls(args: unknown, store: AuditReader, userId: strin
     return {status:'refused', reason:'device_unavailable'};
   const limit = (input.limit as number | undefined) ?? 25;
   const entries = store.recentAudit(userId, 100).filter(row =>
-    typeof row.device_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(row.device_id) &&
-    (!deviceId || row.device_id === deviceId) && store.getDevice(row.device_id)?.user_id === userId)
+    (typeof row.device_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(row.device_id) &&
+      (!deviceId || row.device_id === deviceId) && store.getDevice(row.device_id)?.user_id === userId) ||
+    (!deviceId && row.device_id === null && supportOutcome(row) !== null))
     .slice(0, limit).map(row => ({
       deviceId: row.device_id,
       tool: AUDIT_TOOLS.has(row.tool) ? row.tool : 'other',
@@ -82,6 +89,7 @@ export function recentToolCalls(args: unknown, store: AuditReader, userId: strin
       duration_ms: Number.isSafeInteger(row.ms) && (row.ms as number) >= 0 ? row.ms : null,
       status: row.ok === 1 ? 'success' : AUDIT_ERRORS.has(row.error ?? '') ? 'unknown' : 'error',
       error_category: row.ok === 1 ? null : AUDIT_ERRORS.has(row.error ?? '') ? row.error : 'OTHER',
+      ...(row.tool === 'support_outcome' ? {reported_support_outcome:supportOutcome(row)} : {}),
       operationId: typeof row.device_id === 'string' && verifyOperation?.(row.device_id,row.operation_id,row.tool) === true
         ? row.operation_id : null,
     }));
@@ -104,7 +112,8 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
   const deviceId=input.deviceId as string|undefined;
   const recent = recentToolCalls(deviceId ? {limit:100,deviceId} : {limit:100},store,userId);
   if (recent.status!=='ok') return recent;
-  const entries = recent.entries as {deviceId:string;status:string;error_category:string|null}[];
+  const entries = (recent.entries as {deviceId:string|null;status:string;error_category:string|null}[])
+    .filter((entry):entry is {deviceId:string;status:string;error_category:string|null} => typeof entry.deviceId === 'string');
   const byDevice = new Map<string,{deviceId:string;total:number;success:number;error:number;unknown:number}>();
   const byCategory = new Map<string,number>();
   for (const entry of entries) {

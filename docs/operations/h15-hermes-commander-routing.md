@@ -202,7 +202,12 @@ page to restore remote access; the agent must reconnect. The grant snapshot is
 not proof of who clicked Pause or that in-flight work finished.
 
 The three local support tools use fixed troubleshooting articles and record
-only fixed outcome codes. An article can include an owner-scoped relay snapshot:
+user-reported support outcomes in the local audit. Recent-call history returns
+the recognized article and bounded outcome without free-form notes; it does not
+independently verify that a reported problem was resolved.
+Outcomes not associated with a device appear in unfiltered owner history, but
+are excluded from per-device counts and device-filtered history.
+An article can include an owner-scoped relay snapshot:
 a paused grant is an observed fact, while the cause of an offline or connected
 state remains unknown. They do not test responsiveness or send data to a
 third-party support service.

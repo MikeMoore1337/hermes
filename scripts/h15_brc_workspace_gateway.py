@@ -5,6 +5,7 @@ import base64
 import gzip
 import json
 from pathlib import Path
+import re
 import sys
 import zlib
 from scripts.h15_remote_commander_candidate_audit import UPSTREAM_SHA, AuditError, evaluate
@@ -138,7 +139,7 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
         raise AuditError("already_patched")
     template_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-workspaces.template.ts"
     # Keep a fixed bound while accommodating reviewed routing and reporting.
-    if template_file.is_symlink() or not template_file.is_file() or template_file.stat().st_size > 60 * 1024:
+    if template_file.is_symlink() or not template_file.is_file() or template_file.stat().st_size > 64 * 1024:
         raise AuditError("unsafe_workspace_template")
     template = template_file.read_text(encoding="utf-8")
     support_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-support.template.ts"
@@ -147,6 +148,9 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     support_code = support_file.read_text(encoding="utf-8")
     if any(support_code.count(marker) != 1 for marker in ("export const SUPPORT_TOOLS", "export function supportAction")):
         raise AuditError("support_template_drift")
+    support_ids = re.findall(r"\{id:'([a-z][a-z0-9-]{0,63})',\s*title:", support_code)
+    if not 1 <= len(support_ids) <= 100 or len(support_ids) != len(set(support_ids)):
+        raise AuditError("support_article_catalog_drift")
     operation_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-operations.template.ts"
     # Keep a fixed source bound while accommodating versioned configuration.
     if operation_file.is_symlink() or not operation_file.is_file() or operation_file.stat().st_size > 48 * 1024:
@@ -155,7 +159,7 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     if any(operation_code.count(marker) != 1 for marker in ("export const OPERATION_TOOLS", "export function operationAction",
             "export async function readPersonalConfig", "export async function updatePersonalConfig")):
         raise AuditError("operation_template_drift")
-    if any(template.count(marker) != 1 for marker in ("__HERMES_CATALOG__", "__HERMES_DEVICE_NAME__", "__HERMES_SANDBOX_HELPER__", "__HERMES_PERSONAL_GIT_HELPER__", "__HERMES_WINDOWS_GIT_HELPER__")):
+    if any(template.count(marker) != 1 for marker in ("__HERMES_CATALOG__", "__HERMES_DEVICE_NAME__", "__HERMES_SANDBOX_HELPER__", "__HERMES_PERSONAL_GIT_HELPER__", "__HERMES_WINDOWS_GIT_HELPER__", "__HERMES_SUPPORT_IDS__")):
         raise AuditError("workspace_template_drift")
     helper_file = Path(__file__).resolve().parents[1] / "scripts/h15_sandbox_projects.py"
     if helper_file.is_symlink() or not helper_file.is_file() or helper_file.stat().st_size > 20000:
@@ -179,6 +183,7 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
     code = code.replace("__HERMES_SANDBOX_HELPER__", json.dumps(helper))
     code = code.replace("__HERMES_PERSONAL_GIT_HELPER__", json.dumps(git_helper))
     code = code.replace("__HERMES_WINDOWS_GIT_HELPER__", json.dumps(windows_git_helper))
+    code = code.replace("__HERMES_SUPPORT_IDS__", json.dumps(support_ids))
     patched = (original.replace(IMP, IMP + "\n" + NEWIMP + "\n" + SUPPORT_IMPORT + "\n" + OPERATION_IMPORT)
                .replace(LIST, NEWLIST).replace(CALL, NEWCALL + CALL))
     if patched == original or patched.count("name === 'resolve_workspace'") != 7:
