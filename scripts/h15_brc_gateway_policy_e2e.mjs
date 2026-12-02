@@ -359,6 +359,14 @@ try {
     throw Error('SUPPORT_SEARCH_FAILED');
   const read = await client.callTool({name:'read_remote_support_article',arguments:{articleId:'unknown-result'}});
   if (read.isError || JSON.parse(read.content[0].text).diagnosis !== 'not_performed') throw Error('SUPPORT_READ_FAILED');
+  const capacitySearch=await client.callTool({name:'search_remote_support',arguments:{query:'operation_device_busy'}});
+  if (capacitySearch.isError || !JSON.parse(capacitySearch.content[0].text).articles.some(
+      article=>article.articleId==='recoverable-device-busy')) throw Error('SUPPORT_BUSY_SEARCH_FAILED');
+  const capacityRead=await client.callTool({name:'read_remote_support_article',arguments:{articleId:'recoverable-device-busy'}});
+  const capacityArticle=JSON.parse(capacityRead.content[0].text);
+  if (capacityRead.isError || capacityArticle.diagnosis!=='not_performed' ||
+      !capacityArticle.article.action.includes('Do not retry') ||
+      !capacityArticle.article.action.includes('does not prove')) throw Error('SUPPORT_BUSY_GUIDANCE_INVALID');
   const normalDeviceList=store.listDevices;
   store.listDevices=()=>{throw Error('synthetic device store unavailable')};
   const offlineArticle=await client.callTool({name:'read_remote_support_article',arguments:{articleId:'unknown-result'}});

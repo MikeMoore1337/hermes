@@ -36,6 +36,11 @@ const SUPPORT_ARTICLES = [
     cause:'The operation may have run even though its result was lost or could not be delivered.',
     action:'Do not retry automatically. Inspect the target and recent audit through approved read-only tools before deciding the next action.',
     runbook:'docs/operations/h15-hermes-commander-routing.md'},
+  {id:'recoverable-device-busy', title:'Recoverable operation capacity unavailable',
+    keywords:'operation_device_busy recoverable capacity device busy unknown limit операция устройство занято неизвестно лимит',
+    cause:'A recoverable operation may still be running or have an unknown outcome; other causes are possible.',
+    action:'Inspect list_remote_tool_calls and get_tool_result for the same operation ID. Do not retry an uncertain effect. Journal expiry does not prove that the process stopped.',
+    runbook:'docs/operations/h15-hermes-commander-routing.md'},
 ] as const;
 const SUPPORT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 export const SUPPORT_TOOLS = [
