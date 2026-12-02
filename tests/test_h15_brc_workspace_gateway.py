@@ -217,7 +217,7 @@ const assert=require('node:assert/strict'),api=require(process.argv[1]);
 (async () => {
 const auditRows=[
  {device_id:'mine',tool:'write_file',ts:20,ok:0,ms:9,error:'CALL_TIMEOUT',args_hash:'SECRET_ARGUMENT_HASH'},
- {device_id:'transferred',tool:'read_file',ts:19,ok:1,ms:4,error:null},
+ {device_id:'transferred',tool:'read_file',ts:19,ok:0,ms:4,error:'CALL_TIMEOUT'},
  {device_id:'mine',tool:'SECRET_TOOL_NAME',ts:18,ok:0,ms:1,error:'SECRET_ERROR'},
  {device_id:'mine',tool:'write_file',ts:17,ok:0,ms:8,error:'RESULT_UNKNOWN_DO_NOT_RETRY'},
 ];
@@ -236,6 +236,9 @@ const stats=api.usageSnapshot({},auditStore,'owner',[
  {deviceId:'mine',online:true,paused:false},{deviceId:'paused',online:true,paused:true}]);
 assert.deepEqual(stats.calls,{total:3,success:0,error:1,unknown:2});
 assert.deepEqual(stats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2}]);
+assert.deepEqual(stats.error_categories,[{category:'CALL_TIMEOUT',count:1},{category:'OTHER',count:1},
+ {category:'RESULT_UNKNOWN_DO_NOT_RETRY',count:1}]);
+assert.ok(!JSON.stringify(stats.error_categories).includes('SECRET'));
 const multiRows=[...auditRows,{device_id:'second',tool:'read_file',ts:16,ok:1,ms:1,error:null}];
 const multiStore={...auditStore,recentAudit:()=>multiRows,
  getDevice:id=>id==='second'?{user_id:'owner'}:auditStore.getDevice(id)};
@@ -251,6 +254,7 @@ assert.deepEqual(selected.calls,{total:3,success:0,error:1,unknown:2});
 assert.deepEqual(selected.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2}]);
 assert.equal(selected.availability.paired,1);assert.equal(selected.availability.snapshot_omissions,0);
 assert.equal(selected.availability.uptime,'NO_DATA');
+assert.deepEqual(selected.error_categories,stats.error_categories);
 assert.equal(api.usageSnapshot({deviceId:'transferred'},multiStore,'owner',[]).reason,'device_unavailable');
 for (const bad of [{deviceId:''},{deviceId:'../secret'},{deviceId:1},{deviceId:null},{extra:'secret'}])
  assert.equal(api.usageSnapshot(bad,multiStore,'owner',[]).reason,'invalid_arguments');

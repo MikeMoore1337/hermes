@@ -62,7 +62,8 @@ can hide older operations.
 an optional `deviceId` limits the snapshot and counts to one currently owned device.
 this is a connection snapshot, not responsiveness or historical uptime.
 Its per-device call counts cover only currently owned device entries among the
-latest 100 owner audit entries; they are not lifetime totals or quota usage.
+latest 100 owner audit entries; the sanitized error-category counts have the
+same scope. They are not lifetime totals or quota usage.
 Device availability counts exclude duplicate, transferred and inconsistent
 grant snapshots, including online sockets with a rotated credential, and report
 how many were omitted; they still describe a

@@ -337,6 +337,7 @@ try {
   const stats = await client.callTool({name:'get_usage_stats',arguments:{}});
   const snapshot = JSON.parse(stats.content[0].text);
   if (stats.isError || snapshot.calls.total !== 1 || snapshot.calls.unknown !== 1 ||
+      snapshot.error_categories?.[0]?.category !== 'CALL_TIMEOUT' || snapshot.error_categories?.[0]?.count !== 1 ||
       snapshot.calls_by_device.length !== 1 || snapshot.calls_by_device[0].deviceId !== 'd-test' ||
       snapshot.calls_by_device[0].unknown !== 1 ||
       snapshot.availability.uptime !== 'NO_DATA' || snapshot.model_quota !== 'NOT_MEASURED' ||
