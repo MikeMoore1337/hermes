@@ -346,6 +346,15 @@ try {
       snapshot.availability.current_connections[0]?.deviceId !== 'd-test' ||
       snapshot.availability.current_connections[0]?.continuous_connection_ms < 1000)
     throw Error('USAGE_STATS_SCOPE_INVALID');
+  const selectedStats=await client.callTool({name:'get_usage_stats',arguments:{deviceId:'d-test'}});
+  const selectedSnapshot=JSON.parse(selectedStats.content[0].text);
+  if (selectedStats.isError || selectedSnapshot.selected_device!=='d-test' ||
+      selectedSnapshot.calls.total!==1 || selectedSnapshot.calls_by_device?.[0]?.deviceId!=='d-test' ||
+      selectedSnapshot.availability.paired!==1 || selectedSnapshot.availability.uptime!=='NO_DATA')
+    throw Error('USAGE_SELECTED_DEVICE_INVALID');
+  const foreignStats=await client.callTool({name:'get_usage_stats',arguments:{deviceId:'d-foreign'}});
+  if (!foreignStats.isError || JSON.parse(foreignStats.content[0].text).reason!=='device_unavailable')
+    throw Error('USAGE_FOREIGN_DEVICE_ACCEPTED');
   const identity = await client.callTool({name:'who_am_i',arguments:{}});
   const identityValue=JSON.parse(identity.content[0].text);
   if (identity.isError || identityValue.user.username !== 'fixture-owner' ||

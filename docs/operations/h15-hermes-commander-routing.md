@@ -59,6 +59,7 @@ result bodies are excluded. States are stored snapshots and may be stale;
 `get_tool_result` performs the normal expiry handling. Grant pause or rotation
 can hide older operations.
 `get_usage_stats` can report the age of an owner's current relay connection;
+an optional `deviceId` limits the snapshot and counts to one currently owned device.
 this is a connection snapshot, not responsiveness or historical uptime.
 Its per-device call counts cover only currently owned device entries among the
 latest 100 owner audit entries; they are not lifetime totals or quota usage.

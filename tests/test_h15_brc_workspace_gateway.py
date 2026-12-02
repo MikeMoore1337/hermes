@@ -243,6 +243,17 @@ const multiStats=api.usageSnapshot({},multiStore,'owner',[]);
 assert.deepEqual(multiStats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2},
  {deviceId:'second',total:1,success:1,error:0,unknown:0}]);
 assert.ok(!JSON.stringify(multiStats.calls_by_device).includes('transferred'));
+const selected=api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
+ {deviceId:'mine',online:true,paused:false},{deviceId:'second',online:true,paused:false},
+ {deviceId:'transferred',online:true,paused:false}]);
+assert.equal(selected.selected_device,'mine');
+assert.deepEqual(selected.calls,{total:3,success:0,error:1,unknown:2});
+assert.deepEqual(selected.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2}]);
+assert.equal(selected.availability.paired,1);assert.equal(selected.availability.snapshot_omissions,0);
+assert.equal(selected.availability.uptime,'NO_DATA');
+assert.equal(api.usageSnapshot({deviceId:'transferred'},multiStore,'owner',[]).reason,'device_unavailable');
+for (const bad of [{deviceId:''},{deviceId:'../secret'},{deviceId:1},{deviceId:null},{extra:'secret'}])
+ assert.equal(api.usageSnapshot(bad,multiStore,'owner',[]).reason,'invalid_arguments');
 const ambiguousStore={...auditStore,recentAudit:()=>[
  {device_id:'mine',tool:'write_file',ts:15,ok:0,ms:2,error:'UNKNOWN_TOOL'}]};
 const ambiguousAudit=api.recentToolCalls({},ambiguousStore,'owner');

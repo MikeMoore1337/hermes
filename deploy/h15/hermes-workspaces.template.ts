@@ -88,16 +88,22 @@ export function recentToolCalls(args: unknown, store: AuditReader, userId: strin
   return {status:'ok', entries, scope:'latest_100_owner_audit_entries', operation_result_available:false};
 }
 export const OBSERVABILITY_TOOLS = [
-  {name:'get_usage_stats', description:'Summarize up to 100 recent owner audit entries and the current device snapshot. This is not a ChatGPT or Codex quota.',
-    inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
+  {name:'get_usage_stats', description:'Summarize up to 100 recent owner audit entries and the current device snapshot, optionally for one owned device. This is not a ChatGPT or Codex quota.',
+    inputSchema:{type:'object',properties:{deviceId:{type:'string',minLength:1,maxLength:128}},additionalProperties:false},annotations:{readOnlyHint:true}},
   {name:'who_am_i', description:'Show the currently authenticated relay identity and the limits of permission discovery.',
     inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
 ];
 export function usageSnapshot(args:unknown, store:AuditReader, userId:string, devices:Device[],
     hub?:{get(id:string):{ownerId:string;connectedAt:number;socket:object}|undefined}):Record<string,unknown> {
-  if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
+  if (!args || typeof args !== 'object' || Array.isArray(args))
     return {status:'refused',reason:'invalid_arguments'};
-  const recent = recentToolCalls({limit:100},store,userId);
+  const input=args as Record<string,unknown>;
+  if (Object.keys(input).some(key=>key!=='deviceId') ||
+      (input.deviceId!==undefined && (typeof input.deviceId!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId))))
+    return {status:'refused',reason:'invalid_arguments'};
+  const deviceId=input.deviceId as string|undefined;
+  const recent = recentToolCalls(deviceId ? {limit:100,deviceId} : {limit:100},store,userId);
+  if (recent.status!=='ok') return recent;
   const entries = recent.entries as {deviceId:string;status:string}[];
   const byDevice = new Map<string,{deviceId:string;total:number;success:number;error:number;unknown:number}>();
   for (const entry of entries) {
@@ -113,7 +119,8 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
   }
   const observedAt = Date.now();
   const seen = new Set<string>();
-  const owned = devices.filter(d => {
+  const snapshots=deviceId ? devices.filter(d=>d.deviceId===deviceId) : devices;
+  const owned = snapshots.filter(d => {
     if (typeof d.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(d.deviceId) ||
         typeof d.online !== 'boolean' || typeof d.paused !== 'boolean' || seen.has(d.deviceId)) return false;
     const grant = store.getDevice(d.deviceId);
@@ -138,14 +145,14 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
           !Number.isSafeInteger(live.connectedAt) || live.connectedAt < 0 || live.connectedAt > observedAt) return [];
       return [{deviceId:id,connected_since_ms:live.connectedAt,continuous_connection_ms:observedAt-live.connectedAt}];
     });
-  return {status:'ok',audit_scope:'current_device_entries_from_latest_100_owner_audit_entries',
+  return {status:'ok',...(deviceId ? {selected_device:deviceId} : {}),audit_scope:'current_device_entries_from_latest_100_owner_audit_entries',
     calls:{total:entries.length,success:entries.filter(e=>e.status==='success').length,
       error:entries.filter(e=>e.status==='error').length,unknown:entries.filter(e=>e.status==='unknown').length},
     calls_by_device:[...byDevice.values()],
     availability:{observed_at_ms:observedAt,paired:owned.length,
       online:owned.filter(d=>d.online===true && d.paused!==true).length,
       paused:owned.filter(d=>d.paused===true).length,uptime:'NO_DATA',
-      counts_scope:'rechecked_owner_grants_matching_snapshot',snapshot_omissions:devices.length-owned.length,
+      counts_scope:'rechecked_owner_grants_matching_snapshot',snapshot_omissions:snapshots.length-owned.length,
       current_connections:sessions,current_connections_limit:100},
     model_quota:'NOT_MEASURED'};
 }
