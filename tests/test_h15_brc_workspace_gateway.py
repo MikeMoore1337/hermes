@@ -257,8 +257,12 @@ assert.equal(selected.availability.uptime,'NO_DATA');
 assert.equal(selected.selected_device_observation.state,'connected');
 assert.equal(selected.selected_device_observation.responsiveness,'NOT_VERIFIED');
 assert.equal(api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[]).selected_device_observation.state,'NO_DATA');
-assert.equal(api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
- {deviceId:'mine',online:true,paused:false},{deviceId:'mine',online:false,paused:false}]).selected_device_observation.state,'NO_DATA');
+const conflictingSelected=api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
+ {deviceId:'mine',online:true,paused:false},{deviceId:'mine',online:false,paused:false}]);
+assert.equal(conflictingSelected.selected_device_observation.state,'NO_DATA');
+assert.equal(conflictingSelected.availability.online,0);
+assert.equal(conflictingSelected.availability.paired,0);
+assert.equal(conflictingSelected.availability.snapshot_omissions,2);
 assert.equal(api.usageSnapshot({deviceId:'paused'},multiStore,'owner',[
  {deviceId:'paused',online:false,paused:true}]).selected_device_observation.state,'paused');
 assert.equal(api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[

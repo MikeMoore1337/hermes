@@ -122,7 +122,9 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
   const observedAt = Date.now();
   const seen = new Set<string>();
   const snapshots=deviceId ? devices.filter(d=>d.deviceId===deviceId) : devices;
-  const owned = snapshots.filter(d => {
+  // A duplicated selected-device snapshot is ambiguous, including its counts.
+  const candidates=deviceId && snapshots.length!==1 ? [] : snapshots;
+  const owned = candidates.filter(d => {
     if (typeof d.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(d.deviceId) ||
         typeof d.online !== 'boolean' || typeof d.paused !== 'boolean' || seen.has(d.deviceId)) return false;
     const grant = store.getDevice(d.deviceId);
