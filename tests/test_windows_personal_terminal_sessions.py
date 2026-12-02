@@ -297,55 +297,56 @@ class TerminationObservationTests(unittest.TestCase):
         self.request.assert_called_once_with(100, 1)
 
 
-@unittest.skipUnless(os.name == 'nt', 'requires Windows job objects')
-class WindowsJobTerminationTests(unittest.TestCase):
-    def test_owned_job_and_child_termination_are_observed(self):
-        from ctypes import wintypes
-        from device_fabric.windows_appcontainer_terminal import _Accounting, _apis
-        from device_fabric.windows_personal_job import _Extended
-        kernel, _ = _apis()
-        job = kernel.CreateJobObjectW(None, None)
-        self.assertTrue(job)
-        limits = _Extended()
-        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        terminal = object.__new__(AppContainerTerminal)
-        terminal._k = kernel
-        terminal._closed = False
-        terminal._job = job
-        terminal._process = terminal._input = terminal._output = None
-        child = None
-        try:
-            self.assertTrue(kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
-            script = ("import subprocess,sys,time;sys.stdin.readline();"
-                      "subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],"
-                      "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
-                      "print('ready',flush=True);time.sleep(120)")
-            child = subprocess.Popen([sys.executable, '-c', script],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, creationflags=subprocess.CREATE_NO_WINDOW)
-            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            kernel.OpenProcess.restype = wintypes.HANDLE
-            terminal._process = kernel.OpenProcess(0x00100501, False, child.pid)
-            self.assertTrue(terminal._process)
-            self.assertTrue(kernel.AssignProcessToJobObject(job, terminal._process))
-            child.stdin.write('start\n')
-            child.stdin.flush()
-            ready = queue.Queue()
-            threading.Thread(target=lambda: ready.put(child.stdout.readline()), daemon=True).start()
-            self.assertEqual(ready.get(timeout=10), 'ready\n')
-            accounting = _Accounting()
-            self.assertTrue(kernel.QueryInformationJobObject(job, 1, ctypes.byref(accounting),
-                                                             ctypes.sizeof(accounting), None))
-            self.assertGreaterEqual(accounting.active, 2)
-            self.assertTrue(terminal.terminate_confirmed())
-            self.assertIsNotNone(child.wait(timeout=10))
-        finally:
-            terminal.close()
-            if child is not None:
-                if child.poll() is None:
-                    child.kill()
-                child.wait(timeout=10)
-                child.stdin.close()
-                child.stdout.close()
+if os.name == 'nt':
+    class WindowsJobTerminationTests(unittest.TestCase):
+        def test_owned_job_and_child_termination_are_observed(self):
+            from ctypes import wintypes
+            from device_fabric.windows_appcontainer_terminal import _Accounting, _apis
+            from device_fabric.windows_personal_job import _Extended
+            kernel, _ = _apis()
+            job = kernel.CreateJobObjectW(None, None)
+            self.assertTrue(job)
+            limits = _Extended()
+            limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            terminal = object.__new__(AppContainerTerminal)
+            terminal._k = kernel
+            terminal._closed = False
+            terminal._job = job
+            terminal._process = terminal._input = terminal._output = None
+            child = None
+            try:
+                self.assertTrue(kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
+                script = ("import subprocess,sys,time;sys.stdin.readline();"
+                          "subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],"
+                          "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
+                          "print('ready',flush=True);time.sleep(120)")
+                child = subprocess.Popen([sys.executable, '-c', script],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+                kernel.OpenProcess.restype = wintypes.HANDLE
+                terminal._process = kernel.OpenProcess(0x00100501, False, child.pid)
+                self.assertTrue(terminal._process)
+                self.assertTrue(kernel.AssignProcessToJobObject(job, terminal._process))
+                child.stdin.write('start\n')
+                child.stdin.flush()
+                ready = queue.Queue()
+                threading.Thread(target=lambda: ready.put(child.stdout.readline()), daemon=True).start()
+                self.assertEqual(ready.get(timeout=10), 'ready\n')
+                accounting = _Accounting()
+                self.assertTrue(kernel.QueryInformationJobObject(job, 1, ctypes.byref(accounting),
+                                                                 ctypes.sizeof(accounting), None))
+                self.assertGreaterEqual(accounting.active, 2)
+                self.assertTrue(terminal.terminate_confirmed())
+                self.assertIsNotNone(child.wait(timeout=10))
+            finally:
+                terminal.close()
+                if child is not None:
+                    if child.poll() is None:
+                        child.kill()
+                    child.wait(timeout=10)
+                    child.stdin.close()
+                    child.stdout.close()
+
 if __name__ == "__main__":
     unittest.main()
