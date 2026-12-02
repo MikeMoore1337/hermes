@@ -112,10 +112,11 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
   const deviceId=input.deviceId as string|undefined;
   const recent = recentToolCalls(deviceId ? {limit:100,deviceId} : {limit:100},store,userId);
   if (recent.status!=='ok') return recent;
-  const entries = (recent.entries as {deviceId:string|null;status:string;error_category:string|null}[])
-    .filter((entry):entry is {deviceId:string;status:string;error_category:string|null} => typeof entry.deviceId === 'string');
+  const entries = (recent.entries as {deviceId:string|null;status:string;error_category:string|null;duration_ms:number|null}[])
+    .filter((entry):entry is {deviceId:string;status:string;error_category:string|null;duration_ms:number|null} => typeof entry.deviceId === 'string');
   const byDevice = new Map<string,{deviceId:string;total:number;success:number;error:number;unknown:number}>();
   const byCategory = new Map<string,number>();
+  const durations = {success:[] as number[],error:[] as number[],unknown:[] as number[]};
   for (const entry of entries) {
     let counts = byDevice.get(entry.deviceId);
     if (!counts) {
@@ -127,7 +128,13 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     else if (entry.status === 'error') counts.error++;
     else counts.unknown++;
     if (entry.error_category) byCategory.set(entry.error_category,(byCategory.get(entry.error_category) ?? 0)+1);
+    if (entry.duration_ms !== null && (entry.status === 'success' || entry.status === 'error' || entry.status === 'unknown'))
+      durations[entry.status].push(entry.duration_ms);
   }
+  const durationSummary = (values:number[]) => values.length ? {
+    samples:values.length,min_ms:Math.min(...values),max_ms:Math.max(...values),
+    mean_ms:Number(values.reduce((sum,value)=>sum+BigInt(value),0n)/BigInt(values.length)),
+  } : {samples:0,min_ms:null,max_ms:null,mean_ms:null};
   const observedAt = Date.now();
   const seen = new Set<string>();
   const snapshots=deviceId ? devices.filter(d=>d.deviceId===deviceId) : devices;
@@ -174,6 +181,9 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     calls:{total:entries.length,success:entries.filter(e=>e.status==='success').length,
       error:entries.filter(e=>e.status==='error').length,unknown:entries.filter(e=>e.status==='unknown').length},
     calls_by_device:[...byDevice.values()],
+    call_durations:{scope:'relay_audit_elapsed_ms_not_device_execution_time',
+      success:durationSummary(durations.success),error:durationSummary(durations.error),
+      unknown:durationSummary(durations.unknown)},
     error_categories:[...byCategory].map(([category,count])=>({category,count}))
       .sort((a,b)=>b.count-a.count || a.category.localeCompare(b.category)),
     availability:{observed_at_ms:observedAt,paired:owned.length,

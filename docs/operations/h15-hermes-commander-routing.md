@@ -70,6 +70,11 @@ this is a connection snapshot, not responsiveness or historical uptime.
 Its per-device call counts cover only currently owned device entries among the
 latest 100 owner audit entries; the sanitized error-category counts have the
 same scope. They are not lifetime totals or quota usage.
+Elapsed-time summaries use only entries with a valid nonnegative relay audit
+duration, grouped by success, error or unknown status; empty groups report null
+values. The mean is rounded down to whole milliseconds. These are elapsed times
+observed by the relay, not verified execution times on the device; a timeout or
+unknown result does not establish when the underlying work stopped.
 `who_am_i` reports an unknown connection as `online: null` if its current
 grant and relay socket cannot be reconciled. A verified relay connection is
 still a snapshot, not proof that the device responds to a command.
@@ -280,6 +285,11 @@ the PID, so a recycled PID cannot retarget that request. CPU and memory values
 come from the preceding inventory sample, not the retained handle. Managed
 terminal sessions use `force_terminate`. This does not prove the executable or
 the process's purpose stayed unchanged while the handle was retained.
+For a Windows personal terminal, `read_process_output` and
+`interact_with_process` return the observed exit code in a separate text block
+when output is returned after the process has exited. The first block remains
+the unmodified output page; buffered output can still require further reads.
+An exit code describes the observed terminal process, not unrelated processes.
 
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay
 is deployed with authenticated native MCP tools `list_workspaces` and

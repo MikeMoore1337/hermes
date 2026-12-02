@@ -284,6 +284,10 @@ const stats=api.usageSnapshot({},auditStore,'owner',[
  {deviceId:'mine',online:true,paused:false},{deviceId:'paused',online:true,paused:true}]);
 assert.deepEqual(stats.calls,{total:3,success:0,error:1,unknown:2});
 assert.deepEqual(stats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2}]);
+assert.deepEqual(stats.call_durations,{scope:'relay_audit_elapsed_ms_not_device_execution_time',
+ success:{samples:0,min_ms:null,max_ms:null,mean_ms:null},
+ error:{samples:1,min_ms:1,max_ms:1,mean_ms:1},
+ unknown:{samples:2,min_ms:8,max_ms:9,mean_ms:8}});
 assert.deepEqual(stats.error_categories,[{category:'CALL_TIMEOUT',count:1},{category:'OTHER',count:1},
  {category:'RESULT_UNKNOWN_DO_NOT_RETRY',count:1}]);
 assert.ok(!JSON.stringify(stats.error_categories).includes('SECRET'));
@@ -293,7 +297,15 @@ const multiStore={...auditStore,recentAudit:()=>multiRows,
 const multiStats=api.usageSnapshot({},multiStore,'owner',[]);
 assert.deepEqual(multiStats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2},
  {deviceId:'second',total:1,success:1,error:0,unknown:0}]);
+assert.deepEqual(multiStats.call_durations.success,{samples:1,min_ms:1,max_ms:1,mean_ms:1});
 assert.ok(!JSON.stringify(multiStats.calls_by_device).includes('transferred'));
+const durationStore={...auditStore,recentAudit:()=>[
+ {device_id:'mine',tool:'read_file',ts:20,ok:1,ms:Number.MAX_SAFE_INTEGER,error:null},
+ {device_id:'mine',tool:'read_file',ts:19,ok:1,ms:Number.MAX_SAFE_INTEGER-2,error:null},
+ ...[null,-1,1.5,'100'].map(ms=>({device_id:'mine',tool:'read_file',ts:18,ok:1,ms,error:null})),
+ {device_id:'transferred',tool:'read_file',ts:17,ok:1,ms:0,error:null}]};
+assert.deepEqual(api.usageSnapshot({},durationStore,'owner',[]).call_durations.success,
+ {samples:2,min_ms:Number.MAX_SAFE_INTEGER-2,max_ms:Number.MAX_SAFE_INTEGER,mean_ms:Number.MAX_SAFE_INTEGER-1});
 const lastRelayTouch=Date.now()-4000;
 const selected=api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
  {deviceId:'mine',online:true,paused:false,lastSeen:lastRelayTouch},{deviceId:'second',online:true,paused:false},
@@ -301,6 +313,7 @@ const selected=api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
 assert.equal(selected.selected_device,'mine');
 assert.deepEqual(selected.calls,{total:3,success:0,error:1,unknown:2});
 assert.deepEqual(selected.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2}]);
+assert.deepEqual(selected.call_durations,stats.call_durations);
 assert.equal(selected.availability.paired,1);assert.equal(selected.availability.snapshot_omissions,0);
 assert.equal(selected.availability.uptime,'NO_DATA');
 assert.equal(selected.selected_device_observation.state,'connected');

@@ -26,6 +26,16 @@ def _result(text: str, *, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
 
+def _output_result(output: str, status: int | None) -> dict:
+    if status is None:
+        return _result(output or "Process is running")
+    state = f"Exited with code {status}"
+    if not output:
+        return _result(state, error=status != 0)
+    return {"content": [{"type": "text", "text": output},
+                        {"type": "text", "text": state + "; buffered output may remain."}], "isError": status != 0}
+
+
 def _integer(value, minimum: int, maximum: int) -> bool:
     return type(value) is int and minimum <= value <= maximum
 
@@ -228,8 +238,7 @@ class PersonalTerminalSessions:
                 session.terminal.write(payload)
                 status = self._wait(session, timeout if wait else 0)
                 output = self._output(session, 0, 1000)
-                return _result(output or ("Process is running" if status is None else f"Exited with code {status}"),
-                               error=status is not None and status != 0)
+                return _output_result(output, status)
             if name == "read_process_output":
                 if set(args) - {"pid", "timeout_ms", "offset", "length", "verbose_timing"}:
                     raise ValueError()
@@ -240,8 +249,7 @@ class PersonalTerminalSessions:
                 wait = timeout if offset == 0 and session.cursor >= len(session.data) else 0
                 status = self._wait(session, wait)
                 output = self._output(session, offset, length)
-                return _result(output or ("Process is running" if status is None else f"Exited with code {status}"),
-                               error=status is not None and status != 0)
+                return _output_result(output, status)
             raise ValueError()
         except Exception:
             return _result("H454_PERSONAL_TERMINAL_DENIED", error=True)

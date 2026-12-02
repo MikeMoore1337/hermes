@@ -278,6 +278,50 @@ class PersonalTransportTests(unittest.TestCase):
                 transport.run_session(connector=lambda *_a,**_k:duplicate,**common)
             self.assertEqual(calls,[('write_file',{'value':1})])
 
+    def test_terminal_exit_and_output_survive_recoverable_transport(self):
+        from device_fabric.windows_personal_terminal_sessions import PersonalTerminalSessions
+
+        class Terminal:
+            pid = 777
+            status = None
+            chunks = []
+            def read(self): return self.chunks.pop(0) if self.chunks else b''
+            def poll(self): return self.status
+            def close(self): pass
+
+        terminal = Terminal()
+        broker = PersonalTerminalSessions(1,'synthetic',factory=lambda *_a,**_k:terminal,encoding='utf-8')
+        self.addCleanup(broker.close)
+        class ExitSocket(Socket):
+            received = 0
+            def recv(self, *, timeout):
+                self.received += 1
+                if self.received == 3:
+                    terminal.chunks = [b'final output\n']
+                    terminal.status = 7
+                return super().recv(timeout=timeout)
+        operation = '550e8400-e29b-41d4-a716-446655440040'
+        socket = ExitSocket([WELCOME,
+            {'type':'call','id':'terminal-start','tool':'start_process',
+             'args':{'command':'synthetic','timeout_ms':0}},
+            {'type':'call','id':operation,'tool':'read_process_output',
+             'args':{'pid':777,'timeout_ms':0},'client':{'version':transport.RECOVERABLE_CALL_VERSION}},
+            {'type':'call','id':'terminal-recover','tool':transport.RECOVERY_TOOL,
+             'args':{'operationId':operation}}])
+        cache = transport.PersonalResultCache()
+        self.addCleanup(cache.close)
+        with tempfile.TemporaryDirectory(prefix='h1063-terminal-result-') as temporary:
+            replay = PersonalReplay(Path(temporary).resolve(),create=True)
+            result = transport.run_session(device_id=DEVICE,bearer=TOKEN,tools=TOOLS+[transport.RECOVERY_SCHEMA],
+                connector=lambda *_a,**_k:socket,dispatch=broker.dispatch,is_active=lambda:True,
+                claim_call=replay.claim,result_cache=cache)
+            self.assertEqual(result,'idle_timeout')
+            reply = socket.sent[2]['result']
+            self.assertTrue(reply['isError'])
+            self.assertEqual(reply['content'],[{'type':'text','text':'final output\n'},
+                {'type':'text','text':'Exited with code 7; buffered output may remain.'}])
+            self.assertEqual(json.loads(socket.sent[3]['result']['content'][0]['text'])['result'],reply)
+
     def test_request_limit_is_shared_by_both_linux_personal_targets(self):
         for target in ('hermes-vps','yfc-vps'):
             with self.subTest(target=target), tempfile.TemporaryDirectory(prefix='h1063-request-linux-') as temporary:

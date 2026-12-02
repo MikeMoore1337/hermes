@@ -73,6 +73,47 @@ class TerminalSessionsTests(unittest.TestCase):
         self.assertTrue(result["isError"])
         self.assertNotIn("failure", result["content"][0]["text"])
 
+    def test_completed_read_keeps_output_and_reports_exit_separately(self):
+        for code in (0, 7):
+            with self.subTest(code=code):
+                terminal = self.start()
+                terminal.chunks = [b"final output\n"]
+                terminal.status = code
+                result = self.broker.dispatch("read_process_output", {"pid": terminal.pid, "timeout_ms": 0})
+                self.assertEqual(result["isError"], code != 0)
+                self.assertEqual(result["content"], [
+                    {"type": "text", "text": "final output\n"},
+                    {"type": "text", "text": f"Exited with code {code}; buffered output may remain."},
+                ])
+                again = self.broker.dispatch("read_process_output", {"pid": terminal.pid, "timeout_ms": 0})
+                self.assertEqual(again["content"], [{"type": "text", "text": f"Exited with code {code}"}])
+
+    def test_completed_interaction_keeps_output_and_reports_exit_separately(self):
+        terminal = self.start()
+        def finish_on_write(data):
+            terminal.writes.append(data)
+            terminal.chunks.append(b"final response\n")
+            terminal.status = 7
+        terminal.write = finish_on_write
+        result = self.broker.dispatch("interact_with_process", {
+            "pid": terminal.pid, "input": "finish", "timeout_ms": 0})
+        self.assertTrue(result["isError"])
+        self.assertEqual(terminal.writes, [b"finish\n"])
+        self.assertEqual(result["content"], [
+            {"type": "text", "text": "final response\n"},
+            {"type": "text", "text": "Exited with code 7; buffered output may remain."},
+        ])
+
+    def test_completed_process_retains_later_output_pages(self):
+        terminal = self.start()
+        terminal.chunks = [b"x" * 65536, b"y" * 34464]
+        terminal.status = 0
+        first = self.broker.dispatch("read_process_output", {"pid": terminal.pid, "timeout_ms": 0})
+        second = self.broker.dispatch("read_process_output", {"pid": terminal.pid, "timeout_ms": 0})
+        self.assertEqual(first["content"][0]["text"] + second["content"][0]["text"], "x" * 65536 + "y" * 34464)
+        self.assertEqual(first["content"][1]["text"], "Exited with code 0; buffered output may remain.")
+        self.assertEqual(second["content"][1]["text"], "Exited with code 0; buffered output may remain.")
+
     def test_pagination_and_split_utf8_do_not_lose_bytes(self):
         terminal = self.start("lines")
         page = self.broker.dispatch("read_process_output", {"pid": terminal.pid, "offset": 1, "length": 1})

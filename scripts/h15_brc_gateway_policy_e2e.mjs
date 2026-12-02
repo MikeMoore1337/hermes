@@ -338,6 +338,9 @@ try {
   const snapshot = JSON.parse(stats.content[0].text);
   if (stats.isError || snapshot.calls.total !== 1 || snapshot.calls.unknown !== 1 ||
       snapshot.error_categories?.[0]?.category !== 'CALL_TIMEOUT' || snapshot.error_categories?.[0]?.count !== 1 ||
+      snapshot.call_durations?.scope !== 'relay_audit_elapsed_ms_not_device_execution_time' ||
+      snapshot.call_durations?.unknown?.samples !== 1 || snapshot.call_durations?.unknown?.mean_ms !== 9 ||
+      snapshot.call_durations?.success?.samples !== 0 || snapshot.call_durations?.success?.mean_ms !== null ||
       snapshot.calls_by_device.length !== 1 || snapshot.calls_by_device[0].deviceId !== 'd-test' ||
       snapshot.calls_by_device[0].unknown !== 1 ||
       snapshot.availability.uptime !== 'NO_DATA' || snapshot.model_quota !== 'NOT_MEASURED' ||
