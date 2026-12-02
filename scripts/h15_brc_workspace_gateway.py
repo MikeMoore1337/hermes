@@ -153,7 +153,7 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
         raise AuditError("support_article_catalog_drift")
     operation_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-operations.template.ts"
     # Keep a fixed source bound while accommodating versioned configuration.
-    if operation_file.is_symlink() or not operation_file.is_file() or operation_file.stat().st_size > 48 * 1024:
+    if operation_file.is_symlink() or not operation_file.is_file() or operation_file.stat().st_size > 52 * 1024:
         raise AuditError("unsafe_operation_template")
     operation_code = operation_file.read_text(encoding="utf-8")
     if any(operation_code.count(marker) != 1 for marker in ("export const OPERATION_TOOLS", "export function operationAction",

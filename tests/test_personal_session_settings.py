@@ -226,11 +226,125 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(restored['previous_max_tool_result_bytes'],16384)
         self.assertEqual(self.store().read_result(),restored)
 
+    def test_request_limit_is_versioned_and_survives_restart(self):
+        store=self.store()
+        self.assertEqual(store.read_request(),{'revision':0,'max_tool_request_bytes':1048576,
+                                               'previous_max_tool_request_bytes':None})
+        changed=store.set_request(expected_revision=0,value=16384,request_id='request-limit-1')
+        self.assertEqual(self.store().read_request(),changed)
+        with self.assertRaises(SettingsConflict):
+            store.set_request(expected_revision=0,value=8192,request_id='request-limit-2')
+        with self.assertRaises(SettingsDenied):
+            store.set_result(expected_revision=0,value=8192,request_id='request-limit-1')
+        with self.assertRaises(SettingsDenied):
+            store.set_request(expected_revision=1,value=8192,request_id='request-limit-1')
+        for value in (8191,1048577,True,1.5,'8192'):
+            with self.subTest(value=value), self.assertRaises(SettingsDenied):
+                store.set_request(expected_revision=1,value=value,request_id='request-limit-3')
+        restored=store.set_request(expected_revision=1,value=1048576,request_id='request-limit-restore')
+        self.assertEqual(restored['previous_max_tool_request_bytes'],16384)
+        self.assertEqual(self.store().read_request(),restored)
+
+    def test_v3_migration_preserves_result_limit_and_rejects_bad_state(self):
+        store=self.store()
+        store.set_result(expected_revision=0,value=16384,request_id='old-result')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
+            db.execute('PRAGMA user_version=3')
+            db.commit()
+        migrated=self.store()
+        self.assertEqual(migrated.read_result()['max_tool_result_bytes'],16384)
+        self.assertEqual(migrated.read_request()['max_tool_request_bytes'],1048576)
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(4,))
+            with self.assertRaises(ValueError):
+                migrated._validate(db,version=3)
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
+            db.execute('PRAGMA user_version=3')
+            db.execute('UPDATE result_changes SET old_value=1')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(3,))
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='request_settings'").fetchone())
+
+    def test_simultaneous_request_updates_have_one_winner(self):
+        first,second=self.store(),self.store()
+        def update(item):
+            store,value=item
+            try:
+                return store.set_request(expected_revision=0,value=value,request_id='request-limit-'+str(value))
+            except SettingsConflict:
+                return 'conflict'
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes=list(executor.map(update,[(first,8192),(second,16384)]))
+        self.assertEqual(sum(value=='conflict' for value in outcomes),1)
+        self.assertIn(first.read_request()['max_tool_request_bytes'],(8192,16384))
+
+    def test_simultaneous_v3_migration_preserves_existing_values(self):
+        store=self.store()
+        store.set_result(expected_revision=0,value=16384,request_id='result-prior')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
+            db.execute('PRAGMA user_version=3')
+            db.commit()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            migrated=list(executor.map(lambda _:self.store(),range(2)))
+        for item in migrated:
+            self.assertEqual(item.read_result()['max_tool_result_bytes'],16384)
+            self.assertEqual(item.read_request()['max_tool_request_bytes'],1048576)
+
+    def test_request_history_is_bounded(self):
+        store=self.store()
+        for revision in range(130):
+            store.set_request(expected_revision=revision,value=8192+revision,
+                              request_id='request-limit-'+str(revision))
+        with closing(sqlite3.connect(store.path)) as db:
+            revisions=db.execute('SELECT revision FROM request_changes ORDER BY revision').fetchall()
+        self.assertEqual(len(revisions),128)
+        self.assertEqual(revisions[0],(3,))
+        self.assertEqual(store.read_request()['revision'],130)
+
+    def test_interrupted_v3_migration_rolls_back_before_retry(self):
+        store=self.store()
+        store.set_result(expected_revision=0,value=16384,request_id='result-prior')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
+            db.execute('PRAGMA user_version=3')
+            db.commit()
+        code=('import os,sqlite3,sys; db=sqlite3.connect(sys.argv[1],isolation_level=None); '
+              'db.execute("PRAGMA synchronous=FULL"); db.execute("BEGIN IMMEDIATE"); '
+              'db.execute("CREATE TABLE request_settings (value INTEGER)"); '
+              'db.execute("PRAGMA user_version=4"); os._exit(25)')
+        child=subprocess.run([sys.executable,'-B','-c',code,str(store.path)],capture_output=True,timeout=15)
+        self.assertEqual(child.returncode,25,child.stderr.decode(errors='replace'))
+        migrated=self.store()
+        self.assertEqual(migrated.read_result()['max_tool_result_bytes'],16384)
+        self.assertEqual(migrated.read_request()['max_tool_request_bytes'],1048576)
+
+    def test_corrupt_request_history_is_refused(self):
+        store=self.store()
+        store.set_request(expected_revision=0,value=8192,request_id='request-limit-1')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('UPDATE request_changes SET old_value=1')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            store.read_request()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+
     def test_v2_migration_keeps_existing_limits(self):
         store=self.store()
         store.set_max_calls(expected_revision=0,value=3,request_id='calls-prior')
         store.set_idle(expected_revision=0,value=10,request_id='idle-prior')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
             db.execute('DROP TABLE result_settings')
             db.execute('PRAGMA user_version=2')
@@ -240,13 +354,15 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],10)
         self.assertEqual(migrated.read_result()['max_tool_result_bytes'],1048576)
         with closing(sqlite3.connect(store.path)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(3,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(4,))
             with self.assertRaises(ValueError):
                 migrated._validate(db,version=2)
 
     def test_invalid_v2_is_not_migrated(self):
         store=self.store()
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
             db.execute('DROP TABLE result_settings')
             db.execute('PRAGMA user_version=2')
@@ -262,6 +378,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_idle(expected_revision=0,value=10,request_id='idle-prior')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
             db.execute('DROP TABLE result_settings')
             db.execute('PRAGMA user_version=2')
@@ -304,6 +422,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_max_calls(expected_revision=0,value=3,request_id='prior-change')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
             db.execute('DROP TABLE result_settings')
             db.execute('DROP TABLE idle_changes')
@@ -315,7 +435,7 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(migrated.read()['revision'],1)
         self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],50)
         with closing(sqlite3.connect(store.path)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(3,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(4,))
             with self.assertRaises(ValueError):
                 migrated._validate(db,version=1)
 
@@ -333,6 +453,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
     def test_corrupt_v1_is_not_migrated_or_reset(self):
         store=self.store()
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
             db.execute('DROP TABLE result_settings')
             db.execute('DROP TABLE idle_changes')
@@ -351,6 +473,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_max_calls(expected_revision=0,value=3,request_id='prior-change')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE request_changes')
+            db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
             db.execute('DROP TABLE result_settings')
             db.execute('DROP TABLE idle_changes')

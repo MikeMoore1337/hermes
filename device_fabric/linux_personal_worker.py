@@ -14,7 +14,7 @@ from device_fabric.linux_personal_sandbox import start
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe
 from device_fabric.windows_personal_commander_transport import (
-    CONFIG_IDLE_SCHEMA, CONFIG_RESULT_SCHEMA, CONFIG_SCHEMA, CONFIG_SET_SCHEMA, LOCAL_LIMITS_TOOL,
+    CONFIG_IDLE_SCHEMA, CONFIG_REQUEST_SCHEMA, CONFIG_RESULT_SCHEMA, CONFIG_SCHEMA, CONFIG_SET_SCHEMA, LOCAL_LIMITS_TOOL,
     PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
 )
 
@@ -81,7 +81,10 @@ def serve_once(*, target: str, device_id: str, bearer: str, project: str, bundle
                                         and callable(getattr(session_settings, 'set_idle', None)) else [])
                                      + ([CONFIG_RESULT_SCHEMA] if session_settings is not None
                                         and callable(getattr(session_settings, 'read_result', None))
-                                        and callable(getattr(session_settings, 'set_result', None)) else []),
+                                        and callable(getattr(session_settings, 'set_result', None)) else [])
+                                     + ([CONFIG_REQUEST_SCHEMA] if session_settings is not None
+                                        and callable(getattr(session_settings, 'read_request', None))
+                                        and callable(getattr(session_settings, 'set_request', None)) else []),
                                      connector=connector,
                                      dispatch=dispatch, is_active=is_active,
                                      claim_call=claim_call, result_cache=result_cache,

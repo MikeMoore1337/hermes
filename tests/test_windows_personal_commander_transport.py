@@ -192,6 +192,136 @@ class PersonalTransportTests(unittest.TestCase):
                              'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY')
             self.assertEqual(calls,['write_file'])
 
+    def test_request_limit_applies_after_reconnect_before_dispatch(self):
+        with tempfile.TemporaryDirectory(prefix='h1063-request-setting-') as temporary:
+            settings,replay=make_settings(Path(temporary).resolve())
+            tools=TOOLS+[transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA,transport.CONFIG_IDLE_SCHEMA,
+                         transport.CONFIG_RESULT_SCHEMA,transport.CONFIG_REQUEST_SCHEMA,transport.RECOVERY_SCHEMA]
+            cache=transport.PersonalResultCache()
+            self.addCleanup(cache.close)
+            calls=[]
+            common=dict(device_id=DEVICE,bearer=TOKEN,tools=tools,
+                        dispatch=lambda name,args:calls.append((name,args)) or {'content':[{'type':'text','text':'done'}]},
+                        is_active=lambda:True,claim_call=replay.claim,result_cache=cache,
+                        config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            change=Socket([WELCOME,{'type':'call','id':'request-change','tool':transport.CONFIG_REQUEST_TOOL,
+                                    'args':{'expected_revision':0,'value':8192}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:change,**common),
+                             'settings_reload_requested')
+            body=json.loads(change.sent[-1]['result']['content'][0]['text'])
+            self.assertEqual(body['active_max_tool_request_bytes'],transport.MAX_FRAME)
+            self.assertEqual(body['max_tool_request_bytes'],8192)
+            blocked='550e8400-e29b-41d4-a716-446655440010'
+            accepted='550e8400-e29b-41d4-a716-446655440011'
+            edge='a' * (8192-len(b'{"content":""}'))
+            after=Socket([WELCOME,{'type':'call','id':'inspect-request','tool':transport.CONFIG_TOOL,'args':{}},
+                          {'type':'call','id':blocked,'tool':'write_file','args':{'content':'я'*5000},
+                           'client':{'version':transport.RECOVERABLE_CALL_VERSION}},
+                          {'type':'call','id':accepted,'tool':'write_file','args':{'content':'я'*2000}},
+                          {'type':'call','id':'request-edge-ok','tool':'write_file','args':{'content':edge}},
+                          {'type':'call','id':'request-edge-denied','tool':'write_file','args':{'content':edge+'a'}},
+                          {'type':'call','id':'request-surrogate','tool':'write_file','args':{'content':'\ud800'}},
+                          {'type':'call','id':'recover-request','tool':transport.RECOVERY_TOOL,'args':{'operationId':blocked}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:after,**common),'idle_timeout')
+            snapshot=json.loads(after.sent[1]['result']['content'][0]['text'])
+            self.assertEqual(snapshot['active_max_tool_request_bytes'],8192)
+            self.assertEqual(snapshot['request_session_settings']['max_tool_request_bytes'],8192)
+            self.assertNotIn(transport.CONFIG_REQUEST_TOOL,snapshot['operations'])
+            self.assertTrue(after.sent[2]['result']['isError'])
+            self.assertEqual(after.sent[2]['result']['content'][0]['text'],
+                             'HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH')
+            self.assertEqual(len(calls),3)
+            self.assertEqual(calls[0][1]['content'],'я'*2000)
+            self.assertEqual(calls[1][1]['content'],edge)
+            self.assertEqual(calls[2][1]['content'],'\ud800')
+            self.assertTrue(after.sent[5]['result']['isError'])
+            recovered=json.loads(after.sent[7]['result']['content'][0]['text'])
+            self.assertEqual(recovered['result'],after.sent[2]['result'])
+            self.assertTrue(replay.contains(blocked))
+            duplicate=Socket([WELCOME,{'type':'call','id':blocked,'tool':'write_file','args':{'content':'small'}}])
+            with self.assertRaises(transport.PersonalTransportDenied):
+                transport.run_session(connector=lambda *_a,**_k:duplicate,**common)
+            self.assertEqual(len(calls),3)
+
+    def test_request_limit_is_shared_by_both_linux_personal_targets(self):
+        for target in ('hermes-vps','yfc-vps'):
+            with self.subTest(target=target), tempfile.TemporaryDirectory(prefix='h1063-request-linux-') as temporary:
+                root=Path(temporary).resolve()
+                replay=PersonalReplay(root,create=True)
+                device='h454-linux-personal-'+('hermes-' if target=='hermes-vps' else 'yfc-')+'a'*32
+                settings=PersonalSessionSettings(root,device,marker_exists=replay.contains,marker_claim=replay.claim)
+                settings.set_request(expected_revision=0,value=8192,request_id='fixture-setting')
+                socket=Socket([WELCOME,{'type':'call','id':'large-request','tool':'write_file',
+                                        'args':{'content':'x'*9000}}])
+                calls=[]
+                outcome=transport.run_session(target=target,device_id=device,bearer=TOKEN,
+                    tools=TOOLS+[transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA,transport.CONFIG_REQUEST_SCHEMA],
+                    connector=lambda *_a,**_k:socket,dispatch=lambda *a:calls.append(a) or {'content':[]},
+                    is_active=lambda:True,claim_call=replay.claim,config_roots=('/workspace',),
+                    config_original_roots=('/fixture',),session_settings=settings)
+                self.assertEqual(outcome,'idle_timeout')
+                self.assertEqual(calls,[])
+                self.assertEqual(socket.sent[-1]['result']['content'][0]['text'],
+                                 'HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH')
+
+    def test_request_setting_lost_reply_is_not_applied_twice(self):
+        class LostReplySocket(Socket):
+            def send(self,data):
+                frame=json.loads(data)
+                if frame.get('id')=='lost-request-limit':
+                    raise OSError('synthetic disconnected client')
+                super().send(data)
+        with tempfile.TemporaryDirectory(prefix='h1063-request-lost-') as temporary:
+            settings,replay=make_settings(Path(temporary).resolve())
+            call={'type':'call','id':'lost-request-limit','tool':transport.CONFIG_REQUEST_TOOL,
+                  'args':{'expected_revision':0,'value':8192}}
+            common=dict(device_id=DEVICE,bearer=TOKEN,
+                tools=TOOLS+[transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA,transport.CONFIG_REQUEST_SCHEMA],
+                dispatch=lambda *_:{'content':[]},is_active=lambda:True,claim_call=replay.claim,
+                config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            with self.assertRaises(transport.PersonalTransportDenied):
+                transport.run_session(connector=lambda *_a,**_k:LostReplySocket([WELCOME,call]),**common)
+            self.assertEqual(settings.read_request()['max_tool_request_bytes'],8192)
+            self.assertEqual(settings.read_request()['revision'],1)
+            with self.assertRaises(transport.PersonalTransportDenied):
+                transport.run_session(connector=lambda *_a,**_k:Socket([WELCOME,call]),**common)
+            self.assertEqual(settings.read_request()['revision'],1)
+
+    def test_saved_limits_apply_even_without_optional_tool_advertisement(self):
+        class TrackingSocket(Socket):
+            def __init__(self,frames):
+                super().__init__(frames)
+                self.timeouts=[]
+            def recv(self,*,timeout):
+                self.timeouts.append(timeout)
+                return super().recv(timeout=timeout)
+        with tempfile.TemporaryDirectory(prefix='h1063-settings-mixed-') as temporary:
+            settings,replay=make_settings(Path(temporary).resolve())
+            settings.set_idle(expected_revision=0,value=10,request_id='fixture-idle')
+            settings.set_result(expected_revision=0,value=8192,request_id='fixture-result')
+            settings.set_request(expected_revision=0,value=8192,request_id='fixture-request')
+            socket=TrackingSocket([WELCOME,
+                {'type':'call','id':'mixed-config','tool':transport.CONFIG_TOOL,'args':{}},
+                {'type':'call','id':'mixed-large','tool':'write_file','args':{'content':'x'*9000}},
+                {'type':'call','id':'mixed-small','tool':'write_file','args':{'content':'small'}}])
+            calls=[]
+            outcome=transport.run_session(device_id=DEVICE,bearer=TOKEN,
+                tools=TOOLS+[transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA],
+                connector=lambda *_a,**_k:socket,
+                dispatch=lambda *a:calls.append(a) or {'content':[{'type':'text','text':'x'*9000}]},
+                is_active=lambda:True,claim_call=replay.claim,
+                config_roots=(r'D:\Pet-projects\fixture',),session_settings=settings)
+            self.assertEqual(outcome,'idle_timeout')
+            self.assertTrue(socket.timeouts and all(timeout==10 for timeout in socket.timeouts))
+            snapshot=json.loads(socket.sent[1]['result']['content'][0]['text'])
+            self.assertNotIn('request_session_settings',snapshot)
+            self.assertNotIn('result_session_settings',snapshot)
+            self.assertEqual(socket.sent[2]['result']['content'][0]['text'],
+                             'HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH')
+            self.assertEqual(socket.sent[3]['result']['content'][0]['text'],
+                             'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY')
+            self.assertEqual(len(calls),1)
+
     def test_stale_session_setting_does_not_change_state(self):
         with tempfile.TemporaryDirectory(prefix='h1063-session-limit-') as temporary:
             settings,_ = make_settings(Path(temporary).resolve())

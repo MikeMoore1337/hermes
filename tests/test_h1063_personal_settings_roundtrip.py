@@ -10,10 +10,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-if sys.platform == 'linux':
+if sys.platform in ('linux','win32'):
     class PersonalSettingsRoundtripTests(unittest.TestCase):
         def test_lost_reply_conflict_and_restore_across_worker_restarts(self):
-            from device_fabric.linux_native_replay import _MAGIC
             node=shutil.which('node')
             if not node:
                 self.skipTest('Node unavailable')
@@ -22,19 +21,28 @@ if sys.platform == 'linux':
                 self.skipTest('Node 24 required')
             with tempfile.TemporaryDirectory(prefix='h1063-settings-roundtrip-') as temporary:
                 root=Path(temporary).resolve()
-                (root/'claims').write_bytes(_MAGIC)
-                (root/'claims').chmod(0o600)
+                if sys.platform == 'linux':
+                    from device_fabric.linux_native_replay import _MAGIC
+                    (root/'claims').write_bytes(_MAGIC)
+                    (root/'claims').chmod(0o600)
                 shutil.copyfile(ROOT/'deploy/h15/hermes-operations.template.ts',root/'operations.ts')
                 (root/'package.json').write_text('{"type":"module"}',encoding='utf-8')
                 (root/'hermes-policy.js').write_text('export function isPermittedRemoteTool(){return false}\n',encoding='utf-8')
                 worker=r'''
 import json,sys
+from contextlib import nullcontext
 from pathlib import Path
-from device_fabric.linux_native_replay import LinuxReadReplay
 from device_fabric.personal_session_settings import PersonalSessionSettings
-from device_fabric.windows_personal_commander_transport import CONFIG_SCHEMA,CONFIG_SET_SCHEMA,CONFIG_IDLE_SCHEMA,CONFIG_RESULT_SCHEMA,run_session
+from device_fabric.windows_personal_commander_transport import CONFIG_SCHEMA,CONFIG_SET_SCHEMA,CONFIG_IDLE_SCHEMA,CONFIG_RESULT_SCHEMA,CONFIG_REQUEST_SCHEMA,run_session
 from tests.test_windows_personal_commander_transport import TOOLS
-root=Path(sys.argv[1]); request=json.loads(sys.argv[2]); device='h454-linux-personal-yfc-'+'a'*32
+root=Path(sys.argv[1]); request=json.loads(sys.argv[2]); windows=sys.platform=='win32'
+device=('h454-win-personal-' if windows else 'h454-linux-personal-yfc-')+'a'*32
+if windows:
+ from device_fabric.personal_replay import PersonalReplay
+ replay_context=nullcontext(PersonalReplay(root,create=not (root/'read-replay.sqlite3').exists()))
+else:
+ from device_fabric.linux_native_replay import LinuxReadReplay
+ replay_context=LinuxReadReplay(root/'claims')
 class Socket:
  def __init__(self):
   self.sent=[];self.frames=[{'type':'welcome','protocol':1,'relayVersion':'fixture','serverTime':1},request]
@@ -44,11 +52,11 @@ class Socket:
  def recv(self,*,timeout):
   if not self.frames:raise TimeoutError()
   return json.dumps(self.frames.pop(0))
-with LinuxReadReplay(root/'claims') as replay:
+with replay_context as replay:
  settings=PersonalSessionSettings(root,device,marker_exists=replay.contains,marker_claim=replay.claim)
  socket=Socket()
- run_session(target='yfc-vps',device_id=device,bearer='brc_dev_'+'b'*64,
-  tools=TOOLS+[CONFIG_SCHEMA,CONFIG_SET_SCHEMA,CONFIG_IDLE_SCHEMA,CONFIG_RESULT_SCHEMA],connector=lambda *_a,**_k:socket,
+ run_session(target='windows' if windows else 'yfc-vps',device_id=device,bearer='brc_dev_'+'b'*64,
+  tools=TOOLS+[CONFIG_SCHEMA,CONFIG_SET_SCHEMA,CONFIG_IDLE_SCHEMA,CONFIG_RESULT_SCHEMA,CONFIG_REQUEST_SCHEMA],connector=lambda *_a,**_k:socket,
   dispatch=lambda *_:{'content':[]},is_active=lambda:True,claim_call=replay.claim,
   config_roots=('/workspace',),config_original_roots=('/fixture',),session_settings=settings)
  print(json.dumps(socket.sent[-1]['result']))
@@ -60,12 +68,15 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
 (async()=>{
  const root=process.argv[2],python=process.argv[3],source=process.argv[4];
  const api=await import(pathToFileURL(root+'/operations.ts').href);
- const id='h454-linux-personal-yfc-'+'a'.repeat(32),name='H454 YFC VPS personal Commander';
- const grant={device_id:id,user_id:'owner',token_hash:'synthetic-hash',name,platform:'linux',paused:0};
- const dev={ownerId:'owner',info:{deviceId:id,name,platform:'linux',arch:'x64'},
+ const windows=process.platform==='win32';
+ const id=(windows?'h454-win-personal-':'h454-linux-personal-yfc-')+'a'.repeat(32);
+ const name=windows?'H454 Windows personal Commander':'H454 YFC VPS personal Commander';
+ const platform=windows?'win32':'linux';
+ const grant={device_id:id,user_id:'owner',token_hash:'synthetic-hash',name,platform,paused:0};
+ const dev={ownerId:'owner',info:{deviceId:id,name,platform,arch:'x64'},
   socket:{hermesAuthTokenHash:'synthetic-hash'},tools:[{name:'hermes_inspect_personal_config'},
    {name:'hermes_configure_personal_session'},{name:'hermes_configure_personal_idle_timeout'},
-   {name:'hermes_configure_personal_result_limit'}]};
+   {name:'hermes_configure_personal_result_limit'},{name:'hermes_configure_personal_request_limit'}]};
  const logs=[],store={getDevice:()=>grant,audit:value=>logs.push(value)},ctx={userId:'owner',clientId:'fixture'};
  let calls=0,lose=false,connected=true,disconnectAfterRead=false;
  const hub={resolveDefault:()=>id,get:()=>connected?dev:undefined,call:async(_id,tool,args)=>{
@@ -76,7 +87,7 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
   assert.equal(proc.status,0,proc.stderr);
   const result=JSON.parse(proc.stdout);
   if(lose && (tool==='hermes_configure_personal_session' || tool==='hermes_configure_personal_idle_timeout' ||
-   tool==='hermes_configure_personal_result_limit')){lose=false;throw Error('synthetic lost reply')}
+   tool==='hermes_configure_personal_result_limit' || tool==='hermes_configure_personal_request_limit')){lose=false;throw Error('synthetic lost reply')}
   if(disconnectAfterRead && tool==='hermes_inspect_personal_config'){disconnectAfterRead=false;connected=false}
   return result;
  }};
@@ -86,6 +97,8 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
  const idle=(version,value)=>api.updatePersonalConfig({deviceId:id,key:'idle_receive_timeout_seconds',
   expected_revision:version,value},hub,store,ctx);
  const resultLimit=(version,value)=>api.updatePersonalConfig({deviceId:id,key:'max_tool_result_bytes',
+  expected_revision:version,value},hub,store,ctx);
+ const requestLimit=(version,value)=>api.updatePersonalConfig({deviceId:id,key:'max_tool_request_bytes',
   expected_revision:version,value},hub,store,ctx);
  let state=await read();assert.equal(state.worker_session_settings.revision,0);
  assert.equal(state.worker_transport_limits.max_calls_per_connection,64);
@@ -121,6 +134,16 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
  const resultRestore=await resultLimit(1,1048576);assert.equal(resultRestore.status,'changed');
  state=await read();assert.equal(state.active_max_tool_result_bytes,1048576);
  assert.equal(state.worker_result_session_settings.previous_max_tool_result_bytes,8192);
+ lose=true;const requestLost=await requestLimit(0,8192);
+ assert.equal(requestLost.status,'unknown');assert.equal(requestLost.do_not_retry,true);
+ state=await read();assert.equal(state.worker_request_session_settings.revision,1);
+ assert.equal(state.worker_request_session_settings.previous_max_tool_request_bytes,1048576);
+ assert.equal(state.active_max_tool_request_bytes,8192);
+ const staleRequest=await requestLimit(0,8192);assert.equal(staleRequest.status,'unknown');
+ assert.equal(staleRequest.device_reported_reason,'settings_revision_changed');
+ const requestRestore=await requestLimit(1,1048576);assert.equal(requestRestore.status,'changed');
+ state=await read();assert.equal(state.active_max_tool_request_bytes,1048576);
+ assert.equal(state.worker_request_session_settings.previous_max_tool_request_bytes,8192);
  const narrow=await change(2,1);assert.equal(narrow.status,'changed');
  disconnectAfterRead=true;state=await read();
  assert.equal(state.status,'ok');assert.equal(state.worker_transport_limits.max_calls_per_connection,1);

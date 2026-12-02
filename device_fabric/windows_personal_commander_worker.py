@@ -14,7 +14,7 @@ from device_fabric import windows_personal_commander_config as config
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe, PersonalPipeDenied
 from device_fabric.windows_personal_commander_transport import (
-    CONFIG_IDLE_SCHEMA, CONFIG_RESULT_SCHEMA, CONFIG_SCHEMA, CONFIG_SET_SCHEMA, LOCAL_LIMITS_TOOL,
+    CONFIG_IDLE_SCHEMA, CONFIG_REQUEST_SCHEMA, CONFIG_RESULT_SCHEMA, CONFIG_SCHEMA, CONFIG_SET_SCHEMA, LOCAL_LIMITS_TOOL,
     PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
 )
 from device_fabric.windows_personal_terminal_sessions import TOOLS as TERMINAL_TOOLS
@@ -127,7 +127,10 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                        and callable(getattr(session_settings, 'set_idle', None)) else [])
                     + ([CONFIG_RESULT_SCHEMA] if session_settings is not None
                        and callable(getattr(session_settings, 'read_result', None))
-                       and callable(getattr(session_settings, 'set_result', None)) else []),
+                       and callable(getattr(session_settings, 'set_result', None)) else [])
+                    + ([CONFIG_REQUEST_SCHEMA] if session_settings is not None
+                       and callable(getattr(session_settings, 'read_request', None))
+                       and callable(getattr(session_settings, 'set_request', None)) else []),
                     connector=connector, dispatch=dispatch,
                     is_active=lambda: isolation_verified() is True and status() is True,
                     claim_call=claim_call,

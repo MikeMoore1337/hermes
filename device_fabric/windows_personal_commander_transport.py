@@ -37,6 +37,7 @@ CONFIG_TOOL = "hermes_inspect_personal_config"
 CONFIG_SET_TOOL = "hermes_configure_personal_session"
 CONFIG_IDLE_TOOL = "hermes_configure_personal_idle_timeout"
 CONFIG_RESULT_TOOL = "hermes_configure_personal_result_limit"
+CONFIG_REQUEST_TOOL = "hermes_configure_personal_request_limit"
 LOCAL_LIMITS_TOOL = "hermes_local_limits"
 CONFIG_SCHEMA = {"name": CONFIG_TOOL,
                  "description": "Internal read of this worker's declared local scope.",
@@ -59,6 +60,12 @@ CONFIG_RESULT_SCHEMA = {"name": CONFIG_RESULT_TOOL,
                             "expected_revision": {"type": "integer", "minimum": 0},
                             "value": {"type": "integer", "minimum": 8192, "maximum": MAX_FRAME}},
                             "required": ["expected_revision", "value"], "additionalProperties": False}}
+CONFIG_REQUEST_SCHEMA = {"name": CONFIG_REQUEST_TOOL,
+                         "description": "Internal versioned change of the bounded tool argument size.",
+                         "inputSchema": {"type": "object", "properties": {
+                             "expected_revision": {"type": "integer", "minimum": 0},
+                             "value": {"type": "integer", "minimum": 8192, "maximum": MAX_FRAME}},
+                             "required": ["expected_revision", "value"], "additionalProperties": False}}
 RECOVERY_TOOL = "hermes_get_cached_result"
 RECOVERY_SCHEMA = {"name": RECOVERY_TOOL,
                    "description": "Internal owner-bound read of a recent operation result; never re-executes it.",
@@ -232,6 +239,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 allowed_tool_sets += tuple(group | {CONFIG_IDLE_TOOL} for group in with_config)
             if callable(getattr(session_settings, 'read_result', None)) and callable(getattr(session_settings, 'set_result', None)):
                 allowed_tool_sets += tuple(group | {CONFIG_RESULT_TOOL} for group in allowed_tool_sets if CONFIG_SET_TOOL in group)
+            if callable(getattr(session_settings, 'read_request', None)) and callable(getattr(session_settings, 'set_request', None)):
+                allowed_tool_sets += tuple(group | {CONFIG_REQUEST_TOOL} for group in allowed_tool_sets if CONFIG_SET_TOOL in group)
         if config_limits is not None and (config_roots is None or not callable(config_limits)):
             raise ValueError()
         if config_release_sha is not None and (config_roots is None or type(config_release_sha) is not str or
@@ -254,6 +263,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
         active_calls = MAX_CALLS
         active_idle = IDLE_RECEIVE_SECONDS
         active_result = MAX_FRAME
+        active_request = MAX_FRAME
         if session_settings is not None:
             configured = session_settings.read()
             if (type(configured) is not dict or set(configured) != {'revision', 'max_calls_per_connection',
@@ -267,7 +277,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     (configured['revision'] == 0) != (configured['previous_max_calls_per_connection'] is None)):
                 raise ValueError()
             active_calls = configured['max_calls_per_connection']
-            if CONFIG_IDLE_TOOL in {tool['name'] for tool in tools}:
+            if callable(getattr(session_settings, 'read_idle', None)):
                 idle = session_settings.read_idle()
                 if (type(idle) is not dict or set(idle) != {'revision', 'idle_receive_timeout_seconds',
                         'previous_idle_receive_timeout_seconds'} or type(idle['revision']) is not int or
@@ -280,7 +290,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                         (idle['revision'] == 0) != (idle['previous_idle_receive_timeout_seconds'] is None)):
                     raise ValueError()
                 active_idle = idle['idle_receive_timeout_seconds']
-            if CONFIG_RESULT_TOOL in {tool['name'] for tool in tools}:
+            if callable(getattr(session_settings, 'read_result', None)):
                 limit = session_settings.read_result()
                 if (type(limit) is not dict or set(limit) != {'revision', 'max_tool_result_bytes',
                         'previous_max_tool_result_bytes'} or type(limit['revision']) is not int or
@@ -292,6 +302,18 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                         (limit['revision'] == 0) != (limit['previous_max_tool_result_bytes'] is None)):
                     raise ValueError()
                 active_result = limit['max_tool_result_bytes']
+            if callable(getattr(session_settings, 'read_request', None)):
+                limit = session_settings.read_request()
+                if (type(limit) is not dict or set(limit) != {'revision', 'max_tool_request_bytes',
+                        'previous_max_tool_request_bytes'} or type(limit['revision']) is not int or
+                        not 0 <= limit['revision'] <= 2**53 - 1 or type(limit['max_tool_request_bytes']) is not int or
+                        not 8192 <= limit['max_tool_request_bytes'] <= MAX_FRAME or
+                        (limit['previous_max_tool_request_bytes'] is not None and
+                         (type(limit['previous_max_tool_request_bytes']) is not int or
+                          not 8192 <= limit['previous_max_tool_request_bytes'] <= MAX_FRAME)) or
+                        (limit['revision'] == 0) != (limit['previous_max_tool_request_bytes'] is None)):
+                    raise ValueError()
+                active_request = limit['max_tool_request_bytes']
         greeting = {"type": "hello", "protocol": 1, "device": {"deviceId": device_id,
             "name": device_name, "platform": system, "arch": arch, "hostname": hostname,
             "agentVersion": "2.0.2", "coreVersion": "hermes-personal-1"}, "tools": tools}
@@ -347,7 +369,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                             'roots': [{'access_path': access, 'original_path': original}
                                       for access, original in zip(config_roots, config_original_roots)],
                             'operations': sorted(tool['name'] for tool in tools
-                                                 if tool['name'] not in (CONFIG_TOOL, CONFIG_SET_TOOL, CONFIG_IDLE_TOOL, CONFIG_RESULT_TOOL, RECOVERY_TOOL)),
+                                                 if tool['name'] not in (CONFIG_TOOL, CONFIG_SET_TOOL, CONFIG_IDLE_TOOL, CONFIG_RESULT_TOOL, CONFIG_REQUEST_TOOL, RECOVERY_TOOL)),
                             'transport_limits': {'max_message_bytes': MAX_FRAME,
                                                  'max_calls_per_connection': active_calls,
                                                  'idle_receive_timeout_seconds': active_idle}}
@@ -358,6 +380,9 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                         if CONFIG_RESULT_TOOL in {tool['name'] for tool in tools}:
                             body['result_session_settings'] = session_settings.read_result()
                             body['active_max_tool_result_bytes'] = active_result
+                        if CONFIG_REQUEST_TOOL in {tool['name'] for tool in tools}:
+                            body['request_session_settings'] = session_settings.read_request()
+                            body['active_max_tool_request_bytes'] = active_request
                     if config_release_sha is not None:
                         body['configured_release_sha'] = config_release_sha
                     if config_bundle_sha256 is not None:
@@ -460,6 +485,31 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     except Exception:
                         body = {'status':'unknown', 'reason':'settings_write_unknown_do_not_retry'}
                         result = {'isError':True, 'content':[{'type':'text','text':json.dumps(body, separators=(',', ':'))}]}
+                elif name == CONFIG_REQUEST_TOOL:
+                    if (session_settings is None or set(args) != {'expected_revision', 'value'} or
+                            type(args['expected_revision']) is not int or not 0 <= args['expected_revision'] < 2**53 - 1 or
+                            type(args['value']) is not int or not 8192 <= args['value'] <= MAX_FRAME):
+                        raise ValueError()
+                    from device_fabric.personal_session_settings import SettingsConflict
+                    settings_reload = True
+                    try:
+                        changed = session_settings.set_request(expected_revision=args['expected_revision'],
+                                                               value=args['value'], request_id=ident)
+                        if (type(changed) is not dict or set(changed) != {'revision', 'max_tool_request_bytes',
+                                'previous_max_tool_request_bytes'} or changed['revision'] != args['expected_revision'] + 1 or
+                                changed['max_tool_request_bytes'] != args['value'] or
+                                type(changed['previous_max_tool_request_bytes']) is not int or
+                                not 8192 <= changed['previous_max_tool_request_bytes'] <= MAX_FRAME):
+                            raise ValueError()
+                        body = {'status':'changed', **changed, 'active_max_tool_request_bytes':active_request,
+                                'applies_after_reconnect':True}
+                        result = {'content':[{'type':'text','text':json.dumps(body, separators=(',', ':'))}]}
+                    except SettingsConflict:
+                        body = {'status':'conflict', 'reason':'settings_revision_changed'}
+                        result = {'isError':True, 'content':[{'type':'text','text':json.dumps(body, separators=(',', ':'))}]}
+                    except Exception:
+                        body = {'status':'unknown', 'reason':'settings_write_unknown_do_not_retry'}
+                        result = {'isError':True, 'content':[{'type':'text','text':json.dumps(body, separators=(',', ':'))}]}
                 elif name == RECOVERY_TOOL:
                     if (result_cache is None or set(args) != {'operationId'} or
                             type(args.get('operationId')) is not str or OPERATION_ID.fullmatch(args['operationId']) is None):
@@ -468,14 +518,20 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     body = {'status': 'found', 'result': recovered} if recovered is not None else {'status': 'unavailable'}
                     result = {'content': [{'type': 'text', 'text': json.dumps(body, ensure_ascii=True, separators=(',', ':'))}]}
                 else:
-                    result = dispatch(name, args)
+                    request_bytes = len(json.dumps(args, ensure_ascii=False, separators=(',', ':'),
+                                                   allow_nan=False).encode('utf-8', errors='backslashreplace'))
+                    if request_bytes > active_request:
+                        result = {'isError':True, 'content':[{'type':'text',
+                                  'text':'HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH'}]}
+                    else:
+                        result = dispatch(name, args)
                 if type(result) is not dict or type(result.get("content")) is not list:
                     raise ValueError()
                 raw = json.dumps({"type": "result", "id": ident, "result": result},
                                  separators=(",", ":"), ensure_ascii=True, allow_nan=False)
                 if bearer in raw:
                     raise ValueError()
-                if name not in (CONFIG_TOOL, CONFIG_SET_TOOL, CONFIG_IDLE_TOOL, CONFIG_RESULT_TOOL) and len(raw.encode('ascii')) > active_result:
+                if name not in (CONFIG_TOOL, CONFIG_SET_TOOL, CONFIG_IDLE_TOOL, CONFIG_RESULT_TOOL, CONFIG_REQUEST_TOOL) and len(raw.encode('ascii')) > active_result:
                     result = {'isError':True, 'content':[{'type':'text',
                               'text':'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY'},
                               {'type':'text','text':'HERMES_TOOL_RESULT_SIZE_LIMIT_EXCEEDED'}]}
@@ -483,7 +539,7 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 if len(raw.encode('ascii')) > MAX_FRAME:
                     raise ValueError()
                 client = message.get('client')
-                if (result_cache is not None and name not in (RECOVERY_TOOL, CONFIG_TOOL, CONFIG_SET_TOOL, CONFIG_IDLE_TOOL, CONFIG_RESULT_TOOL) and type(client) is dict
+                if (result_cache is not None and name not in (RECOVERY_TOOL, CONFIG_TOOL, CONFIG_SET_TOOL, CONFIG_IDLE_TOOL, CONFIG_RESULT_TOOL, CONFIG_REQUEST_TOOL) and type(client) is dict
                         and client.get('version') == RECOVERABLE_CALL_VERSION):
                     result_cache.record(ident, result)
                 _active(is_active)

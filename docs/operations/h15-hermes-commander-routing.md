@@ -102,12 +102,13 @@ size limits, a lifetime call quota, process execution timeouts, or OS CPU and
 memory ceilings. Older workers report these values as `NO_DATA`.
 Deploy a relay that accepts these optional fields before a worker that sends
 them; an older strict relay may refuse the configuration snapshot.
-The source candidate exposes `set_config_value` for four independent settings:
+The source candidate exposes `set_config_value` for five independent settings:
 `max_calls_per_connection` from 1 to 64, and `idle_receive_timeout_seconds`
-from 5 to 50, `max_tool_result_bytes` from 8192 to 1048576, and the relay's
+from 5 to 50, `max_tool_result_bytes` and `max_tool_request_bytes` from 8192 to 1048576, and the relay's
 `max_running_recoverable_calls` from 1 to 4. Read the
 corresponding `worker_session_settings.revision`,
-`worker_idle_session_settings.revision`, `worker_result_session_settings.revision`
+`worker_idle_session_settings.revision`, `worker_result_session_settings.revision`,
+`worker_request_session_settings.revision`
 or `relay_operation_settings.revision`
 with `get_config`, then provide it as `expected_revision` with the desired value.
 Each setting has its own revision; the snapshots are not an atomic combined observation.
@@ -127,8 +128,17 @@ The worker persists
 the other settings in its owner-protected state, then requests
 a new connection. The returned active value describes the old connection; use
 a later `get_config` to observe the new connection. These are a per-connection
-call limit, receive idle timeout and serialized result-frame bound, not a
+call limit, receive idle timeout, serialized result-frame bound and compact
+UTF-8 JSON tool-argument bound, not a
 lifetime quota, request execution timeout, file-size limit or OS resource boundary.
+The argument limit is checked before invoking the device tool, after claiming
+the call ID. Oversized calls return `HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH`
+and are not dispatched; command processes and prior file contents are governed
+separately. Internal configuration and recovery requests remain usable.
+When a compatible settings store exists, the worker enforces its saved idle,
+result and argument limits even if a mixed-version caller omits their optional
+configuration tools. In that case the omitted setting may not be visible or
+editable through that session.
 The result bound includes the JSON envelope and escaped output bytes; internal
 configuration replies remain available for recovery. Oversized results are
 replaced with `H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY` and
@@ -149,11 +159,11 @@ marker is not recreated, because that would silently reset a previous limit.
 The private state directory is a trusted host boundary. Database files with
 reparse points or multiple hard links are refused; this does not prove safety
 against an independently privileged process racing path or link changes.
-The worker migrates the settings database from schema v1 or v2 to v3 in one
+The worker migrates the settings database from schema v1, v2 or v3 to v4 in one
 transaction after validating the prior schema. It preserves existing limits,
 initializes the idle timeout to 50 seconds when upgrading v1, and initializes
-the result limit to the prior 1048576-byte frame bound. The preceding v1 and v2
-workers reject v3, so rolling back without a proven compatible recovery
+the result and argument limits to the prior 1048576-byte transport bound. The preceding v1, v2 and v3
+workers reject v4, so rolling back without a proven compatible recovery
 procedure is unavailable. A still older
 worker that does not read the settings store can silently restore its built-in
 64-call limit, 50-second idle timeout and larger result bound. Verify and preserve the settings and replay journals together,

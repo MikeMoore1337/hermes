@@ -51,7 +51,7 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         def bounded_stat(path, *args, **kwargs):
             result = real_stat(path, *args, **kwargs)
             if path.name == 'hermes-operations.template.ts':
-                return SimpleNamespace(st_mode=result.st_mode, st_size=48 * 1024 + 1)
+                return SimpleNamespace(st_mode=result.st_mode, st_size=52 * 1024 + 1)
             return result
         with patch.object(Path, 'stat', bounded_stat):
             with self.assertRaisesRegex(AuditError, 'unsafe_operation_template'):
