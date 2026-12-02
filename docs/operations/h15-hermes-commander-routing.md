@@ -135,6 +135,9 @@ The argument limit is checked before invoking the device tool, after claiming
 the call ID. Oversized calls return `HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH`
 and are not dispatched; command processes and prior file contents are governed
 separately. Internal configuration and recovery requests remain usable.
+Arguments that cannot be serialized as finite JSON are refused before dispatch
+with `HERMES_TOOL_REQUEST_INVALID_BEFORE_DISPATCH`; their claimed call ID is
+not reusable.
 When a compatible settings store exists, the worker enforces its saved idle,
 result and argument limits even if a mixed-version caller omits their optional
 configuration tools. In that case the omitted setting may not be visible or

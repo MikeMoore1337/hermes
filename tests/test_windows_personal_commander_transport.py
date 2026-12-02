@@ -243,6 +243,41 @@ class PersonalTransportTests(unittest.TestCase):
                 transport.run_session(connector=lambda *_a,**_k:duplicate,**common)
             self.assertEqual(len(calls),3)
 
+    def test_overflowed_json_number_is_refused_and_result_is_recoverable(self):
+        class RawSocket(Socket):
+            def recv(self, *, timeout):
+                if self.frames and isinstance(self.frames[0], str):
+                    return self.frames.pop(0)
+                return super().recv(timeout=timeout)
+
+        with tempfile.TemporaryDirectory(prefix='h1063-request-number-') as temporary:
+            _, replay = make_settings(Path(temporary).resolve())
+            cache = transport.PersonalResultCache()
+            self.addCleanup(cache.close)
+            operation = '550e8400-e29b-41d4-a716-446655440030'
+            raw = ('{"type":"call","id":"' + operation + '","tool":"write_file",'
+                   '"args":{"value":1e309},"client":{"version":' +
+                   json.dumps(transport.RECOVERABLE_CALL_VERSION) + '}}')
+            socket = RawSocket([WELCOME, raw,
+                {'type':'call','id':'recover-number','tool':transport.RECOVERY_TOOL,
+                 'args':{'operationId':operation}},
+                {'type':'call','id':'valid-after-number','tool':'write_file','args':{'value':1}}])
+            calls = []
+            common = dict(device_id=DEVICE, bearer=TOKEN, tools=TOOLS+[transport.RECOVERY_SCHEMA],
+                dispatch=lambda name,args:calls.append((name,args)) or {'content':[]},
+                is_active=lambda:True, claim_call=replay.claim, result_cache=cache)
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:socket,**common),'idle_timeout')
+            result = socket.sent[1]['result']
+            self.assertTrue(result['isError'])
+            self.assertEqual(result['content'][0]['text'],'HERMES_TOOL_REQUEST_INVALID_BEFORE_DISPATCH')
+            self.assertEqual(json.loads(socket.sent[2]['result']['content'][0]['text'])['result'],result)
+            self.assertEqual(calls,[('write_file',{'value':1})])
+            self.assertTrue(replay.contains(operation))
+            duplicate = Socket([WELCOME,{'type':'call','id':operation,'tool':'write_file','args':{}}])
+            with self.assertRaises(transport.PersonalTransportDenied):
+                transport.run_session(connector=lambda *_a,**_k:duplicate,**common)
+            self.assertEqual(calls,[('write_file',{'value':1})])
+
     def test_request_limit_is_shared_by_both_linux_personal_targets(self):
         for target in ('hermes-vps','yfc-vps'):
             with self.subTest(target=target), tempfile.TemporaryDirectory(prefix='h1063-request-linux-') as temporary:

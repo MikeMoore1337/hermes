@@ -518,13 +518,18 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     body = {'status': 'found', 'result': recovered} if recovered is not None else {'status': 'unavailable'}
                     result = {'content': [{'type': 'text', 'text': json.dumps(body, ensure_ascii=True, separators=(',', ':'))}]}
                 else:
-                    request_bytes = len(json.dumps(args, ensure_ascii=False, separators=(',', ':'),
-                                                   allow_nan=False).encode('utf-8', errors='backslashreplace'))
-                    if request_bytes > active_request:
+                    try:
+                        request_bytes = len(json.dumps(args, ensure_ascii=False, separators=(',', ':'),
+                                                       allow_nan=False).encode('utf-8', errors='backslashreplace'))
+                    except (ValueError, OverflowError, TypeError, UnicodeError):
                         result = {'isError':True, 'content':[{'type':'text',
-                                  'text':'HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH'}]}
+                                  'text':'HERMES_TOOL_REQUEST_INVALID_BEFORE_DISPATCH'}]}
                     else:
-                        result = dispatch(name, args)
+                        if request_bytes > active_request:
+                            result = {'isError':True, 'content':[{'type':'text',
+                                      'text':'HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH'}]}
+                        else:
+                            result = dispatch(name, args)
                 if type(result) is not dict or type(result.get("content")) is not list:
                     raise ValueError()
                 raw = json.dumps({"type": "result", "id": ident, "result": result},
