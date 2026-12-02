@@ -78,7 +78,7 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
     if (!grant.paused) return {status:'owner_action_required',...guidance,
       action:'In the existing authenticated admin page, select this device and choose Pause. Then call shutdown again to check the grant.',
       approval:'not_observed'};
-    let transport='unavailable', changed=false;
+    let transport='unavailable', changed=false, audit='not_required';
     try {
       if (hub) {
         const live=hub.get(input.deviceId);
@@ -94,16 +94,39 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
           else if (socket.readyState === 3) transport='socket_closed_observed';
           else if (socket.readyState === 2) transport='disconnect_pending';
           else if ((socket.readyState === 0 || socket.readyState === 1) && typeof socket.terminate === 'function') {
-            socket.terminate(); changed=true; transport='disconnect_requested';
+            try {
+              store.audit({ts:Date.now(),user_id:userId,device_id:input.deviceId,client:null,
+                tool:'shutdown_request',args_hash:null,ok:1,ms:null,error:null});
+              audit='intent_recorded';
+            } catch { audit='unavailable'; }
+            if (audit !== 'intent_recorded') transport='audit_unavailable';
+            else {
+              const verified=store.getDevice(input.deviceId), latest=hub.get(input.deviceId);
+              if (!verified || verified.device_id !== input.deviceId || verified.user_id !== userId ||
+                  verified.token_hash !== grant.token_hash || (verified.paused !== 1 && verified.paused !== true) ||
+                  !latest || latest.ownerId !== userId || latest.info?.deviceId !== input.deviceId || latest.socket !== socket ||
+                  socket.hermesAuthTokenHash !== verified.token_hash)
+                transport='identity_or_grant_unverified';
+              else if (socket.readyState === 3) transport='socket_closed_observed';
+              else if (socket.readyState === 2) transport='disconnect_pending';
+              else if (socket.readyState === 0 || socket.readyState === 1) {
+                socket.terminate(); changed=true; transport='disconnect_requested';
+              } else transport='socket_state_unverified';
+            }
           } else transport='socket_state_unverified';
         }
       }
     } catch { transport='disconnect_request_failed'; }
     const disconnected=transport === 'no_live_socket_observed' || transport === 'socket_closed_observed';
     return {status:disconnected ? 'access_disabled' : 'disconnect_unconfirmed',...guidance,
-      changed_by_tool:changed,transport,grant_state:'paused',
+      changed_by_tool:changed,transport,grant_state:'paused',audit,
+      audit_scope:'disconnect_intent_only_not_confirmed_closure',
       confirmation:'current_grant_state_not_proof_of_who_pressed_pause',
-      ...(disconnected ? {} : {action:'Call shutdown again to check whether the connection closed; do not retry an uncertain running operation.'}),
+      ...(disconnected ? {} : {action:transport === 'audit_unavailable'
+        ? 'Restore local audit availability before requesting disconnection.'
+        : transport === 'disconnect_request_failed'
+          ? 'Inspect device and relay status before requesting another disconnect; do not retry an uncertain running operation.'
+          : 'Call shutdown again to check whether the connection closed; do not retry an uncertain running operation.'}),
       recovery:'The owner can choose Resume for this device in the existing authenticated admin page.'};
   }
   if (name === 'search_remote_support') {

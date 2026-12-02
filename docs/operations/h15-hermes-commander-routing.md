@@ -190,6 +190,9 @@ ID and asks the owner to use Pause on the existing authenticated `/admin` page;
 it does not interpret a client argument as approval and does not change the
 grant itself. Once the grant is paused, the tool checks the live device ID,
 owner and socket-bound grant before requesting that socket be terminated. It
+records `shutdown_request` in the local audit before that request and rechecks
+the grant and socket afterward; if audit is unavailable it does not request
+disconnection. The audit entry records intent, not confirmed closure. It
 reports `disconnect_unconfirmed` until the socket is observed closed or absent;
 `access_disabled` means the grant was paused and no open socket was observed
 at that moment, not a guarantee against a later state change. Already running

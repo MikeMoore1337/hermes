@@ -35,7 +35,7 @@ const ID = /^[A-Za-z0-9_-]{8,128}$/;
 const PROJECT_NAME = /^[a-z][a-z0-9-]{1,79}$/;
 export const RECENT_CALLS_TOOL = {
   name: 'get_recent_tool_calls',
-  description: 'Read up to 100 recent relay audit entries and recoverable operation metadata for your currently owned devices. New recoverable calls can include a verified operation ID; older audit entries have none. Arguments and results are excluded.',
+  description: 'Read up to 100 recent relay audit entries and recoverable operation metadata for your currently owned devices. New recoverable calls can include a verified operation ID; older audit entries have none. A shutdown_request entry records intent, not confirmed disconnection. Arguments and results are excluded.',
   inputSchema: { type: 'object', properties: {
     deviceId: { type: 'string', minLength: 1, maxLength: 128 },
     limit: { type: 'integer', minimum: 1, maximum: 100 },
@@ -47,7 +47,7 @@ type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: numb
   ms: number | null; error: string | null };
 type AuditReader = { recentAudit(userId: string, limit?: number): AuditEntry[];
   getDevice(id: string): { user_id: string; paused?: number | boolean; token_hash?: string } | undefined };
-const AUDIT_TOOLS = new Set(['get_config', 'set_config_value', 'start_process', 'read_process_output', 'interact_with_process',
+const AUDIT_TOOLS = new Set(['get_config', 'set_config_value', 'shutdown_request', 'start_process', 'read_process_output', 'interact_with_process',
   'force_terminate', 'list_sessions', 'list_processes', 'kill_process', 'read_file',
   'read_multiple_files', 'write_file', 'write_pdf', 'create_directory', 'list_directory',
   'move_file', 'get_file_info', 'edit_block', 'start_search', 'get_more_search_results',

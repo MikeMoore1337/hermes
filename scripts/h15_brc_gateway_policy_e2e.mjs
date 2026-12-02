@@ -805,8 +805,10 @@ shutdownHub.devices.set('fixture-device',{ownerId:'owner',info:{deviceId:'fixtur
   socket:shutdownSocket,tools:[],lastSeen:Date.now()});
 shutdownSocket.on('close',()=>shutdownHub.devices.delete('fixture-device'));
 let syntheticPaused=false;
+const shutdownAudit=[];
 const shutdownStore={getDevice:id=>id==='fixture-device' ?
-  {device_id:id,user_id:'owner',token_hash:'fixture-hash',paused:syntheticPaused} : undefined};
+  {device_id:id,user_id:'owner',token_hash:'fixture-hash',paused:syntheticPaused} : undefined,
+  audit:row=>shutdownAudit.push(row)};
 const checkShutdown=()=>supportAction('shutdown',{deviceId:'fixture-device'},shutdownStore,'owner',[],shutdownHub);
 try {
   if (checkShutdown().status!=='owner_action_required' || shutdownSocket.readyState!==WebSocket.OPEN)
@@ -814,7 +816,8 @@ try {
   syntheticPaused=true;
   const closed=once(shutdownClient,'close');
   const requested=checkShutdown();
-  if (requested.status!=='disconnect_unconfirmed' || requested.transport!=='disconnect_requested')
+  if (requested.status!=='disconnect_unconfirmed' || requested.transport!=='disconnect_requested' ||
+      requested.audit!=='intent_recorded' || shutdownAudit.length!==1 || shutdownAudit[0].tool!=='shutdown_request')
     throw Error('SHUTDOWN_TERMINATION_NOT_REQUESTED');
   await Promise.race([closed,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error('SHUTDOWN_SOCKET_TIMEOUT')),5000);t.unref()})]);
   await new Promise(resolve=>setImmediate(resolve));

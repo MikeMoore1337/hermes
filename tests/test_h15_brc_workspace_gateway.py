@@ -118,8 +118,9 @@ class H15WorkspaceMcpTests(unittest.TestCase):
         module = self.root / 'packages/relay/src/mcp/hermes-support.ts'
         code = r"""
 const assert=require('node:assert/strict'), api=require(process.argv[1]);
-const entries=[]; let paused=0, token='current', liveToken='current', liveOwner='owner', liveId='mine', online=true, terminations=0;
-const store={getDevice:id=>id==='mine'?{device_id:id,user_id:'owner',name:'Synthetic device',paused,token_hash:token}:{device_id:id,user_id:'other'},audit:row=>entries.push(row)};
+const entries=[]; let paused=0, token='current', liveToken='current', liveOwner='owner', liveId='mine', online=true, terminations=0, failAudit=false, afterAudit=()=>{};
+const store={getDevice:id=>id==='mine'?{device_id:id,user_id:'owner',name:'Synthetic device',paused,token_hash:token}:{device_id:id,user_id:'other'},
+ audit:row=>{if(failAudit) throw Error('SYNTHETIC_AUDIT_FAILURE');entries.push(row);afterAudit()}};
 const socket={get hermesAuthTokenHash(){return liveToken},readyState:1,terminate(){terminations++;this.readyState=2}};
 const hub={get:id=>id==='mine' && online?{ownerId:liveOwner,info:{deviceId:liveId},socket}:undefined};
 const shutdown=()=>api.supportAction('shutdown',{deviceId:'mine'},store,'owner',[],hub);
@@ -134,12 +135,19 @@ liveToken='revoked';assert.equal(shutdown().transport,'identity_or_grant_unverif
 liveToken='current';liveOwner='other';assert.equal(shutdown().transport,'identity_or_grant_unverified');assert.equal(terminations,0);
 liveOwner='owner';liveId='different';assert.equal(shutdown().transport,'identity_or_grant_unverified');assert.equal(terminations,0);
 liveId='mine';const terminate=socket.terminate;
+failAudit=true;const noAudit=shutdown();failAudit=false;
+assert.equal(noAudit.transport,'audit_unavailable');assert.equal(noAudit.audit,'unavailable');assert.equal(terminations,0);
+afterAudit=()=>{paused=0};const changedGrant=shutdown();afterAudit=()=>{};paused=1;
+assert.equal(changedGrant.transport,'identity_or_grant_unverified');assert.equal(terminations,0);
 socket.terminate=()=>{throw Error('SECRET_FIXTURE')};
 const failed=shutdown();assert.equal(failed.status,'disconnect_unconfirmed');
 assert.equal(failed.transport,'disconnect_request_failed');assert.ok(!JSON.stringify(failed).includes('SECRET_FIXTURE'));
 socket.terminate=terminate;const pending=shutdown();
 assert.equal(pending.status,'disconnect_unconfirmed');assert.equal(pending.transport,'disconnect_requested');
 assert.equal(pending.changed_by_tool,true);assert.equal(pending.grant_changed_by_tool,false);assert.equal(terminations,1);
+assert.equal(pending.audit,'intent_recorded');assert.equal(pending.audit_scope,'disconnect_intent_only_not_confirmed_closure');
+assert.equal(entries.length,3);assert.ok(entries.every(row=>row.tool==='shutdown_request' && row.device_id==='mine'));
+entries.length=0;
 assert.equal(shutdown().transport,'disconnect_pending');assert.equal(terminations,1);
 socket.readyState=3;const disabled=shutdown();
 assert.equal(disabled.status,'access_disabled');assert.equal(disabled.grant_state,'paused');
@@ -283,6 +291,9 @@ const conflict=api.recentToolCalls({},conflictStore,'owner');
 assert.equal(conflict.entries[0].tool,'set_config_value');
 assert.equal(conflict.entries[0].status,'unknown');
 assert.equal(conflict.entries[0].error_category,'RESULT_UNKNOWN_DO_NOT_RETRY');
+const shutdownAudit={...auditStore,recentAudit:()=>[
+ {device_id:'mine',tool:'shutdown_request',ts:16,ok:1,ms:null,error:null}]};
+assert.equal(api.recentToolCalls({},shutdownAudit,'owner').entries[0].tool,'shutdown_request');
 assert.equal(stats.availability.online,1); assert.equal(stats.availability.uptime,'NO_DATA');
 assert.equal(stats.model_quota,'NOT_MEASURED');
 const connectedAt=Date.now()-5000;
