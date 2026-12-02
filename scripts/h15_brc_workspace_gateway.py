@@ -143,7 +143,7 @@ def apply(root: Path, registry: Path, sha: str = UPSTREAM_SHA) -> dict:
         raise AuditError("unsafe_workspace_template")
     template = template_file.read_text(encoding="utf-8")
     support_file = Path(__file__).resolve().parents[1] / "deploy/h15/hermes-support.template.ts"
-    if support_file.is_symlink() or not support_file.is_file() or support_file.stat().st_size > 16384:
+    if support_file.is_symlink() or not support_file.is_file() or support_file.stat().st_size > 18 * 1024:
         raise AuditError("unsafe_support_template")
     support_code = support_file.read_text(encoding="utf-8")
     if any(support_code.count(marker) != 1 for marker in ("export const SUPPORT_TOOLS", "export function supportAction")):

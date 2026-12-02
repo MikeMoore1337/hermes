@@ -222,6 +222,9 @@ The three local support tools use fixed troubleshooting articles and record
 user-reported support outcomes in the local audit. Recent-call history returns
 the recognized article and bounded outcome without free-form notes; it does not
 independently verify that a reported problem was resolved.
+Searching either `HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH`
+or `HERMES_TOOL_REQUEST_INVALID_BEFORE_DISPATCH` finds guidance for inspecting
+the result for the same operation ID; an unknown outcome must not be retried.
 Outcomes not associated with a device appear in unfiltered owner history, but
 are excluded from per-device counts and device-filtered history.
 An article can include an owner-scoped relay snapshot:

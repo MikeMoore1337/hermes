@@ -58,6 +58,18 @@ class H15WorkspaceMcpTests(unittest.TestCase):
                 apply(self.root, REGISTRY)
         self.assertFalse(self.module.exists())
 
+    def test_oversized_support_template_is_denied_before_write(self):
+        real_stat = Path.stat
+        def bounded_stat(path, *args, **kwargs):
+            result = real_stat(path, *args, **kwargs)
+            if path.name == 'hermes-support.template.ts':
+                return SimpleNamespace(st_mode=result.st_mode, st_size=18 * 1024 + 1)
+            return result
+        with patch.object(Path, 'stat', bounded_stat):
+            with self.assertRaisesRegex(AuditError, 'unsafe_support_template'):
+                apply(self.root, REGISTRY)
+        self.assertFalse(self.module.exists())
+
     def test_oversized_workspace_template_is_denied_before_write(self):
         real_stat = Path.stat
         def bounded_stat(path, *args, **kwargs):
@@ -180,6 +192,19 @@ assert.equal(search.status,'ok'); assert.equal(search.diagnosis,'not_performed')
 assert.ok(search.articles.some(item=>item.articleId==='unknown-result'));
 assert.ok(api.supportAction('search_remote_support',{query:'почему устройство отключилось'},store,'owner')
  .articles.some(item=>item.articleId==='device-offline'));
+assert.ok(api.supportAction('search_remote_support',{query:'operation_synthetic_result'},store,'owner')
+ .articles.some(item=>item.articleId==='unknown-result'));
+for (const query of ['HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH',
+                     'HERMES_TOOL_REQUEST_INVALID_BEFORE_DISPATCH','operation_device_busy']) {
+ const found=api.supportAction('search_remote_support',{query},store,'owner');
+ assert.equal(found.status,'ok');assert.equal(found.diagnosis,'not_performed');
+ assert.ok(found.articles.some(item=>item.articleId===(query==='operation_device_busy'
+   ? 'recoverable-device-busy' : 'request-arguments-refused')));
+}
+const requestHelp=api.supportAction('read_remote_support_article',{articleId:'request-arguments-refused'},store,'owner');
+assert.match(requestHelp.article.action,/same operation ID/);
+assert.match(requestHelp.article.action,/only after confirming the prior result/);
+assert.match(requestHelp.article.action,/Do not retry an unknown outcome/);
 const article=api.supportAction('read_remote_support_article',{articleId:'unknown-result'},store,'owner');
 assert.match(article.article.action,/Do not retry automatically/);
 const observe=(deviceId,online,snapshotPaused)=>api.supportAction('read_remote_support_article',

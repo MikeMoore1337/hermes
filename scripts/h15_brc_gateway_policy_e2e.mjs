@@ -390,6 +390,16 @@ try {
   if (capacityRead.isError || capacityArticle.diagnosis!=='not_performed' ||
       !capacityArticle.article.action.includes('Do not retry') ||
       !capacityArticle.article.action.includes('does not prove')) throw Error('SUPPORT_BUSY_GUIDANCE_INVALID');
+  for (const query of ['HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH',
+                       'HERMES_TOOL_REQUEST_INVALID_BEFORE_DISPATCH']) {
+    const requestSearch=await client.callTool({name:'search_remote_support',arguments:{query}});
+    if (requestSearch.isError || !JSON.parse(requestSearch.content[0].text).articles.some(
+        article=>article.articleId==='request-arguments-refused')) throw Error('SUPPORT_REQUEST_SEARCH_FAILED');
+  }
+  const requestRead=await client.callTool({name:'read_remote_support_article',arguments:{articleId:'request-arguments-refused'}});
+  const requestArticle=JSON.parse(requestRead.content[0].text);
+  if (requestRead.isError || requestArticle.diagnosis!=='not_performed' ||
+      !requestArticle.article.action.includes('Do not retry an unknown outcome')) throw Error('SUPPORT_REQUEST_GUIDANCE_INVALID');
   const normalDeviceList=store.listDevices;
   store.listDevices=()=>{throw Error('synthetic device store unavailable')};
   const offlineArticle=await client.callTool({name:'read_remote_support_article',arguments:{articleId:'unknown-result'}});

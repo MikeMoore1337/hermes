@@ -41,6 +41,11 @@ const SUPPORT_ARTICLES = [
     cause:'A recoverable operation may still be running or have an unknown outcome; other causes are possible.',
     action:'Inspect list_remote_tool_calls and get_tool_result for the same operation ID. Do not retry an uncertain effect. Journal expiry does not prove that the process stopped.',
     runbook:'docs/operations/h15-hermes-commander-routing.md'},
+  {id:'request-arguments-refused', title:'Tool arguments refused before dispatch',
+    keywords:'hermes_tool_request_size_limit_exceeded_before_dispatch hermes_tool_request_invalid_before_dispatch arguments request size json аргументы запрос размер',
+    cause:'The worker rejects an oversized or non-serializable argument object before dispatching that tool call.',
+    action:'Check the exact result for the same operation ID and the active request limit. Correct the arguments; use a new operation ID only after confirming the prior result. Do not retry an unknown outcome.',
+    runbook:'docs/operations/h15-hermes-commander-routing.md'},
 ] as const;
 const SUPPORT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 export const SUPPORT_TOOLS = [
@@ -135,7 +140,8 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
   if (name === 'search_remote_support') {
     if (Object.keys(input).some(k => k !== 'query') || typeof input.query !== 'string' ||
         input.query.length < 1 || input.query.length > 160) return {status:'refused',reason:'invalid_arguments'};
-    const words = input.query.toLowerCase().match(/[\p{L}\p{N}-]{2,64}/gu) ?? [];
+    const tokens = input.query.toLowerCase().match(/[\p{L}\p{N}_-]{2,64}/gu) ?? [];
+    const words = [...new Set(tokens.flatMap(token => [token, ...token.split('_').filter(word => word.length >= 2)]))];
     const articles = SUPPORT_ARTICLES.map(article => ({article, score:words.filter(word =>
       `${article.id} ${article.title.toLowerCase()} ${article.keywords}`.includes(word)).length}))
       .filter(item => item.score > 0).sort((a,b) => b.score-a.score).slice(0,5)
