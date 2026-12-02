@@ -54,7 +54,13 @@ async function rangeEdit() {
 }
 """
 
-FILESYSTEM = """    const info: Record<string, any> = {
+FILESYSTEM = """import fs from "fs/promises";
+    const content = await runWithAbortableTimeout(
+        (signal) => fs.readFile(validPath, { encoding: 'utf8', signal }),
+        READ_OPERATION_TIMEOUT_MS,
+        `Internal read for ${filePath}`
+    );
+    const info: Record<string, any> = {
         created: fileInfo.created ?? fallbackInfo.created,
     };
 
@@ -598,6 +604,15 @@ class BrcHardeningTests(unittest.TestCase):
                  self.process_tools, self.search, self.search_handlers)
         before = {p: p.read_bytes() for p in paths}
         with self.assertRaisesRegex(AuditError, "unreviewed_binary_read_handler"):
+            apply(self.root)
+        self.assertEqual({p: p.read_bytes() for p in paths}, before)
+
+    def test_internal_text_reader_drift_refuses_before_any_source_write(self):
+        self.filesystem.write_text(FILESYSTEM.replace("encoding: 'utf8'", "encoding: 'latin1'"), encoding='utf-8')
+        paths = (self.dispatcher, self.edit, self.filesystem, self.binary, self.terminal, self.types,
+                 self.process_tools, self.search, self.search_handlers)
+        before = {p: p.read_bytes() for p in paths}
+        with self.assertRaisesRegex(AuditError, 'unreviewed_internal_text_read'):
             apply(self.root)
         self.assertEqual({p: p.read_bytes() for p in paths}, before)
 

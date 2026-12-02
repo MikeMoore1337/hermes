@@ -14,6 +14,10 @@ await link('/workspace/binary-link-source.bin','/workspace/binary-hardlink.bin')
 const unicodeBefore=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),
   Buffer.from('\u0441\u0442\u0440\u043e\u043a\u0430 \u043e\u0434\u0438\u043d\r\n\u0441\u0442\u0440\u043e\u043a\u0430 \u0434\u0432\u0430\r\n','utf8')]);
 await writeFile('/workspace/unicode.txt',unicodeBefore);
+const invalidText=Buffer.from([0x61,0x6c,0x70,0x68,0x61,0x20,0xff,0x0d,0x0a]);
+await writeFile('/workspace/invalid-utf8.txt',invalidText);
+const validReplacement=Buffer.from('alpha \ufffd\r\n','utf8');
+await writeFile('/workspace/valid-replacement.txt',validReplacement);
 const requireBundle=createRequire('/opt/commander/bundle/packages/agent/dist/dispatcher.js');
 const excelPath=requireBundle.resolve('exceljs');
 const Excel=requireBundle('exceljs'), JSZip=createRequire(excelPath)('jszip');
@@ -70,6 +74,8 @@ const frames=[{type:'initialize',roots:['/workspace']},call('duplicate','DUP'),
   {type:'call',id:'unicode-page',name:'read_file',args:{path:'/workspace/unicode.txt',offset:1,length:1}},
   {type:'call',id:'unicode-edit',name:'edit_block',args:{file_path:'/workspace/unicode.txt',
     old_string:'\u0441\u0442\u0440\u043e\u043a\u0430 \u0434\u0432\u0430',new_string:'\u0441\u0442\u0440\u043e\u043a\u0430 \u0442\u0440\u0438'}},
+  {type:'call',id:'invalid-text-edit',name:'edit_block',args:{file_path:'/workspace/invalid-utf8.txt',old_string:'alpha',new_string:'beta'}},
+  {type:'call',id:'valid-replacement-edit',name:'edit_block',args:{file_path:'/workspace/valid-replacement.txt',old_string:'alpha',new_string:'beta'}},
   {type:'call',id:'macro-edit',name:'edit_block',args:{file_path:'/workspace/macro.xlsm',range:'Sheet1!A1:A1',content:[['after']]}},
   {type:'call',id:'macro-write',name:'write_file',args:{path:'/workspace/macro.xlsm',mode:'rewrite',content:'[["after"]]'}},
   {type:'call',id:'disguised-edit',name:'edit_block',args:{file_path:'/workspace/disguised.xlsx',range:'Sheet1!A1:A1',content:[['after']]}},
@@ -121,6 +127,11 @@ assert.ok(JSON.stringify(results['unicode-page']).includes('\u0441\u0442\u0440\u
 assert.notEqual(results['unicode-edit'].isError,true);
 assert.deepEqual(await readFile('/workspace/unicode.txt'),Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),
   Buffer.from('\u0441\u0442\u0440\u043e\u043a\u0430 \u043e\u0434\u0438\u043d\r\n\u0441\u0442\u0440\u043e\u043a\u0430 \u0442\u0440\u0438\r\n','utf8')]));
+assert.equal(results['invalid-text-edit'].isError,true);
+assert.match(results['invalid-text-edit'].content[0].text,/HERMES_TEXT_EDIT_ENCODING_UNSUPPORTED/);
+assert.deepEqual(await readFile('/workspace/invalid-utf8.txt'),invalidText);
+assert.notEqual(results['valid-replacement-edit'].isError,true);
+assert.deepEqual(await readFile('/workspace/valid-replacement.txt'),Buffer.from('beta \ufffd\r\n','utf8'));
 for (const id of ['macro-edit','macro-write']) {
   assert.equal(results[id].isError,true);
   assert.equal(results[id].content[0].text,'H454_PERSONAL_EXCEL_FORMAT_UNSUPPORTED');

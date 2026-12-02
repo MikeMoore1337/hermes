@@ -474,6 +474,30 @@ def unknown_birthtime(raw: str) -> str:
     return raw.replace(marker, change + marker, 1)
 
 
+def strict_internal_text_encoding(raw: str) -> str:
+    """Refuse lossy UTF-8 decoding before an edit can rewrite the source."""
+    old = ("    const content = await runWithAbortableTimeout(\n"
+           "        (signal) => fs.readFile(validPath, { encoding: 'utf8', signal }),\n"
+           "        READ_OPERATION_TIMEOUT_MS,\n"
+           "        `Internal read for ${filePath}`\n"
+           "    );")
+    import_anchor = 'import fs from "fs/promises";'
+    if (raw.count(old) != 1 or raw.count(import_anchor) != 1
+            or 'HERMES_TEXT_EDIT_ENCODING_UNSUPPORTED' in raw
+            or 'h1063IsUtf8' in raw):
+        raise AuditError('unreviewed_internal_text_read')
+    new = ("    const bytes = await runWithAbortableTimeout(\n"
+           "        (signal) => fs.readFile(validPath, { signal }),\n"
+           "        READ_OPERATION_TIMEOUT_MS,\n"
+           "        `Internal read for ${filePath}`\n"
+           "    );\n"
+           "    if (!h1063IsUtf8(bytes))\n"
+           "        throw new Error('HERMES_TEXT_EDIT_ENCODING_UNSUPPORTED');\n"
+           "    const content = bytes.toString('utf8');")
+    raw = raw.replace(import_anchor, import_anchor + "\nimport { isUtf8 as h1063IsUtf8 } from 'node:buffer';", 1)
+    return raw.replace(old, new, 1)
+
+
 def safe_termination(manager: str, tools: str) -> tuple[str, str]:
     """Isolate Linux sessions; keep other-platform escalation session-bound."""
     declaration = "const MAX_WAIT_OUTPUT_CHARS = 2 * 1024 * 1024;"
@@ -783,7 +807,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     updated_excel = excel_range_bounds(excel_path.read_text(encoding="utf-8"))
     updated_docx = docx_preserve_raw_part(docx_reject_cross_part_ambiguity(
         docx_validate_edited_xml(docx_path.read_text(encoding="utf-8"))))
-    updated_filesystem = unknown_birthtime(filesystem_path.read_text(encoding="utf-8"))
+    updated_filesystem = strict_internal_text_encoding(unknown_birthtime(filesystem_path.read_text(encoding="utf-8")))
     updated_filesystem_handlers = multiple_read_errors(filesystem_handlers_path.read_text(encoding="utf-8"))
     updated_binary = binary_read_errors(binary_path.read_text(encoding="utf-8"))
     updated_terminal, updated_process_tools = safe_termination(

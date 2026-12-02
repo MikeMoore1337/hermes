@@ -256,6 +256,11 @@ Binary detection remains upstream content-based and older device bundles may
 still return `H454_PERSONAL_UNSUPPORTED_BINARY_READ`. Supported image and
 document handlers remain distinct. These flags do not prove safe concurrent writes or
 atomic replacement against independent writers.
+For text `edit_block`, the patched upstream reader checks that the original
+bytes are valid UTF-8 before any edit write. Non-UTF-8 input is refused
+with `HERMES_TEXT_EDIT_ENCODING_UNSUPPORTED`; valid UTF-8 including a BOM, CRLF
+and an actual replacement character remains valid. This does not prevent an
+independent writer from modifying or replacing the file during the operation.
 
 Personal adapters refuse `write_file` and `edit_block` on `.xls`, `.xlsm`, `.xlsb`,
 `.xltm` and `.xlam`; the pinned sandbox workbook handler also refuses `.xls` and
