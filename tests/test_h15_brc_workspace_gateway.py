@@ -269,8 +269,9 @@ const multiStats=api.usageSnapshot({},multiStore,'owner',[]);
 assert.deepEqual(multiStats.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2},
  {deviceId:'second',total:1,success:1,error:0,unknown:0}]);
 assert.ok(!JSON.stringify(multiStats.calls_by_device).includes('transferred'));
+const lastRelayTouch=Date.now()-4000;
 const selected=api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
- {deviceId:'mine',online:true,paused:false},{deviceId:'second',online:true,paused:false},
+ {deviceId:'mine',online:true,paused:false,lastSeen:lastRelayTouch},{deviceId:'second',online:true,paused:false},
  {deviceId:'transferred',online:true,paused:false}]);
 assert.equal(selected.selected_device,'mine');
 assert.deepEqual(selected.calls,{total:3,success:0,error:1,unknown:2});
@@ -279,10 +280,15 @@ assert.equal(selected.availability.paired,1);assert.equal(selected.availability.
 assert.equal(selected.availability.uptime,'NO_DATA');
 assert.equal(selected.selected_device_observation.state,'connected');
 assert.equal(selected.selected_device_observation.responsiveness,'NOT_VERIFIED');
+assert.equal(selected.selected_device_observation.last_relay_touch_ms,lastRelayTouch);
+for (const lastSeen of [null,-1,1.5,'100',Date.now()+60000])
+ assert.equal(api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
+  {deviceId:'mine',online:true,paused:false,lastSeen}]).selected_device_observation.last_relay_touch_ms,null);
 assert.equal(api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[]).selected_device_observation.state,'NO_DATA');
 const conflictingSelected=api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
  {deviceId:'mine',online:true,paused:false},{deviceId:'mine',online:false,paused:false}]);
 assert.equal(conflictingSelected.selected_device_observation.state,'NO_DATA');
+assert.equal(conflictingSelected.selected_device_observation.last_relay_touch_ms,null);
 assert.equal(conflictingSelected.availability.online,0);
 assert.equal(conflictingSelected.availability.paired,0);
 assert.equal(conflictingSelected.availability.snapshot_omissions,2);

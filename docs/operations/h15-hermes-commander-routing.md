@@ -62,6 +62,10 @@ can hide older operations.
 an optional `deviceId` limits the snapshot and counts to one currently owned device.
 Its selected-device observation is `NO_DATA` for a missing, duplicate or invalid
 snapshot; `connected` never establishes device responsiveness.
+`last_relay_touch_ms` is the latest timestamp saved by the relay for that
+device, or null if absent, invalid or in the future. It can reflect connection
+or a tool response and is not a heartbeat, historical uptime or proof that the
+device is currently responsive.
 this is a connection snapshot, not responsiveness or historical uptime.
 Its per-device call counts cover only currently owned device entries among the
 latest 100 owner audit entries; the sanitized error-category counts have the

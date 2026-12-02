@@ -1,6 +1,6 @@
 /* Hermes #454: relay-native, owner-scoped read-only workspace catalog. */
 type Workspace = { name: string; aliases: string[]; root: string; origin: string; branch: string };
-type Device = { name?: unknown; deviceId?: unknown; platform?: unknown; online?: unknown; paused?: unknown };
+type Device = { name?: unknown; deviceId?: unknown; platform?: unknown; online?: unknown; paused?: unknown; lastSeen?: unknown };
 const DEVICE_NAME = __HERMES_DEVICE_NAME__;
 const PERSONAL_NAME = 'H454 Windows personal Commander';
 const PERSONAL_ID = /^h454-win-personal-[a-f0-9]{32}$/;
@@ -164,6 +164,9 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     state:snapshots.length===1 && owned.length===1
       ? owned[0].paused ? 'paused' : owned[0].online ? 'connected' : 'offline'
       : 'NO_DATA',
+    last_relay_touch_ms:snapshots.length===1 && owned.length===1 &&
+      Number.isSafeInteger(owned[0].lastSeen) && (owned[0].lastSeen as number)>=0 &&
+      (owned[0].lastSeen as number)<=observedAt ? owned[0].lastSeen : null,
     observed_at_ms:observedAt,responsiveness:'NOT_VERIFIED',
   } : undefined;
   return {status:'ok',...(deviceId ? {selected_device:deviceId,selected_device_observation:selectedObservation} : {}),

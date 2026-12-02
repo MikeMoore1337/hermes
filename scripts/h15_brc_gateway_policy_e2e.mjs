@@ -76,7 +76,7 @@ const hub = {
   },
 };
 const validGrant = {device_id: 'd-test', user_id: 'test-owner', name:'fixture-device', token_hash: 'ci-token-hash',
-  paused: false, platform: 'linux/docker'};
+  paused: false, platform: 'linux/docker',last_seen:Date.now()-5000};
 let grant = { ...validGrant };
 const store = {
   getDevice: () => grant,
@@ -353,6 +353,7 @@ try {
       selectedSnapshot.calls.total!==1 || selectedSnapshot.calls_by_device?.[0]?.deviceId!=='d-test' ||
       selectedSnapshot.availability.paired!==1 || selectedSnapshot.availability.uptime!=='NO_DATA' ||
       selectedSnapshot.selected_device_observation?.state!=='connected' ||
+      selectedSnapshot.selected_device_observation?.last_relay_touch_ms!==validGrant.last_seen ||
       selectedSnapshot.selected_device_observation?.responsiveness!=='NOT_VERIFIED')
     throw Error('USAGE_SELECTED_DEVICE_INVALID');
   const foreignStats=await client.callTool({name:'get_usage_stats',arguments:{deviceId:'d-foreign'}});
