@@ -170,27 +170,37 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     model_quota:'NOT_MEASURED'};
 }
 export function viewerIdentity(args:unknown, store:{getUser(id:string):{id:string;username:string}|undefined;
-    getDevice(id:string):{user_id:string;paused?:number|boolean}|undefined}, userId:string,
-    devices:Device[] = []):Record<string,unknown> {
+    getDevice(id:string):{user_id:string;paused?:number|boolean;token_hash?:string}|undefined}, userId:string,
+    devices:Device[] = [], hub?:{get(id:string):{ownerId:string;socket:object}|undefined}):Record<string,unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
     return {status:'refused',reason:'invalid_arguments'};
   const user = store.getUser(userId);
   if (!user || user.id !== userId || typeof user.username !== 'string' || user.username.length > 200)
     return {status:'refused',reason:'identity_unavailable'};
-  const grants:{deviceId:string;name:string;online:boolean;paused:boolean}[]=[];
+  const grants:{deviceId:string;name:string;online:boolean|null;paused:boolean}[]=[];
+  const seen=new Set<string>();
   for (const device of devices) {
     if (typeof device.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(device.deviceId) ||
         typeof device.name !== 'string' || device.name.length > 128 || /[\x00-\x1f]/.test(device.name) ||
-        typeof device.online !== 'boolean' || typeof device.paused !== 'boolean') continue;
+        typeof device.online !== 'boolean' || typeof device.paused !== 'boolean' || seen.has(device.deviceId)) continue;
     const grant=store.getDevice(device.deviceId);
-    if (!grant || grant.user_id !== userId || !!grant.paused !== device.paused) continue;
-    grants.push({deviceId:device.deviceId,name:device.name,online:device.online,paused:device.paused});
+    if (!grant || grant.user_id !== userId ||
+        (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true) ||
+        !!grant.paused !== device.paused) continue;
+    const live=hub?.get(device.deviceId);
+    const socket=live?.socket as {hermesAuthTokenHash?:unknown}|undefined;
+    const verified=!!live && live.ownerId===userId && typeof grant.token_hash==='string' &&
+      !!socket && socket.hermesAuthTokenHash===grant.token_hash;
+    const online=hub ? device.online ? verified ? true : null : live ? null : false : null;
+    seen.add(device.deviceId);
+    grants.push({deviceId:device.deviceId,name:device.name,online,paused:device.paused});
     if (grants.length > 100) break;
   }
   return {status:'ok',user:{id:user.id,username:user.username},
     permissions:'Device grants, relay policy and OS permissions are checked separately per call; effective OS permissions are not verified here.',
     device_grants:grants.slice(0,100),device_grants_truncated:grants.length>100,
-    grant_scope:'registered_devices_not_effective_os_permissions'};
+    grant_scope:'registered_devices_not_effective_os_permissions',
+    connection_scope:'rechecked_relay_snapshot_not_device_responsiveness'};
 }
 export const LIST_WORKSPACES_TOOL = {
   name: 'list_workspaces',

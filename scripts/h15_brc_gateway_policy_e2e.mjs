@@ -362,6 +362,8 @@ try {
   const identityValue=JSON.parse(identity.content[0].text);
   if (identity.isError || identityValue.user.username !== 'fixture-owner' ||
       identityValue.device_grants?.[0]?.deviceId !== 'd-test' ||
+      identityValue.device_grants?.[0]?.online !== true ||
+      identityValue.connection_scope !== 'rechecked_relay_snapshot_not_device_responsiveness' ||
       identityValue.grant_scope !== 'registered_devices_not_effective_os_permissions' ||
       JSON.stringify(identity).includes(syntheticSecret)) throw Error('IDENTITY_DISCLOSURE_INVALID');
   for (const name of ['search_remote_support','read_remote_support_article','report_remote_support_outcome'])

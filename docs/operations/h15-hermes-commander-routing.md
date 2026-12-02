@@ -66,6 +66,9 @@ this is a connection snapshot, not responsiveness or historical uptime.
 Its per-device call counts cover only currently owned device entries among the
 latest 100 owner audit entries; the sanitized error-category counts have the
 same scope. They are not lifetime totals or quota usage.
+`who_am_i` reports an unknown connection as `online: null` if its current
+grant and relay socket cannot be reconciled. A verified relay connection is
+still a snapshot, not proof that the device responds to a command.
 Device availability counts exclude duplicate, transferred and inconsistent
 grant snapshots, including online sockets with a rotated credential, and report
 how many were omitted; they still describe a

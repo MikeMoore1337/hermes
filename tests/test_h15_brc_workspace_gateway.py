@@ -327,6 +327,18 @@ const identity=api.viewerIdentity({},auditStore,'owner',[
 assert.equal(identity.user.username,'owner-name'); assert.ok(!JSON.stringify(identity).includes('SECRET_'));
 assert.equal(identity.device_grants.length,1); assert.equal(identity.device_grants[0].deviceId,'mine');
 assert.equal(identity.grant_scope,'registered_devices_not_effective_os_permissions');
+assert.equal(identity.device_grants[0].online,null);
+assert.equal(identity.connection_scope,'rechecked_relay_snapshot_not_device_responsiveness');
+const identityDevice={deviceId:'mine',name:'Mine',online:true,paused:false};
+const liveHub={get:()=>({ownerId:'owner',socket:{hermesAuthTokenHash:'hash-1'}})};
+assert.equal(api.viewerIdentity({},auditStore,'owner',[identityDevice],liveHub).device_grants[0].online,true);
+assert.equal(api.viewerIdentity({},auditStore,'owner',[identityDevice],
+ {get:()=>({ownerId:'owner',socket:{hermesAuthTokenHash:'old-hash'}})}).device_grants[0].online,null);
+assert.equal(api.viewerIdentity({},auditStore,'owner',[{...identityDevice,online:false}],liveHub).device_grants[0].online,null);
+assert.equal(api.viewerIdentity({},auditStore,'owner',[{...identityDevice,online:false}],
+ {get:()=>undefined}).device_grants[0].online,false);
+assert.equal(api.viewerIdentity({},auditStore,'owner',[identityDevice,identityDevice],liveHub).device_grants.length,1);
+assert.equal(api.viewerIdentity({},malformedStore,'owner',[{...identityDevice,paused:true}],liveHub).device_grants.length,0);
 assert.equal(api.viewerIdentity({},pausedStore,'owner',[
  {deviceId:'mine',name:'Mine',online:true,paused:false}]).device_grants.length,0);
 assert.equal(api.viewerIdentity({extra:'SECRET'},auditStore,'owner').reason,'invalid_arguments');
