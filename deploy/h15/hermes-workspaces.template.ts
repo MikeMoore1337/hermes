@@ -131,11 +131,13 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
     if (!grant || grant.user_id !== userId ||
         (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true) ||
         !!grant.paused !== d.paused) return false;
-    if (hub && d.online) {
+    if (hub) {
       const live=hub.get(d.deviceId);
-      const socket=live?.socket as {hermesAuthTokenHash?:string}|undefined;
-      if (!live || live.ownerId !== userId || typeof grant.token_hash !== 'string' ||
-          !socket || socket.hermesAuthTokenHash !== grant.token_hash) return false;
+      if (d.online) {
+        const socket=live?.socket as {hermesAuthTokenHash?:string}|undefined;
+        if (!live || live.ownerId !== userId || typeof grant.token_hash !== 'string' ||
+            !socket || socket.hermesAuthTokenHash !== grant.token_hash) return false;
+      } else if (live) return false;
     }
     seen.add(d.deviceId);
     return true;

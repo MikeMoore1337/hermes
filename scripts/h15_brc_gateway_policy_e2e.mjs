@@ -358,6 +358,14 @@ try {
   const foreignStats=await client.callTool({name:'get_usage_stats',arguments:{deviceId:'d-foreign'}});
   if (!foreignStats.isError || JSON.parse(foreignStats.content[0].text).reason!=='device_unavailable')
     throw Error('USAGE_FOREIGN_DEVICE_ACCEPTED');
+  const savedList=hub.list;
+  hub.list=()=>[];
+  const inconsistentStats=await client.callTool({name:'get_usage_stats',arguments:{deviceId:'d-test'}});
+  hub.list=savedList;
+  const inconsistentSnapshot=JSON.parse(inconsistentStats.content[0].text);
+  if (inconsistentStats.isError || inconsistentSnapshot.selected_device_observation?.state!=='NO_DATA' ||
+      inconsistentSnapshot.availability.snapshot_omissions!==1)
+    throw Error('USAGE_STALE_OFFLINE_REPORTED');
   const identity = await client.callTool({name:'who_am_i',arguments:{}});
   const identityValue=JSON.parse(identity.content[0].text);
   if (identity.isError || identityValue.user.username !== 'fixture-owner' ||

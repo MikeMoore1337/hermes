@@ -331,6 +331,12 @@ const staleSocket=api.usageSnapshot({},rotatedStore,'owner',[{deviceId:'mine',on
 assert.equal(staleSocket.availability.online,0);
 assert.equal(staleSocket.availability.current_connections.length,0);
 assert.equal(staleSocket.availability.snapshot_omissions,1);
+const staleOffline=api.usageSnapshot({deviceId:'mine'},auditStore,'owner',
+ [{deviceId:'mine',online:false,paused:false}],
+ {get:()=>({ownerId:'owner',connectedAt,socket:{hermesAuthTokenHash:'hash-1'}})});
+assert.equal(staleOffline.selected_device_observation.state,'NO_DATA');
+assert.equal(staleOffline.availability.paired,0);
+assert.equal(staleOffline.availability.snapshot_omissions,1);
 const identity=api.viewerIdentity({},auditStore,'owner',[
  {deviceId:'mine',name:'Mine',online:true,paused:false},
  {deviceId:'transferred',name:'Other owner',online:true,paused:false},
