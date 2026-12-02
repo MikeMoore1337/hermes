@@ -147,7 +147,14 @@ export function usageSnapshot(args:unknown, store:AuditReader, userId:string, de
           !Number.isSafeInteger(live.connectedAt) || live.connectedAt < 0 || live.connectedAt > observedAt) return [];
       return [{deviceId:id,connected_since_ms:live.connectedAt,continuous_connection_ms:observedAt-live.connectedAt}];
     });
-  return {status:'ok',...(deviceId ? {selected_device:deviceId} : {}),audit_scope:'current_device_entries_from_latest_100_owner_audit_entries',
+  const selectedObservation=deviceId ? {
+    state:snapshots.length===1 && owned.length===1
+      ? owned[0].paused ? 'paused' : owned[0].online ? 'connected' : 'offline'
+      : 'NO_DATA',
+    observed_at_ms:observedAt,responsiveness:'NOT_VERIFIED',
+  } : undefined;
+  return {status:'ok',...(deviceId ? {selected_device:deviceId,selected_device_observation:selectedObservation} : {}),
+    audit_scope:'current_device_entries_from_latest_100_owner_audit_entries',
     calls:{total:entries.length,success:entries.filter(e=>e.status==='success').length,
       error:entries.filter(e=>e.status==='error').length,unknown:entries.filter(e=>e.status==='unknown').length},
     calls_by_device:[...byDevice.values()],

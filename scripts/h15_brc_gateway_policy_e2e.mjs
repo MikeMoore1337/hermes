@@ -351,7 +351,9 @@ try {
   const selectedSnapshot=JSON.parse(selectedStats.content[0].text);
   if (selectedStats.isError || selectedSnapshot.selected_device!=='d-test' ||
       selectedSnapshot.calls.total!==1 || selectedSnapshot.calls_by_device?.[0]?.deviceId!=='d-test' ||
-      selectedSnapshot.availability.paired!==1 || selectedSnapshot.availability.uptime!=='NO_DATA')
+      selectedSnapshot.availability.paired!==1 || selectedSnapshot.availability.uptime!=='NO_DATA' ||
+      selectedSnapshot.selected_device_observation?.state!=='connected' ||
+      selectedSnapshot.selected_device_observation?.responsiveness!=='NOT_VERIFIED')
     throw Error('USAGE_SELECTED_DEVICE_INVALID');
   const foreignStats=await client.callTool({name:'get_usage_stats',arguments:{deviceId:'d-foreign'}});
   if (!foreignStats.isError || JSON.parse(foreignStats.content[0].text).reason!=='device_unavailable')

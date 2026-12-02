@@ -254,6 +254,15 @@ assert.deepEqual(selected.calls,{total:3,success:0,error:1,unknown:2});
 assert.deepEqual(selected.calls_by_device,[{deviceId:'mine',total:3,success:0,error:1,unknown:2}]);
 assert.equal(selected.availability.paired,1);assert.equal(selected.availability.snapshot_omissions,0);
 assert.equal(selected.availability.uptime,'NO_DATA');
+assert.equal(selected.selected_device_observation.state,'connected');
+assert.equal(selected.selected_device_observation.responsiveness,'NOT_VERIFIED');
+assert.equal(api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[]).selected_device_observation.state,'NO_DATA');
+assert.equal(api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
+ {deviceId:'mine',online:true,paused:false},{deviceId:'mine',online:false,paused:false}]).selected_device_observation.state,'NO_DATA');
+assert.equal(api.usageSnapshot({deviceId:'paused'},multiStore,'owner',[
+ {deviceId:'paused',online:false,paused:true}]).selected_device_observation.state,'paused');
+assert.equal(api.usageSnapshot({deviceId:'mine'},multiStore,'owner',[
+ {deviceId:'mine',online:false,paused:false}]).selected_device_observation.state,'offline');
 assert.deepEqual(selected.error_categories,stats.error_categories);
 assert.equal(api.usageSnapshot({deviceId:'transferred'},multiStore,'owner',[]).reason,'device_unavailable');
 for (const bad of [{deviceId:''},{deviceId:'../secret'},{deviceId:1},{deviceId:null},{extra:'secret'}])

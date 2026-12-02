@@ -60,6 +60,8 @@ result bodies are excluded. States are stored snapshots and may be stale;
 can hide older operations.
 `get_usage_stats` can report the age of an owner's current relay connection;
 an optional `deviceId` limits the snapshot and counts to one currently owned device.
+Its selected-device observation is `NO_DATA` for a missing, duplicate or invalid
+snapshot; `connected` never establishes device responsiveness.
 this is a connection snapshot, not responsiveness or historical uptime.
 Its per-device call counts cover only currently owned device entries among the
 latest 100 owner audit entries; the sanitized error-category counts have the
