@@ -175,6 +175,8 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   assert.equal(result.worker_transport_limits,'NO_DATA');
   assert.equal(result.worker_request_session_settings,'NO_DATA');
   assert.equal(result.active_max_tool_request_bytes,'NO_DATA');
+  assert.equal(result.worker_terminal_session_settings,'NO_DATA');
+  assert.equal(result.active_max_terminal_sessions,'NO_DATA');
   assert.equal(result.transport_limits_scope,'worker_self_reported_message_and_connection_limits_not_os_or_file_limits');
   assert.equal(result.other_settings,'NO_DATA'); assert.equal(logs.length,1);
   assert.ok(!JSON.stringify(logs).includes('/fixture'));
@@ -182,7 +184,11 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
    {request_session_settings:{revision:0,max_tool_request_bytes:1048576,previous_max_tool_request_bytes:null}},
    {request_session_settings:{revision:1,max_tool_request_bytes:8191,previous_max_tool_request_bytes:1048576},active_max_tool_request_bytes:8192},
    {request_session_settings:{revision:1,max_tool_request_bytes:8192,previous_max_tool_request_bytes:null},active_max_tool_request_bytes:8192},
-   {request_session_settings:{revision:0,max_tool_request_bytes:1048576,previous_max_tool_request_bytes:null},active_max_tool_request_bytes:1048577}]) {
+   {request_session_settings:{revision:0,max_tool_request_bytes:1048576,previous_max_tool_request_bytes:null},active_max_tool_request_bytes:1048577},
+   {terminal_session_settings:{revision:0,max_terminal_sessions:8,previous_max_terminal_sessions:null}},
+   {terminal_session_settings:{revision:1,max_terminal_sessions:0,previous_max_terminal_sessions:8},active_max_terminal_sessions:8},
+   {terminal_session_settings:{revision:1,max_terminal_sessions:2,previous_max_terminal_sessions:null},active_max_terminal_sessions:8},
+   {terminal_session_settings:{revision:0,max_terminal_sessions:8,previous_max_terminal_sessions:null},active_max_terminal_sessions:9}]) {
    hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],...fields})}]});
    assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
@@ -258,6 +264,22 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
     result_session_settings:{revision:1,max_tool_result_bytes:1,previous_max_tool_result_bytes:1048576},
     active_max_tool_result_bytes:1048576})}]});
   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,ctx)).reason,'config_unavailable');
+  hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+    roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],
+    terminal_session_settings:{revision:1,max_terminal_sessions:2,previous_max_terminal_sessions:8},
+    active_max_terminal_sessions:8})}]});
+  const terminalSnapshot=await api.readPersonalConfig({deviceId:id},hub,store,ctx);
+  if(platform==='win32') {
+    assert.equal(terminalSnapshot.worker_terminal_session_settings.max_terminal_sessions,2);
+    assert.equal(terminalSnapshot.active_max_terminal_sessions,8);
+  } else {
+    assert.equal(terminalSnapshot.reason,'config_unavailable');
+    dev.tools.push({name:'hermes_configure_personal_terminal_limit'});
+    const beforeTerminalCalls=calls;
+    assert.equal((await api.updatePersonalConfig({deviceId:id,key:'max_terminal_sessions',value:1,
+      expected_revision:0},hub,store,ctx)).reason,'agent_capability_unavailable');
+    assert.equal(calls,beforeTerminalCalls);
+  }
   const connected=dev;
   const configBody={schema:'hermes-personal-config-v1',roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file']};
   hub.call=async()=>{dev=undefined;return {content:[{type:'text',text:JSON.stringify(configBody)}]}};
@@ -382,6 +404,20 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
  const beforeRequestLost=calls;hub.call=async()=>{calls++;throw Error('SECRET_FIXTURE')};
  const requestLost=await api.updatePersonalConfig(requestArgs,hub,store,ctx);
  assert.equal(requestLost.status,'unknown');assert.equal(requestLost.do_not_retry,true);assert.equal(calls,beforeRequestLost+1);
+ const terminalArgs={...args,key:'max_terminal_sessions',value:2};
+ for(const value of [0,9,true])
+  assert.equal((await api.updatePersonalConfig({...terminalArgs,value},hub,store,ctx)).reason,'invalid_arguments');
+ assert.equal((await api.updatePersonalConfig(terminalArgs,hub,store,ctx)).reason,'agent_capability_unavailable');
+ dev={...dev,tools:[...dev.tools,{name:'hermes_configure_personal_terminal_limit'}]};
+ hub.call=async(...a)=>{calls++;wire=a;return wrap({status:'changed',revision:1,max_terminal_sessions:2,
+  previous_max_terminal_sessions:8,active_max_terminal_sessions:8,applies_after_reconnect:true})};
+ const terminalChanged=await api.updatePersonalConfig(terminalArgs,hub,store,ctx);
+ assert.equal(terminalChanged.status,'changed');assert.equal(terminalChanged.previous_value,8);
+ assert.equal(terminalChanged.scope,'worker_self_reported_windows_terminal_sessions_not_os_process_limit');
+ assert.deepEqual(wire.slice(0,3),[id,'hermes_configure_personal_terminal_limit',{expected_revision:0,value:2}]);
+ const beforeTerminalLost=calls;hub.call=async()=>{calls++;throw Error('SECRET_FIXTURE')};
+ const terminalLost=await api.updatePersonalConfig(terminalArgs,hub,store,ctx);
+ assert.equal(terminalLost.status,'unknown');assert.equal(terminalLost.do_not_retry,true);assert.equal(calls,beforeTerminalLost+1);
  dev={...dev,tools:[]};
  assert.equal((await api.updatePersonalConfig(args,hub,store,ctx)).reason,'agent_capability_unavailable');
 })().catch(error=>{console.error(error);process.exitCode=1});

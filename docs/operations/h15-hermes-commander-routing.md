@@ -107,13 +107,14 @@ size limits, a lifetime call quota, process execution timeouts, or OS CPU and
 memory ceilings. Older workers report these values as `NO_DATA`.
 Deploy a relay that accepts these optional fields before a worker that sends
 them; an older strict relay may refuse the configuration snapshot.
-The source candidate exposes `set_config_value` for five independent settings:
+The source candidate exposes `set_config_value` for six independent settings:
 `max_calls_per_connection` from 1 to 64, and `idle_receive_timeout_seconds`
-from 5 to 50, `max_tool_result_bytes` and `max_tool_request_bytes` from 8192 to 1048576, and the relay's
+from 5 to 50, `max_tool_result_bytes` and `max_tool_request_bytes` from 8192 to 1048576,
+Windows `max_terminal_sessions` from 1 to 8, and the relay's
 `max_running_recoverable_calls` from 1 to 4. Read the
 corresponding `worker_session_settings.revision`,
 `worker_idle_session_settings.revision`, `worker_result_session_settings.revision`,
-`worker_request_session_settings.revision`
+`worker_request_session_settings.revision`, `worker_terminal_session_settings.revision`
 or `relay_operation_settings.revision`
 with `get_config`, then provide it as `expected_revision` with the desired value.
 Each setting has its own revision; the snapshots are not an atomic combined observation.
@@ -136,6 +137,12 @@ a later `get_config` to observe the new connection. These are a per-connection
 call limit, receive idle timeout, serialized result-frame bound and compact
 UTF-8 JSON tool-argument bound, not a
 lifetime quota, request execution timeout, file-size limit or OS resource boundary.
+The Windows terminal setting limits new managed terminal sessions; lowering it
+does not terminate sessions already running. It does not limit independent OS
+processes, child processes or Linux terminal sessions. Older or unsupported
+workers report the setting as `NO_DATA` and cannot change it. When the ceiling
+is reached, a new start returns `HERMES_TERMINAL_SESSION_LIMIT_REACHED_BEFORE_START`
+without starting a process.
 The argument limit is checked before invoking the device tool, after claiming
 the call ID. Oversized calls return `HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH`
 and are not dispatched; command processes and prior file contents are governed
@@ -167,11 +174,12 @@ marker is not recreated, because that would silently reset a previous limit.
 The private state directory is a trusted host boundary. Database files with
 reparse points or multiple hard links are refused; this does not prove safety
 against an independently privileged process racing path or link changes.
-The worker migrates the settings database from schema v1, v2 or v3 to v4 in one
+The worker migrates the settings database from schema v1, v2, v3 or v4 to v5 in one
 transaction after validating the prior schema. It preserves existing limits,
 initializes the idle timeout to 50 seconds when upgrading v1, and initializes
-the result and argument limits to the prior 1048576-byte transport bound. The preceding v1, v2 and v3
-workers reject v4, so rolling back without a proven compatible recovery
+the result and argument limits to the prior 1048576-byte transport bound and
+the terminal session limit to eight. The preceding v1, v2, v3 and v4
+workers reject v5, so rolling back without a proven compatible recovery
 procedure is unavailable. A still older
 worker that does not read the settings store can silently restore its built-in
 64-call limit, 50-second idle timeout and larger result bound. Verify and preserve the settings and replay journals together,

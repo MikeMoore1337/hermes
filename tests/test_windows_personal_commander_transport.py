@@ -385,6 +385,29 @@ class PersonalTransportTests(unittest.TestCase):
                 self.assertEqual(socket.sent[-1]['result']['content'][0]['text'],
                                  'HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH')
 
+    def test_terminal_setting_is_versioned_and_applies_on_reconnect(self):
+        with tempfile.TemporaryDirectory(prefix='h1063-terminal-setting-') as temporary:
+            settings,replay=make_settings(Path(temporary).resolve())
+            tools=TOOLS+[transport.CONFIG_SCHEMA,transport.CONFIG_SET_SCHEMA,transport.CONFIG_TERMINAL_SCHEMA]
+            common=dict(device_id=DEVICE,bearer=TOKEN,tools=tools,dispatch=lambda *_:{'content':[]},
+                is_active=lambda:True,claim_call=replay.claim,config_roots=(r'D:\Pet-projects\fixture',),
+                session_settings=settings)
+            change=Socket([WELCOME,{'type':'call','id':'terminal-change','tool':transport.CONFIG_TERMINAL_TOOL,
+                                    'args':{'expected_revision':0,'value':2}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:change,
+                active_terminal_sessions=8,**common),'settings_reload_requested')
+            result=json.loads(change.sent[-1]['result']['content'][0]['text'])
+            self.assertEqual(result['max_terminal_sessions'],2)
+            self.assertEqual(result['active_max_terminal_sessions'],8)
+            self.assertTrue(result['applies_after_reconnect'])
+            snapshot=Socket([WELCOME,{'type':'call','id':'terminal-inspect','tool':transport.CONFIG_TOOL,'args':{}}])
+            self.assertEqual(transport.run_session(connector=lambda *_a,**_k:snapshot,
+                active_terminal_sessions=2,**common),'idle_timeout')
+            body=json.loads(snapshot.sent[-1]['result']['content'][0]['text'])
+            self.assertEqual(body['terminal_session_settings']['max_terminal_sessions'],2)
+            self.assertEqual(body['active_max_terminal_sessions'],2)
+            self.assertNotIn(transport.CONFIG_TERMINAL_TOOL,body['operations'])
+
     def test_request_setting_lost_reply_is_not_applied_twice(self):
         class LostReplySocket(Socket):
             def send(self,data):

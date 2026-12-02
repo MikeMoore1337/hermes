@@ -96,6 +96,114 @@ class PersonalWorkerTests(unittest.TestCase):
         self.assertEqual(self.events.count('start'),1)
         factory.assert_called_once()
 
+    def test_terminal_setting_applies_after_reconnect_without_restarting_broker(self):
+        from device_fabric.windows_personal_commander_transport import CONFIG_TERMINAL_SCHEMA
+        class Settings:
+            value = 2
+            def read_terminal(self):
+                return {'revision':1,'max_terminal_sessions':self.value,'previous_max_terminal_sessions':8}
+            def set_terminal(self, **_kwargs): pass
+        class Broker:
+            def __init__(self): self.values=[]
+            def configure_session_limit(self,value): self.values.append(value)
+            def session_limit(self): return self.values[-1]
+            def dispatch(self,*_args): return {'content':[]}
+            def close(self): pass
+        settings,broker=Settings(),Broker()
+        self.args['session_settings_factory']=lambda:settings
+        self.args['terminal_broker']=broker
+        def session(**kwargs):
+            self.assertIn(CONFIG_TERMINAL_SCHEMA,kwargs['tools'])
+            self.assertEqual(kwargs['active_terminal_sessions'],settings.value)
+            if settings.value == 2:
+                settings.value=3
+                return 'settings_reload_requested'
+            raise PersonalTransportDenied('synthetic')
+        with patch.object(worker,'PersonalCommanderPipe',return_value=self.bridge), \
+             patch.object(worker,'run_session',side_effect=session):
+            self.assertEqual(worker.serve(self.raw,**self.args),'reconnect_exhausted')
+        self.assertEqual(broker.values,[2]+[3]*worker.MAX_RECONNECTS)
+        self.assertEqual(self.events.count('start'),1)
+
+    def test_terminal_setting_requires_an_enforcing_broker(self):
+        class Settings:
+            def read_terminal(self):
+                return {'revision':1,'max_terminal_sessions':1,'previous_max_terminal_sessions':8}
+        class Broker:
+            def dispatch(self,*_args): return {'content':[]}
+            def close(self): pass
+        self.args['session_settings_factory']=Settings
+        self.args['terminal_broker']=Broker()
+        with patch.object(worker,'PersonalCommanderPipe',return_value=self.bridge), \
+             patch.object(worker,'run_session') as session:
+            with self.assertRaises(worker.PersonalWorkerDenied):
+                worker.serve(self.raw,**self.args)
+        session.assert_not_called()
+
+    def test_persisted_terminal_limit_controls_real_broker_across_reconnect(self):
+        import tempfile
+        from pathlib import Path
+        from device_fabric.personal_replay import PersonalReplay
+        from device_fabric.personal_session_settings import PersonalSessionSettings
+        from device_fabric.windows_personal_terminal_sessions import PersonalTerminalSessions
+        class Terminal:
+            next_pid=1000
+            def __init__(self,*_args,**_kwargs):
+                type(self).next_pid+=1
+                self.pid=type(self).next_pid
+                self.closed=False
+            def read(self): return b''
+            def poll(self): return None
+            def close(self): self.closed=True
+        created=[]
+        def factory(*args,**kwargs):
+            terminal=Terminal(*args,**kwargs);created.append(terminal);return terminal
+        with tempfile.TemporaryDirectory(prefix='h1063-terminal-worker-') as temporary:
+            directory=Path(temporary).resolve()
+            replay=PersonalReplay(directory,create=True)
+            settings=PersonalSessionSettings(directory,DEVICE,marker_exists=replay.contains,marker_claim=replay.claim)
+            broker=PersonalTerminalSessions(1,'synthetic',factory=factory,encoding='utf-8')
+            self.args['session_settings_factory']=lambda:settings
+            self.args['terminal_broker']=broker
+            phase=0
+            def session(**kwargs):
+                nonlocal phase
+                start=lambda:kwargs['dispatch']('start_process',{'command':'synthetic','timeout_ms':0})
+                if phase==0:
+                    self.assertEqual(kwargs['active_terminal_sessions'],8)
+                    self.assertFalse(start()['isError']);self.assertFalse(start()['isError'])
+                    settings.set_terminal(expected_revision=0,value=1,request_id='terminal-narrow')
+                    phase=1
+                    return 'settings_reload_requested'
+                if phase==1:
+                    self.assertEqual(kwargs['active_terminal_sessions'],1)
+                    self.assertTrue(start()['isError'])
+                    self.assertTrue(all(not terminal.closed for terminal in created))
+                    settings.set_terminal(expected_revision=1,value=8,request_id='terminal-restore')
+                    phase=2
+                    return 'settings_reload_requested'
+                self.assertEqual(kwargs['active_terminal_sessions'],8)
+                if phase==2:
+                    self.assertFalse(start()['isError']);phase=3
+                raise PersonalTransportDenied('synthetic')
+            with patch.object(worker,'PersonalCommanderPipe',return_value=self.bridge), \
+                 patch.object(worker,'run_session',side_effect=session):
+                self.assertEqual(worker.serve(self.raw,**self.args),'reconnect_exhausted')
+            self.assertEqual(phase,3)
+            self.assertEqual(len(created),3)
+            self.assertTrue(all(terminal.closed for terminal in created))
+
+    def test_terminal_setting_rejects_malformed_snapshot(self):
+        class Settings:
+            def read_terminal(self):
+                return {'revision':0,'max_terminal_sessions':False,'previous_max_terminal_sessions':None}
+        self.args['session_settings_factory']=Settings
+        with patch.object(worker,'PersonalCommanderPipe',return_value=self.bridge), \
+             patch.object(worker,'run_session') as session:
+            with self.assertRaises(worker.PersonalWorkerDenied):
+                worker.serve(self.raw,**self.args)
+        session.assert_not_called()
+
     def test_initial_status_outage_requests_retry_without_starting_dispatcher(self):
         self.args["status_factory"] = lambda _id, _token: lambda: None
         self.assertEqual(worker.serve(self.raw, **self.args), "reconnect_exhausted")

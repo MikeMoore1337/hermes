@@ -16,7 +16,7 @@ const SUPPORT_ARTICLES = [
     cause:'The requested path may be absent or outside the currently approved roots.',
     action:'Resolve the workspace and verify its approved root and permissions. Do not expand access or bypass path checks.',
     runbook:'docs/operations/h15-hermes-commander-routing.md'},
-  {id:'resources', title:'Resource limit reached', keywords:'resource limit memory cpu capacity pid ресурсы память лимит',
+  {id:'resources', title:'Resource limit reached', keywords:'hermes_terminal_session_limit_reached_before_start resource limit memory cpu capacity pid ресурсы память лимит',
     cause:'A configured process, memory or other capacity limit may have been reached.',
     action:'Inspect approved resource diagnostics and stop launching new work until capacity is confirmed; do not raise limits without approval.',
     runbook:'docs/operations/h454-native-three-tool-runtime-recovery.md'},

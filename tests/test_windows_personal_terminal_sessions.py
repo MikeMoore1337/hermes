@@ -167,6 +167,30 @@ class TerminalSessionsTests(unittest.TestCase):
         self.assertTrue(self.broker.dispatch("start_process", {"command": "x", "timeout_ms": True})["isError"])
         self.assertEqual(len(self.created), before)
 
+    def test_local_session_limit_bounds_new_starts_without_stopping_existing_sessions(self):
+        self.broker.configure_session_limit(1)
+        self.assertEqual(self.broker.session_limit(), 1)
+        first = self.start()
+        refused=self.broker.dispatch('start_process', {'command':'x','timeout_ms':0})
+        self.assertTrue(refused['isError'])
+        self.assertEqual(refused['content'][0]['text'],'HERMES_TERMINAL_SESSION_LIMIT_REACHED_BEFORE_START')
+        self.assertEqual(len(self.created), 1)
+        self.broker.configure_session_limit(2)
+        second = self.start()
+        self.broker.configure_session_limit(1)
+        self.assertFalse(first.closed)
+        self.assertFalse(second.closed)
+        self.assertTrue(self.broker.dispatch('start_process', {'command':'x','timeout_ms':0})['isError'])
+        first.status = 0
+        self.assertTrue(self.broker.dispatch('start_process', {'command':'x','timeout_ms':0})['isError'])
+        second.status = 0
+        self.start()
+        self.assertEqual(len(self.created), 3)
+        for value in (0, 9, True, 1.5, '1', None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.broker.configure_session_limit(value)
+        self.assertEqual(self.broker.session_limit(), 1)
+
     def test_output_overflow_stops_session_and_can_be_cleared(self):
         terminal = self.start()
         terminal.chunks = [b"x" * 65536 for _ in range(9)]

@@ -194,6 +194,9 @@ assert.ok(api.supportAction('search_remote_support',{query:'почему уст�
  .articles.some(item=>item.articleId==='device-offline'));
 assert.ok(api.supportAction('search_remote_support',{query:'operation_synthetic_result'},store,'owner')
  .articles.some(item=>item.articleId==='unknown-result'));
+assert.ok(api.supportAction('search_remote_support',
+ {query:'HERMES_TERMINAL_SESSION_LIMIT_REACHED_BEFORE_START'},store,'owner')
+ .articles.some(item=>item.articleId==='resources'));
 for (const query of ['HERMES_TOOL_REQUEST_SIZE_LIMIT_EXCEEDED_BEFORE_DISPATCH',
                      'HERMES_TOOL_REQUEST_INVALID_BEFORE_DISPATCH','operation_device_busy']) {
  const found=api.supportAction('search_remote_support',{query},store,'owner');

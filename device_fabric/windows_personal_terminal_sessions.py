@@ -72,7 +72,19 @@ class PersonalTerminalSessions:
         self._sid, self._root, self._factory = sid, root, factory
         self._clock, self._pause = clock, pause
         self._sessions: dict[int, _Session] = {}
+        self._max_sessions = MAX_SESSIONS
         self._closed = False
+
+    def configure_session_limit(self, value: int) -> None:
+        """Set a local ceiling for new sessions; existing sessions continue."""
+        if self._closed or not _integer(value, 1, MAX_SESSIONS):
+            raise ValueError("personal_terminal_denied")
+        self._max_sessions = value
+
+    def session_limit(self) -> int:
+        if self._closed:
+            raise ValueError("personal_terminal_denied")
+        return self._max_sessions
 
     def _collect(self, session: _Session) -> bool:
         for _ in range(8):
@@ -183,8 +195,8 @@ class PersonalTerminalSessions:
                 for item in self._sessions.values():
                     with item.lock:
                         active_count += int(not item.overflow and not item.failed and item.terminal.poll() is None)
-                if active_count >= MAX_SESSIONS:
-                    raise ValueError()
+                if active_count >= self._max_sessions:
+                    return _result("HERMES_TERMINAL_SESSION_LIMIT_REACHED_BEFORE_START", error=True)
                 if len(self._sessions) >= MAX_RETAINED:
                     for old_pid, old in self._sessions.items():
                         with old.lock:

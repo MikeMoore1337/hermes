@@ -19,7 +19,7 @@ const { DeviceHub } = await import(pathToFileURL(path.join(root, 'packages/relay
 const pinned = pinnedToolCatalog();
 const pinnedNames = new Set(pinned.map(t => t.name));
 if (!['read_file', 'write_file', 'start_process'].every(t => pinnedNames.has(t)) ||
-    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_configure_personal_result_limit', 'hermes_configure_personal_request_limit', 'hermes_local_limits'].some(t => pinnedNames.has(t)) ||
+    ['get_config', 'set_config_value', 'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_configure_personal_result_limit', 'hermes_configure_personal_request_limit', 'hermes_configure_personal_terminal_limit', 'hermes_local_limits'].some(t => pinnedNames.has(t)) ||
     pinned.some(t => !t.inputSchema || typeof t.inputSchema !== 'object')) {
   throw Error('CHATGPT_PRE_PAIR_STABLE_TOOLS_INVALID');
 }
@@ -61,7 +61,7 @@ const device = {
   tools: [
     'get_config', 'get_recent_tool_calls', 'set_config_value',
     'send_file_transfer', 'start_process', 'read_file', 'write_file',
-    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_configure_personal_result_limit', 'hermes_configure_personal_request_limit', 'hermes_local_limits'
+    'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_configure_personal_result_limit', 'hermes_configure_personal_request_limit', 'hermes_configure_personal_terminal_limit', 'hermes_local_limits'
   ].map((name) => ({
     name, description: name, inputSchema: { type: 'object', properties: {} },
   })),
@@ -87,7 +87,7 @@ const ctx = { userId: 'test-owner', clientId: 'test-client' };
 const listed = new Set(liveTools(hub, store, ctx.userId).tools.map((t) => t.name));
 for (const name of [
   'get_config', 'get_recent_tool_calls', 'set_config_value',
-  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_configure_personal_result_limit', 'hermes_configure_personal_request_limit', 'hermes_local_limits',
+  'send_file_transfer', 'unexpected_future_exec', 'hermes_get_cached_result', 'hermes_inspect_personal_config', 'hermes_configure_personal_session', 'hermes_configure_personal_idle_timeout', 'hermes_configure_personal_result_limit', 'hermes_configure_personal_request_limit', 'hermes_configure_personal_terminal_limit', 'hermes_local_limits',
 ]) {
   if (listed.has(name) || isPermittedRemoteTool(name, {})) throw Error('UNSAFE_TOOL_ADVERTISED:' + name);
   const before = forwarded;
@@ -521,13 +521,14 @@ try {
     const personalDevice={ownerId:ctx.userId,socket:{hermesAuthTokenHash:personalGrant.token_hash,readyState:1,
       terminate(){disconnectRequests++;this.readyState=2;}},
       info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64',agentVersion:'2.0.2'},
-      tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config','hermes_configure_personal_session','hermes_configure_personal_idle_timeout','hermes_configure_personal_result_limit','hermes_configure_personal_request_limit'].map(name=>({name}))};
+      tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config','hermes_configure_personal_session','hermes_configure_personal_idle_timeout','hermes_configure_personal_result_limit','hermes_configure_personal_request_limit','hermes_configure_personal_terminal_limit'].map(name=>({name}))};
     hub.get=id=>id === personalId ? personalDevice : id === 'd-test' ? device : undefined;
     store.getDevice=id=>id === personalId ? personalGrant : id === 'd-test' ? grant : {user_id:'another-owner'};
     let writes=0, lookups=0, settingsCalls=0, idleCalls=0, sessionSettings={revision:0,max_calls_per_connection:64,previous_max_calls_per_connection:null};
     let idleSettings={revision:0,idle_receive_timeout_seconds:50,previous_idle_receive_timeout_seconds:null};
     let resultCalls=0, resultSettings={revision:0,max_tool_result_bytes:1048576,previous_max_tool_result_bytes:null};
     let requestCalls=0, requestSettings={revision:0,max_tool_request_bytes:1048576,previous_max_tool_request_bytes:null};
+    let terminalCalls=0, terminalSettings={revision:0,max_terminal_sessions:8,previous_max_terminal_sessions:null};
     hub.call=async (_id,name,args)=>{
       if (name === 'write_file') { writes++; throw Error('DEVICE_DISCONNECTED'); }
       if (name === 'hermes_get_cached_result') {
@@ -542,7 +543,8 @@ try {
           startup_verified_manifest_sha256:'b'.repeat(64),transport_limits:{max_message_bytes:1048576,
             max_calls_per_connection:64,idle_receive_timeout_seconds:50},session_settings:sessionSettings,idle_session_settings:idleSettings,
           result_session_settings:resultSettings,active_max_tool_result_bytes:1048576,
-          request_session_settings:requestSettings,active_max_tool_request_bytes:1048576})}]};
+          request_session_settings:requestSettings,active_max_tool_request_bytes:1048576,
+          terminal_session_settings:terminalSettings,active_max_terminal_sessions:8})}]};
       if (name === 'hermes_configure_personal_session') {
         settingsCalls++;
         if (args.expected_revision !== 0 || args.value !== 4) throw Error('SETTINGS_ARGUMENT_DRIFT');
@@ -570,6 +572,13 @@ try {
         requestSettings={revision:1,max_tool_request_bytes:8192,previous_max_tool_request_bytes:1048576};
         return {content:[{type:'text',text:JSON.stringify({status:'changed',revision:1,max_tool_request_bytes:8192,
           previous_max_tool_request_bytes:1048576,active_max_tool_request_bytes:1048576,applies_after_reconnect:true})}]};
+      }
+      if (name === 'hermes_configure_personal_terminal_limit') {
+        terminalCalls++;
+        if (args.expected_revision !== 0 || args.value !== 2) throw Error('TERMINAL_LIMIT_ARGUMENT_DRIFT');
+        terminalSettings={revision:1,max_terminal_sessions:2,previous_max_terminal_sessions:8};
+        return {content:[{type:'text',text:JSON.stringify({status:'changed',revision:1,max_terminal_sessions:2,
+          previous_max_terminal_sessions:8,active_max_terminal_sessions:8,applies_after_reconnect:true})}]};
       }
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
@@ -641,6 +650,17 @@ try {
         requestAfter.active_max_tool_request_bytes!==1048576) throw Error('PERSONAL_REQUEST_LIMIT_REVISION_MISSING');
     const directRequest=await nextClient.callTool({name:'hermes_configure_personal_request_limit',arguments:{deviceId:personalId}});
     if (!directRequest.isError || requestCalls!==1) throw Error('PRIVATE_REQUEST_LIMIT_TOOL_EXPOSED');
+    const terminalChanged=await nextClient.callTool({name:'set_config_value',arguments:{deviceId:personalId,
+      key:'max_terminal_sessions',value:2,expected_revision:0}});
+    const terminalValue=JSON.parse(terminalChanged.content[0].text);
+    if (terminalChanged.isError || terminalValue.status!=='changed' || terminalValue.previous_value!==8 || terminalCalls!==1)
+      throw Error('PERSONAL_TERMINAL_LIMIT_WRITE_FAILED');
+    const terminalAfter=JSON.parse((await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}})).content[0].text);
+    if (terminalAfter.worker_terminal_session_settings?.revision!==1 ||
+        terminalAfter.worker_terminal_session_settings?.max_terminal_sessions!==2 ||
+        terminalAfter.active_max_terminal_sessions!==8) throw Error('PERSONAL_TERMINAL_LIMIT_REVISION_MISSING');
+    const directTerminal=await nextClient.callTool({name:'hermes_configure_personal_terminal_limit',arguments:{deviceId:personalId}});
+    if (!directTerminal.isError || terminalCalls!==1) throw Error('PRIVATE_TERMINAL_LIMIT_TOOL_EXPOSED');
     const relayChanged=await nextClient.callTool({name:'set_config_value',arguments:{deviceId:personalId,
       key:'max_running_recoverable_calls',value:1,expected_revision:0}});
     const relayValue=JSON.parse(relayChanged.content[0].text);

@@ -245,10 +245,118 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(restored['previous_max_tool_request_bytes'],16384)
         self.assertEqual(self.store().read_request(),restored)
 
+    def test_terminal_limit_is_versioned_and_restorable(self):
+        store=self.store()
+        self.assertEqual(store.read_terminal(),{'revision':0,'max_terminal_sessions':8,
+                                                'previous_max_terminal_sessions':None})
+        changed=store.set_terminal(expected_revision=0,value=2,request_id='terminal-limit-1')
+        self.assertEqual(self.store().read_terminal(),changed)
+        with self.assertRaises(SettingsConflict):
+            store.set_terminal(expected_revision=0,value=1,request_id='terminal-limit-conflict')
+        with self.assertRaises(SettingsDenied):
+            store.set_request(expected_revision=0,value=8192,request_id='terminal-limit-1')
+        with self.assertRaises(SettingsDenied):
+            store.set_terminal(expected_revision=1,value=1,request_id='terminal-limit-1')
+        for value in (0,9,True,1.5,'1'):
+            with self.subTest(value=value), self.assertRaises(SettingsDenied):
+                store.set_terminal(expected_revision=1,value=value,request_id='terminal-limit-invalid')
+        restored=store.set_terminal(expected_revision=1,value=8,request_id='terminal-limit-restore')
+        self.assertEqual(restored['previous_max_terminal_sessions'],2)
+        self.assertEqual(self.store().read_terminal(),restored)
+
+    def test_v4_migration_preserves_request_limit_and_rejects_bad_state(self):
+        store=self.store()
+        store.set_request(expected_revision=0,value=8192,request_id='request-prior')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
+            db.execute('PRAGMA user_version=4')
+            db.commit()
+        migrated=self.store()
+        self.assertEqual(migrated.read_request()['max_tool_request_bytes'],8192)
+        self.assertEqual(migrated.read_terminal()['max_terminal_sessions'],8)
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(5,))
+            with self.assertRaises(ValueError):
+                migrated._validate(db,version=4)
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
+            db.execute('PRAGMA user_version=4')
+            db.execute('UPDATE request_changes SET old_value=1')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(4,))
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='terminal_settings'").fetchone())
+
+    def test_simultaneous_terminal_updates_have_one_winner(self):
+        first,second=self.store(),self.store()
+        def update(item):
+            store,value=item
+            try:
+                return store.set_terminal(expected_revision=0,value=value,request_id='terminal-limit-'+str(value))
+            except SettingsConflict:
+                return 'conflict'
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes=list(executor.map(update,[(first,1),(second,2)]))
+        self.assertEqual(sum(value=='conflict' for value in outcomes),1)
+        self.assertIn(first.read_terminal()['max_terminal_sessions'],(1,2))
+
+    def test_terminal_history_is_bounded_and_corruption_is_refused(self):
+        store=self.store()
+        for revision in range(130):
+            store.set_terminal(expected_revision=revision,value=1+(revision%8),
+                               request_id='terminal-history-'+str(revision))
+        with closing(sqlite3.connect(store.path)) as db:
+            revisions=db.execute('SELECT revision FROM terminal_changes ORDER BY revision').fetchall()
+            self.assertEqual(len(revisions),128)
+            self.assertEqual(revisions[0],(3,))
+            db.execute('UPDATE terminal_changes SET new_value=9 WHERE revision=130')
+            db.commit()
+        with self.assertRaises(SettingsDenied):
+            store.read_terminal()
+        with self.assertRaises(SettingsDenied):
+            self.store()
+
+    def test_interrupted_v4_migration_rolls_back_before_retry(self):
+        store=self.store()
+        store.set_request(expected_revision=0,value=8192,request_id='request-prior')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
+            db.execute('PRAGMA user_version=4')
+            db.commit()
+        code=('import os,sqlite3,sys; db=sqlite3.connect(sys.argv[1],isolation_level=None); '
+              'db.execute("PRAGMA synchronous=FULL"); db.execute("BEGIN IMMEDIATE"); '
+              'db.execute("CREATE TABLE terminal_settings (value INTEGER)"); '
+              'db.execute("PRAGMA user_version=5"); os._exit(26)')
+        child=subprocess.run([sys.executable,'-B','-c',code,str(store.path)],capture_output=True,timeout=15)
+        self.assertEqual(child.returncode,26,child.stderr.decode(errors='replace'))
+        migrated=self.store()
+        self.assertEqual(migrated.read_request()['max_tool_request_bytes'],8192)
+        self.assertEqual(migrated.read_terminal()['max_terminal_sessions'],8)
+
+    def test_simultaneous_v4_migration_preserves_existing_limits(self):
+        store=self.store()
+        store.set_request(expected_revision=0,value=8192,request_id='request-prior')
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
+            db.execute('PRAGMA user_version=4')
+            db.commit()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            migrated=list(executor.map(lambda _:self.store(),range(2)))
+        for item in migrated:
+            self.assertEqual(item.read_request()['max_tool_request_bytes'],8192)
+            self.assertEqual(item.read_terminal()['max_terminal_sessions'],8)
+
     def test_v3_migration_preserves_result_limit_and_rejects_bad_state(self):
         store=self.store()
         store.set_result(expected_revision=0,value=16384,request_id='old-result')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('PRAGMA user_version=3')
@@ -257,9 +365,11 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(migrated.read_result()['max_tool_result_bytes'],16384)
         self.assertEqual(migrated.read_request()['max_tool_request_bytes'],1048576)
         with closing(sqlite3.connect(store.path)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(4,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(5,))
             with self.assertRaises(ValueError):
                 migrated._validate(db,version=3)
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('PRAGMA user_version=3')
@@ -288,6 +398,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_result(expected_revision=0,value=16384,request_id='result-prior')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('PRAGMA user_version=3')
@@ -313,6 +425,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_result(expected_revision=0,value=16384,request_id='result-prior')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('PRAGMA user_version=3')
@@ -343,6 +457,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store.set_max_calls(expected_revision=0,value=3,request_id='calls-prior')
         store.set_idle(expected_revision=0,value=10,request_id='idle-prior')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
@@ -354,13 +470,15 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],10)
         self.assertEqual(migrated.read_result()['max_tool_result_bytes'],1048576)
         with closing(sqlite3.connect(store.path)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(4,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(5,))
             with self.assertRaises(ValueError):
                 migrated._validate(db,version=2)
 
     def test_invalid_v2_is_not_migrated(self):
         store=self.store()
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
@@ -378,6 +496,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_idle(expected_revision=0,value=10,request_id='idle-prior')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
@@ -422,6 +542,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_max_calls(expected_revision=0,value=3,request_id='prior-change')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
@@ -435,7 +557,7 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         self.assertEqual(migrated.read()['revision'],1)
         self.assertEqual(migrated.read_idle()['idle_receive_timeout_seconds'],50)
         with closing(sqlite3.connect(store.path)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(4,))
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(5,))
             with self.assertRaises(ValueError):
                 migrated._validate(db,version=1)
 
@@ -453,6 +575,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
     def test_corrupt_v1_is_not_migrated_or_reset(self):
         store=self.store()
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')
@@ -473,6 +597,8 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         store=self.store()
         store.set_max_calls(expected_revision=0,value=3,request_id='prior-change')
         with closing(sqlite3.connect(store.path)) as db:
+            db.execute('DROP TABLE terminal_changes')
+            db.execute('DROP TABLE terminal_settings')
             db.execute('DROP TABLE request_changes')
             db.execute('DROP TABLE request_settings')
             db.execute('DROP TABLE result_changes')

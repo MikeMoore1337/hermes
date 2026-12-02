@@ -14,7 +14,8 @@ from device_fabric import windows_personal_commander_config as config
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe, PersonalPipeDenied
 from device_fabric.windows_personal_commander_transport import (
-    CONFIG_IDLE_SCHEMA, CONFIG_REQUEST_SCHEMA, CONFIG_RESULT_SCHEMA, CONFIG_SCHEMA, CONFIG_SET_SCHEMA, LOCAL_LIMITS_TOOL,
+    CONFIG_IDLE_SCHEMA, CONFIG_REQUEST_SCHEMA, CONFIG_RESULT_SCHEMA, CONFIG_SCHEMA, CONFIG_SET_SCHEMA,
+    CONFIG_TERMINAL_SCHEMA, LOCAL_LIMITS_TOOL,
     PersonalResultCache, PersonalTransportDenied, RECOVERY_SCHEMA, run_session,
 )
 from device_fabric.windows_personal_terminal_sessions import TOOLS as TERMINAL_TOOLS
@@ -116,6 +117,28 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
         while failures < MAX_RECONNECTS:
             if current_sid() != owner:
                 return "owner_changed"
+            active_terminal_sessions = None
+            if session_settings is not None and callable(getattr(session_settings, 'read_terminal', None)):
+                terminal_setting = session_settings.read_terminal()
+                if (type(terminal_setting) is not dict or set(terminal_setting) != {'revision', 'max_terminal_sessions',
+                        'previous_max_terminal_sessions'} or type(terminal_setting['revision']) is not int or
+                        not 0 <= terminal_setting['revision'] <= 2**53 - 1 or
+                        type(terminal_setting['max_terminal_sessions']) is not int or
+                        not 1 <= terminal_setting['max_terminal_sessions'] <= 8 or
+                        (terminal_setting['previous_max_terminal_sessions'] is not None and
+                         (type(terminal_setting['previous_max_terminal_sessions']) is not int or
+                          not 1 <= terminal_setting['previous_max_terminal_sessions'] <= 8)) or
+                        (terminal_setting['revision'] == 0) != (terminal_setting['previous_max_terminal_sessions'] is None)):
+                    raise ValueError()
+                if terminal_broker is not None:
+                    configure = getattr(terminal_broker, 'configure_session_limit', None)
+                    current = getattr(terminal_broker, 'session_limit', None)
+                    if not callable(configure) or not callable(current):
+                        raise ValueError()
+                    configure(terminal_setting['max_terminal_sessions'])
+                    active_terminal_sessions = current()
+                    if type(active_terminal_sessions) is not int or active_terminal_sessions != terminal_setting['max_terminal_sessions']:
+                        raise ValueError()
             try:
                 outcome = run_session(device_id=candidate.device_id, bearer=bearer,
                     tools=advertised_tools(bridge.tools) + ([IMPORT_SCHEMA] if import_broker is not None else [])
@@ -130,7 +153,9 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                        and callable(getattr(session_settings, 'set_result', None)) else [])
                     + ([CONFIG_REQUEST_SCHEMA] if session_settings is not None
                        and callable(getattr(session_settings, 'read_request', None))
-                       and callable(getattr(session_settings, 'set_request', None)) else []),
+                       and callable(getattr(session_settings, 'set_request', None)) else [])
+                    + ([CONFIG_TERMINAL_SCHEMA] if active_terminal_sessions is not None
+                       and callable(getattr(session_settings, 'set_terminal', None)) else []),
                     connector=connector, dispatch=dispatch,
                     is_active=lambda: isolation_verified() is True and status() is True,
                     claim_call=claim_call,
@@ -138,7 +163,7 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                     result_cache=result_cache, config_roots=config.roots_for(candidate.profile, roots=candidate.roots),
                     config_limits=lambda: bridge.dispatch(LOCAL_LIMITS_TOOL, {}),
                     config_release_sha=candidate.release_sha, config_bundle_sha256=bundle,
-                    session_settings=session_settings)
+                    session_settings=session_settings, active_terminal_sessions=active_terminal_sessions)
                 if outcome == 'reload_requested' and project_broker is not None and project_broker.reload_pending():
                     return 'reload_requested'
                 if outcome not in ("idle_timeout", "call_budget_exhausted", "settings_reload_requested"):
