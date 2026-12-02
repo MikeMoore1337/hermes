@@ -68,6 +68,37 @@ const assert=require('node:assert/strict'),{DatabaseSync}=require('node:sqlite')
  assert.equal(action('start_remote_tool_call',{operationId:c.id,tool:'write_file',arguments:{}}).state,'running');
  await new Promise(resolve=>setImmediate(resolve));pending.shift()({ok:true,result:{content:[]}});
  await new Promise(resolve=>setImmediate(resolve));
+ const d=start();await new Promise(resolve=>setImmediate(resolve));
+ pending.shift()({ok:false});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(action('get_tool_result',{operationId:d.id}).state,'unknown');
+ const e=start();assert.equal(e.result.reason,'operation_device_busy');
+ const configCall=hub.call;
+ dev.tools.push({name:'hermes_get_cached_result'});
+ hub.call=async()=>({content:[{type:'text',text:JSON.stringify({status:'found',result:{content:[]}})}]});
+ assert.equal(action('get_tool_result',{operationId:d.id}).recovery_requested,true);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(action('get_tool_result',{operationId:d.id}).state,'success');
+ assert.equal(action('start_remote_tool_call',{operationId:e.id,tool:'write_file',arguments:{}}).state,'running');
+ await new Promise(resolve=>setImmediate(resolve));
+ const afterRestart=await import(pathToFileURL(process.argv[1]).href+'?restart-limit=1');
+ const resumed=(name,args)=>afterRestart.operationAction(name,args,hub,store,ctx,invoke);
+ const f=resumed('prepare_remote_tool_call',{deviceId:id});
+ assert.equal(resumed('get_tool_result',{operationId:e.id}).state,'unknown');
+ assert.equal(resumed('start_remote_tool_call',{operationId:f.operationId,tool:'write_file',arguments:{}}).reason,'operation_device_busy');
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(resumed('get_tool_result',{operationId:e.id}).state,'success');
+ assert.equal(resumed('start_remote_tool_call',{operationId:f.operationId,tool:'write_file',arguments:{}}).state,'running');
+ await new Promise(resolve=>setImmediate(resolve));
+ pending.shift()({ok:true,result:{content:[]}});pending.shift()({ok:true,result:{content:[]}});
+ await new Promise(resolve=>setImmediate(resolve));hub.call=configCall;
+ const g=start();await new Promise(resolve=>setImmediate(resolve));
+ pending.shift()({ok:false});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(start().result.reason,'operation_device_busy');
+ const realClock=Date.now;Date.now=()=>realClock()+24*60*60*1000+1000;
+ const afterExpiry=start();assert.equal(afterExpiry.result.state,'running');
+ assert.equal(db.prepare('SELECT id FROM hermes_remote_calls WHERE id=?').get(g.id),undefined);
+ Date.now=realClock;await new Promise(resolve=>setImmediate(resolve));
+ pending.shift()({ok:true,result:{content:[]}});await new Promise(resolve=>setImmediate(resolve));
  failAudit=true;assert.equal((await set(2,4)).status,'unknown');failAudit=false;
  assert.equal((await read()).relay_operation_settings.max_running_recoverable_calls,1);
  assert.equal((await set(2,4)).status,'changed');
@@ -480,7 +511,8 @@ const largeResult=restarted.operationAction('get_tool_result',{operationId:large
 assert.equal(largeResult.state,'success'); assert.equal(largeResult.result_available,false);
 const completions=[];
 const slow=()=>new Promise(resolve=>completions.push(resolve));
-for(let i=0;i<4;i++) {
+// The unresolved operation from the relay restart retains one of four slots.
+for(let i=0;i<3;i++) {
  const op=restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,slow);
  const run=restarted.operationAction('start_remote_tool_call',{operationId:op.operationId,tool:'write_file',arguments:{}},hub,store,ctx,slow);
  assert.equal(run.state,'running');
@@ -490,7 +522,7 @@ const fifthArgs={operationId:fifth.operationId,tool:'write_file',arguments:{}};
 assert.equal(restarted.operationAction('start_remote_tool_call',fifthArgs,hub,store,ctx,slow).reason,'operation_device_busy');
 assert.equal(restarted.operationAction('get_tool_result',{operationId:fifth.operationId},hub,store,ctx,slow).state,'waiting');
 await new Promise(resolve=>setImmediate(resolve));
-assert.equal(completions.length,4);
+assert.equal(completions.length,3);
 for(const done of completions) done({ok:true,result:{content:[]}});
 await new Promise(resolve=>setImmediate(resolve));
 assert.equal(restarted.operationAction('start_remote_tool_call',fifthArgs,hub,store,ctx,largeInvoke).state,'running');

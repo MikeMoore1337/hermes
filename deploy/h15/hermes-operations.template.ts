@@ -591,7 +591,9 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
       store.db.exec('ROLLBACK');
       return {status:'refused',reason:'operation_already_started_or_finished_do_not_retry'};
     }
-    const running = store.db.prepare("SELECT count(*) AS n FROM hermes_remote_calls WHERE device_id=? AND state='running'")
+    // Unknown can still be executing after a lost response or relay restart.
+    // Keep its slot until recovery or bounded journal expiry, not merely until timeout.
+    const running = store.db.prepare("SELECT count(*) AS n FROM hermes_remote_calls WHERE device_id=? AND state IN ('running','unknown')")
       .get(row.device_id) as {n:number};
     const currentGrant=store.getDevice(row.device_id);
     if (!currentGrant || currentGrant.user_id!==ctx.userId || currentGrant.paused) throw Error('relay_limit_unavailable');

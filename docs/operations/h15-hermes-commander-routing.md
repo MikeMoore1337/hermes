@@ -102,7 +102,10 @@ with `get_config`, then provide it as `expected_revision` with the desired value
 Each setting has its own revision; the snapshots are not an atomic combined observation.
 The relay limit is stored and audited in the existing relay database, applies
 immediately to new recoverable calls, and does not cancel already running work.
-Direct calls and OS resources are outside that limit. A missing or corrupted
+Operations with an unknown outcome also occupy a relay slot until their result
+is recovered or the 24-hour journal retention expires; expiry does not prove
+that work has stopped. Direct calls and OS resources are outside that limit.
+A missing or corrupted
 previously provisioned limit, or a rotated grant, fails closed for new recoverable
 calls until owner recovery; it is not silently reset to four. Older relays ignore
 this setting, so a rollback to one can widen a narrowed limit. The missing-setting
