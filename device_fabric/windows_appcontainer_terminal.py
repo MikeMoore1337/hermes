@@ -11,6 +11,7 @@ from ctypes import wintypes
 import os
 import subprocess
 import threading
+import time
 
 from device_fabric.windows_personal_job import _Extended
 
@@ -84,6 +85,8 @@ def _apis():
     k.ResumeThread.restype = wintypes.DWORD
     k.CloseHandle.argtypes = [wintypes.HANDLE]
     k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k.TerminateJobObject.restype = wintypes.BOOL
     k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     k.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     k.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
@@ -275,6 +278,23 @@ class AppContainerTerminal:
         if not self._k.GetExitCodeProcess(self._process, ctypes.byref(code)):
             raise TerminalDenied("appcontainer_terminal_denied")
         return code.value
+
+    def terminate_confirmed(self) -> bool:
+        """Request termination once and observe this job, never a recycled PID."""
+        if self._closed or not self._k or not self._job or not self._process:
+            return False
+        try:
+            if not self._k.TerminateJobObject(self._job, 1):
+                return False
+            deadline = time.monotonic() + 5.0
+            while True:
+                if self.poll() is not None:
+                    return True
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.02)
+        except Exception:
+            return False
 
     def close(self) -> None:
         if self._closed:

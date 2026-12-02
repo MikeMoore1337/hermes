@@ -1,8 +1,17 @@
 """Terminal session behavior with disposable, deterministic process doubles."""
 import unittest
 import time
+import os
+import sys
+import ctypes
+import subprocess
+import queue
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from device_fabric import windows_personal_terminal_sessions as sessions
+from device_fabric.windows_appcontainer_terminal import AppContainerTerminal
 
 
 class Terminal:
@@ -34,6 +43,12 @@ class Terminal:
     def close(self):
         self.closed = True
 
+    def terminate_confirmed(self):
+        if self.closed:
+            return False
+        self.status = 1
+        return True
+
 
 class TerminalSessionsTests(unittest.TestCase):
     def setUp(self):
@@ -63,6 +78,26 @@ class TerminalSessionsTests(unittest.TestCase):
         self.assertFalse(self.broker.dispatch("force_terminate", {"pid": terminal.pid})["isError"])
         self.assertTrue(terminal.closed)
         self.assertTrue(self.broker.dispatch("read_process_output", {"pid": terminal.pid})["isError"])
+
+    def test_unconfirmed_termination_is_unknown_and_session_is_not_reused(self):
+        terminal = self.start()
+        attempts = []
+        terminal.terminate_confirmed = lambda: attempts.append('request') or False
+        result = self.broker.dispatch("force_terminate", {"pid": terminal.pid})
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["content"][0]["text"], "H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY")
+        self.assertEqual(attempts, ['request'])
+        self.assertTrue(terminal.closed)
+        self.assertTrue(self.broker.dispatch("force_terminate", {"pid": terminal.pid})["isError"])
+        self.assertEqual(attempts, ['request'])
+
+    def test_already_exited_session_does_not_send_a_termination_request(self):
+        terminal = self.start()
+        terminal.status = 0
+        terminal.terminate_confirmed = lambda: self.fail('unexpected termination request')
+        result = self.broker.dispatch("force_terminate", {"pid": terminal.pid})
+        self.assertFalse(result["isError"])
+        self.assertIn("already exited", result["content"][0]["text"])
 
     def test_nonzero_exit_is_error_and_output_is_not_duplicated(self):
         result = self.broker.dispatch("start_process", {"command": "failed", "timeout_ms": 0})
@@ -140,7 +175,9 @@ class TerminalSessionsTests(unittest.TestCase):
             result = self.broker.dispatch("read_process_output", {"pid": terminal.pid, "timeout_ms": 0})
         self.assertTrue(result["isError"])
         self.assertTrue(terminal.closed)
-        self.assertFalse(self.broker.dispatch("force_terminate", {"pid": terminal.pid})["isError"])
+        cleanup = self.broker.dispatch("force_terminate", {"pid": terminal.pid})
+        self.assertTrue(cleanup["isError"])
+        self.assertEqual(cleanup["content"][0]["text"], "H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY")
 
     def test_background_drains_output_without_a_client_read(self):
         terminal = self.start()
@@ -204,5 +241,87 @@ class TerminalSessionsTests(unittest.TestCase):
             broker.close()
 
 
+class TerminationObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.terminal = object.__new__(AppContainerTerminal)
+        self.request = Mock(return_value=1)
+        self.terminal._k = SimpleNamespace(TerminateJobObject=self.request)
+        self.terminal._closed = False
+        self.terminal._job = 100
+        self.terminal._process = 200
+
+    def test_confirmed_requires_job_observation_after_one_request(self):
+        self.terminal.poll = Mock(side_effect=[None, 0])
+        with patch('device_fabric.windows_appcontainer_terminal.time.sleep'):
+            self.assertTrue(self.terminal.terminate_confirmed())
+        self.request.assert_called_once_with(100, 1)
+        self.assertEqual(self.terminal.poll.call_count, 2)
+
+    def test_request_failure_or_unobserved_exit_stays_unknown(self):
+        self.terminal.poll = Mock(return_value=None)
+        self.request.return_value = 0
+        self.assertFalse(self.terminal.terminate_confirmed())
+        self.terminal.poll.assert_not_called()
+        self.request.return_value = 1
+        with patch('device_fabric.windows_appcontainer_terminal.time.monotonic', side_effect=[0, 6]):
+            self.assertFalse(self.terminal.terminate_confirmed())
+        self.assertEqual(self.request.call_count, 2)
+
+    def test_observation_failure_stays_unknown(self):
+        self.terminal.poll = Mock(side_effect=OSError('synthetic'))
+        self.assertFalse(self.terminal.terminate_confirmed())
+        self.request.assert_called_once_with(100, 1)
+
+
+@unittest.skipUnless(os.name == 'nt', 'requires Windows job objects')
+class WindowsJobTerminationTests(unittest.TestCase):
+    def test_owned_job_and_child_termination_are_observed(self):
+        from ctypes import wintypes
+        from device_fabric.windows_appcontainer_terminal import _Accounting, _apis
+        from device_fabric.windows_personal_job import _Extended
+        kernel, _ = _apis()
+        job = kernel.CreateJobObjectW(None, None)
+        self.assertTrue(job)
+        limits = _Extended()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        terminal = object.__new__(AppContainerTerminal)
+        terminal._k = kernel
+        terminal._closed = False
+        terminal._job = job
+        terminal._process = terminal._input = terminal._output = None
+        child = None
+        try:
+            self.assertTrue(kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
+            script = ("import subprocess,sys,time;sys.stdin.readline();"
+                      "subprocess.Popen([sys.executable,'-c','import time; time.sleep(120)'],"
+                      "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);"
+                      "print('ready',flush=True);time.sleep(120)")
+            child = subprocess.Popen([sys.executable, '-c', script],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            terminal._process = kernel.OpenProcess(0x00100501, False, child.pid)
+            self.assertTrue(terminal._process)
+            self.assertTrue(kernel.AssignProcessToJobObject(job, terminal._process))
+            child.stdin.write('start\n')
+            child.stdin.flush()
+            ready = queue.Queue()
+            threading.Thread(target=lambda: ready.put(child.stdout.readline()), daemon=True).start()
+            self.assertEqual(ready.get(timeout=10), 'ready\n')
+            accounting = _Accounting()
+            self.assertTrue(kernel.QueryInformationJobObject(job, 1, ctypes.byref(accounting),
+                                                             ctypes.sizeof(accounting), None))
+            self.assertGreaterEqual(accounting.active, 2)
+            self.assertTrue(terminal.terminate_confirmed())
+            self.assertIsNotNone(child.wait(timeout=10))
+        finally:
+            terminal.close()
+            if child is not None:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=10)
+                child.stdin.close()
+                child.stdout.close()
 if __name__ == "__main__":
     unittest.main()

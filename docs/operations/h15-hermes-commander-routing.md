@@ -285,6 +285,11 @@ the PID, so a recycled PID cannot retarget that request. CPU and memory values
 come from the preceding inventory sample, not the retained handle. Managed
 terminal sessions use `force_terminate`. This does not prove the executable or
 the process's purpose stayed unchanged while the handle was retained.
+On the Windows personal terminal, termination is requested against the retained
+job handle, and success requires observing the terminal process exited and the
+job's active-process count at zero. An unconfirmed request reports
+`H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY`; cleanup still releases
+the session. This observation covers the job, not processes outside it.
 For a Windows personal terminal, `read_process_output` and
 `interact_with_process` return the observed exit code in a separate text block
 when output is returned after the process has exited. The first block remains

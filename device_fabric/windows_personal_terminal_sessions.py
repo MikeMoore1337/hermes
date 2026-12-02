@@ -218,10 +218,27 @@ class PersonalTerminalSessions:
                 if set(args) != {"pid"}:
                     raise ValueError()
                 session.stop.set()
-                with session.lock:
-                    session.terminal.close()
-                del self._sessions[pid]
-                return _result(f"Terminated session {pid}")
+                confirmed = False
+                already_exited = False
+                exit_status = None
+                try:
+                    with session.lock:
+                        try:
+                            exit_status = session.terminal.poll()
+                            already_exited = exit_status is not None
+                            confirmed = already_exited or session.terminal.terminate_confirmed() is True
+                        finally:
+                            session.terminal.close()
+                except Exception:
+                    confirmed = False
+                finally:
+                    self._sessions.pop(pid, None)
+                if confirmed:
+                    return _result(f"Session {pid} already exited with code {exit_status}" if already_exited else
+                                   f"Terminated session {pid}; job observed empty")
+                return {"content": [{"type": "text", "text": "H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY"},
+                                    {"type": "text", "text": "HERMES_TERMINAL_TERMINATION_UNCONFIRMED"}],
+                        "isError": True}
             if session.overflow or session.failed:
                 raise ValueError()
             if name == "interact_with_process":
