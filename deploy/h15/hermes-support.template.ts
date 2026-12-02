@@ -107,11 +107,14 @@ export function supportAction(name:string, args:unknown, store:SupportAudit, use
                   !latest || latest.ownerId !== userId || latest.info?.deviceId !== input.deviceId || latest.socket !== socket ||
                   socket.hermesAuthTokenHash !== verified.token_hash)
                 transport='identity_or_grant_unverified';
-              else if (socket.readyState === 3) transport='socket_closed_observed';
-              else if (socket.readyState === 2) transport='disconnect_pending';
-              else if (socket.readyState === 0 || socket.readyState === 1) {
-                socket.terminate(); changed=true; transport='disconnect_requested';
-              } else transport='socket_state_unverified';
+              else {
+                const stateAfterAudit:unknown=Reflect.get(socket,'readyState');
+                if (stateAfterAudit === 3) transport='socket_closed_observed';
+                else if (stateAfterAudit === 2) transport='disconnect_pending';
+                else if (stateAfterAudit === 0 || stateAfterAudit === 1) {
+                  socket.terminate(); changed=true; transport='disconnect_requested';
+                } else transport='socket_state_unverified';
+              }
             }
           } else transport='socket_state_unverified';
         }
