@@ -566,7 +566,8 @@ const winRoots=['D:/Pet-projects/yfc-dev','D:/Pet-projects/financial-horizon','D
 const winEnv=roots=>`Process 42 exited with code 0\\nGIT_CONFIG_COUNT=${roots.length}\\n`+
  roots.map((root,i)=>`GIT_CONFIG_KEY_${i}=safe.directory\\nGIT_CONFIG_VALUE_${i}=${root}\\n`).join('');
 const manyWinRoots=['D:/Pet-projects/yfc-dev',...Array.from({length:15},(_,i)=>'D:/Pet-projects/project-'+String(i).padStart(2,'0'))];
-const manyWinInvoke=async()=>({ok:true,result:{content:[{type:'text',text:winEnv(manyWinRoots)}]}});
+const manyWinInvoke=async tool=>({ok:true,result:{content:[{type:'text',text:tool==='get_file_info'
+ ? 'isDirectory: true' : winEnv(manyWinRoots)}]}});
 assert.equal((await api.discoveredPersonalWorkspaceAction({project:'project-14-windows'},[personal],manyWinInvoke)).status,'resolved');
 const tooManyWinInvoke=async()=>({ok:true,result:{content:[{type:'text',text:winEnv([...manyWinRoots,'D:/Pet-projects/project-15'])}]}});
 assert.equal((await api.discoveredPersonalWorkspaceAction({project:'project-14-windows'},[personal],tooManyWinInvoke)).reason,'personal_discovery_unavailable');
@@ -619,8 +620,19 @@ assert.equal((await api.preferPersonalWorkspace({project:'fh'},personalDevices,i
  'personal_discovery_unavailable');
 let dynamic=await api.discoveredPersonalWorkspaceAction({project:'financial-horizon-windows'},personalDevices,discoveryInvoke);
 assert.equal(dynamic.root,'D:\\\\Pet-projects\\\\financial-horizon'); assert.equal(dynamic.git_verified,false);
+for (const project of ['FH Windows','fh-windows','Financial Horizon Windows Original']) {
+ const result=await api.discoveredPersonalWorkspaceAction({project},personalDevices,discoveryInvoke);
+ assert.equal(result.root,dynamic.root);
+ assert.equal(result.deviceId,personal.deviceId);
+ assert.deepEqual(discoveryCalls.at(-1),{tool:'get_file_info',args:{path:result.root,deviceId:personal.deviceId}});
+ assert.equal(await api.preferPersonalWorkspace({project},personalDevices,discoveryInvoke),null);
+}
+const staleExplicit=await api.discoveredPersonalWorkspaceAction({project:'FH Windows'},personalDevices,missingDirectory);
+assert.equal(staleExplicit.reason,'personal_project_unavailable');
+assert.equal(staleExplicit.root,undefined);
 dynamic=await api.discoveredPersonalWorkspaceAction({project:'demo-hermes-vps'},personalDevices,discoveryInvoke);
 assert.equal(dynamic.root,'/projects/demo'); assert.equal(dynamic.deviceId,hermesOriginal.deviceId);
+assert.equal((await api.discoveredPersonalWorkspaceAction({project:'demo Hermes VPS'},personalDevices,discoveryInvoke)).root,'/projects/demo');
 assert.equal((await api.discoveredPersonalWorkspaceAction({project:'random'},personalDevices,discoveryInvoke)).reason,'unknown_workspace');
 for (const bad of [winEnv(['D:/Pet-projects/yfc-dev','D:/Pet-projects/second-brain-workspace']),
  winEnv(['D:/Pet-projects/yfc-dev','D:/Pet-projects/yfc-dev/sub']),

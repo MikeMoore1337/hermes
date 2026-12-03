@@ -351,6 +351,14 @@ See [native MCP workspace contract and live evidence](h15-brc-workspaces-mcp.md)
 including the exact source SHA, CI run, both client acceptance records,
 sanctioned roots, per-command Git safe.directory handling and remaining gates.
 
+In the Stage 2B candidate, both `FH Windows` and `financial-horizon-windows`
+select the Windows personal route if the approved project is discoverable. Known
+aliases also work with `Hermes VPS` and `YFC VPS` qualifiers. A qualified route
+checks that the selected device can currently inspect the directory, even if it
+already reported the path in its configured roots. An unavailable directory
+returns `personal_project_unavailable`. The explicit sandbox alias selects the
+sandbox separately.
+
 ## Workspace registry and trust boundaries
 
 The Stage 2B candidate changes unqualified project lookup: it inspects the

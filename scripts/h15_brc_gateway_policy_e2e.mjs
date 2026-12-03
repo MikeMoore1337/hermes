@@ -714,6 +714,7 @@ try {
     store.listDevices=()=>[personalGrant];
     personalDevice.tools.push({name:'start_process'},{name:'get_file_info'});
     const projectCalls=[];
+    let personalDirectoryAvailable=true;
     const syntheticGit={schema:1,status:'observed',head:'c'.repeat(40),branch:'main',detached:false,
       origin:'https://github.com/example/project.git',origin_status:'public_https'};
     hub.call=async (_id,name,args)=>{
@@ -724,7 +725,8 @@ try {
       if (name==='start_process') return {content:[{type:'text',text:
         'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=safe.directory\nGIT_CONFIG_VALUE_0=D:/Pet-projects/yfc-dev\n'+
         'GIT_CONFIG_KEY_1=safe.directory\nGIT_CONFIG_VALUE_1=D:/Pet-projects/financial-horizon\n'}]};
-      if (name==='get_file_info') return {content:[{type:'text',text:'isDirectory: true'}]};
+      if (name==='get_file_info') return {content:[{type:'text',text:personalDirectoryAvailable
+        ? 'isDirectory: true' : 'Directory unavailable'}],isError:!personalDirectoryAvailable};
       throw Error('UNEXPECTED_PROJECT_CALL');
     };
     const resolved=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'fh'}});
@@ -735,6 +737,20 @@ try {
         project.verification_required_before_write!==true ||
         projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info,start_process')
       throw Error('PERSONAL_FIRST_PROJECT_ROUTING_FAILED');
+    projectCalls.length=0;
+    const qualified=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'FH Windows'}});
+    const qualifiedProject=JSON.parse(qualified.content[0].text);
+    if (qualified.isError || qualifiedProject.root!==project.root || qualifiedProject.deviceId!==personalId ||
+        projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info,start_process')
+      throw Error('PERSONAL_QUALIFIED_ALIAS_ROUTING_FAILED');
+    personalDirectoryAvailable=false;
+    projectCalls.length=0;
+    const stale=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'financial-horizon-windows'}});
+    const staleProject=JSON.parse(stale.content[0].text);
+    if (!stale.isError || staleProject.reason!=='personal_project_unavailable' || Object.hasOwn(staleProject,'root') ||
+        projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info')
+      throw Error('PERSONAL_DISCOVERED_ROOT_WITHOUT_DIRECTORY_REFUSED');
+    personalDirectoryAvailable=true;
     // Linux uses fixed OS-managed Python/Git paths and returns only sanitized
     // metadata. Both paths remain inside their existing device confinement.
     const vpsId='h454-linux-personal-hermes-'+'c'.repeat(32);
