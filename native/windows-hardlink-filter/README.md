@@ -10,7 +10,8 @@ requests pass through. [Microsoft FILE_INFORMATION_CLASS reference](https://lear
 The demand-start driver accepts manual attachment only to one local NTFS
 volume. Its exact kernel volume GUID comes from the service's
 `Parameters\LabVolumeGuid` registry value. An absent or invalid value prevents
-registration. The INF template disables automatic attachment. It has no
+registration. Driver initialization requires Windows build 26100 or later.
+The INF template disables automatic attachment. It has no
 default volume or altitude.
 
 ## Build
@@ -34,8 +35,9 @@ binaries outside the checkout. [Microsoft WDK download and NuGet instructions](h
    system partition.
 2. Render `lab.inf.in` with the exact guarded volume GUID in the kernel
    format `\??\Volume{GUID}`, a valid version and date, and an altitude
-   reserved for the lab. Validate the rendered INF with `InfVerif`. Generate
-   and test-sign the package in the guest. Keep the signing identity and trust
+   reserved for the lab. Validate the rendered INF with `InfVerif` and check
+   signability with `Inf2Cat` for the guest OS. Generate and test-sign the
+   package in the guest. Keep the signing identity and trust
    in the VM. [Microsoft minifilter INF requirements](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/creating-an-inf-file-for-a-minifilter-driver)
 3. Load the signed package in the VM and attach its instance manually to the
    guarded volume. Keep the control volume unguarded. Run `verify_lab.ps1`

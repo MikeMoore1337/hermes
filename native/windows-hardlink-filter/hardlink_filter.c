@@ -151,7 +151,16 @@ static const FLT_REGISTRATION Registration = {
 NTSTATUS
 DriverEntry(_In_ PDRIVER_OBJECT driver, _In_ PUNICODE_STRING registryPath)
 {
-    NTSTATUS status = ReadLabVolume(registryPath);
+    RTL_OSVERSIONINFOW version = { .dwOSVersionInfoSize = sizeof(version) };
+    NTSTATUS status = RtlGetVersion(&version);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (version.dwBuildNumber < 26100) {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    status = ReadLabVolume(registryPath);
     if (!NT_SUCCESS(status)) {
         return status;
     }

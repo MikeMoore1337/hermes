@@ -10,10 +10,10 @@ PnpLockdown = 1
 [DestinationDirs]
 DriverFiles = 13
 
-[DefaultInstall.NTamd64.10.0...26100]
+[DefaultInstall.NTamd64]
 CopyFiles = DriverFiles
 
-[DefaultInstall.NTamd64.10.0...26100.Services]
+[DefaultInstall.NTamd64.Services]
 AddService = HermesHardlinkLab,0x00000002,LabService
 
 [LabService]
