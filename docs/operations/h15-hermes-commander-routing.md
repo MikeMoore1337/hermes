@@ -286,6 +286,9 @@ marked as errors. With the patched upstream binary handler, a file detected as
 generic binary returns a JSON base64 page, using byte `offset` and `length`
 from 1 to 8192. Its `metadataVersion` fingerprints file metadata, not file
 contents; matching versions across pages does not prove an unchanged file.
+If the opened file has multiple links when its metadata is checked before or
+after the read, the handler refuses the page. The Windows native read helper
+also checks the link count on its opened handle again before returning bytes.
 Binary detection remains upstream content-based and older device bundles may
 still return `H454_PERSONAL_UNSUPPORTED_BINARY_READ`. Supported image and
 document handlers remain distinct. These flags do not prove safe concurrent writes or
@@ -294,8 +297,8 @@ For text `edit_block`, the patched upstream reader checks that the original
 bytes are valid UTF-8 before any edit write. Non-UTF-8 input is refused
 with `HERMES_TEXT_EDIT_ENCODING_UNSUPPORTED`; valid UTF-8 including a BOM, CRLF
 and an actual replacement character remains valid. Immediately before handing
-off to the writer, `edit_block` rechecks the resolved path and original byte
-length and digest. A changed or removed source returns
+off to the writer, `edit_block` rechecks the resolved path, file identity,
+single-link status, and original byte length and digest. A changed or removed source returns
 `HERMES_TEXT_EDIT_SOURCE_CHANGED`. A failed read returns
 `HERMES_TEXT_EDIT_SOURCE_UNVERIFIED`. Read the current file before preparing a
 new edit. Another process can still change the file between the check and the

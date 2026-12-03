@@ -16,6 +16,32 @@ function assert(value, label) {
   if (!value) failures.push(label);
   else console.log(label + '=PASS');
 }
+async function observeLinkCountChange(path, run) {
+  const originalOpen = fsPromises.open;
+  let observed = false;
+  try {
+    fsPromises.open = async (...args) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === path && typeof args[1] === 'number') {
+        const stat = handle.stat.bind(handle);
+        let checks = 0;
+        handle.stat = async (...options) => {
+          const info = await stat(...options);
+          if (++checks === 2) {
+            info.nlink = typeof info.nlink === 'bigint' ? 2n : 2;
+            observed = true;
+          }
+          return info;
+        };
+      }
+      return handle;
+    };
+    const result = await run();
+    return {result, observed};
+  } finally {
+    fsPromises.open = originalOpen;
+  }
+}
 assert(process.getuid?.() === 65534, 'OS_NON_ROOT');
 assert(process.env.BRC_HOME?.startsWith('/workspace/'), 'OS_ISOLATED_HOME');
 
@@ -47,6 +73,11 @@ try { binaryPage = JSON.parse(binaryText); } catch {}
 assert(binary.isError !== true && binaryPage?.encoding === 'base64' && typeof binaryPage.data === 'string' &&
        Buffer.from(binaryPage.data, 'base64').equals(binaryBytes) && binaryPage.eof === true,
        'MCP_BINARY_BOUNDED_BASE64_READ');
+const binaryLink = await observeLinkCountChange(binaryPath, () => callTool('read_file', {path: binaryPath}));
+const deniedBinaryText = JSON.stringify(binaryLink.result);
+assert(binaryLink.observed && binaryLink.result.isError === true &&
+       deniedBinaryText.includes('HERMES_BINARY_READ_DENIED') &&
+       !deniedBinaryText.includes(binaryBytes.toString('base64')), 'MCP_BINARY_LINK_CHANGE_REFUSED');
 const textRead = await callTool('read_file', {path: '/workspace/allowed.txt'});
 assert(textRead.isError !== true && textRead.content.some(item => item.text?.includes('approved-workspace-data')),
        'MCP_TEXT_READ_UNCHANGED');
@@ -224,6 +255,13 @@ for (const observed of ['writer\n', null]) {
   assert(observed === null ? !fs.existsSync(stalePath) : fs.readFileSync(stalePath, 'utf8') === observed,
     'MCP_EDIT_CONCURRENT_CHANGE_PRESERVED');
 }
+
+fs.writeFileSync(stalePath, 'before\n');
+const editLink = await observeLinkCountChange(stalePath,
+  () => callTool('edit_block', {file_path: stalePath, old_string: 'before', new_string: 'edit'}));
+assert(editLink.observed && editLink.result.isError === true &&
+       JSON.stringify(editLink.result).includes('HERMES_TEXT_EDIT_SOURCE_CHANGED') &&
+       fs.readFileSync(stalePath, 'utf8') === 'before\n', 'MCP_EDIT_LINK_CHANGE_REFUSED');
 
 const invalidEdit = await callTool('edit_block', {});
 const afterError = await callTool('write_file', {path:'/workspace/unlocked.txt', content:'ok', mode:'rewrite'});

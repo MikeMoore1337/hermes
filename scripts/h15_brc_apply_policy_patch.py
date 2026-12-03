@@ -308,7 +308,8 @@ def binary_read_errors(raw: str) -> str:
             }
             const after = await file.stat();
             if (options?.signal?.aborted || before.dev !== after.dev || before.ino !== after.ino ||
-                before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs)
+                after.nlink !== 1 || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
+                before.ctimeMs !== after.ctimeMs)
                 throw Error();
             const metadataVersion = createHash('sha256').update([before.dev,before.ino,before.size,
                 before.mtimeMs,before.ctimeMs].join(':')).digest('hex');
@@ -519,15 +520,20 @@ def stale_text_edit(filesystem: str, edit: str) -> tuple[str, str]:
             const flags = h1063FsFlags.O_RDONLY | h1063FsFlags.O_NOFOLLOW | h1063FsFlags.O_NONBLOCK;
             const file = await fs.open(path, flags);
             try {
-                const info = await file.stat();
-                if (!info.isFile() || info.size !== bytes) return false;
+                const info = await file.stat({bigint: true});
+                if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(bytes)) return false;
                 const digest = h1063CreateHash('sha256');
                 let size = 0;
                 for await (const chunk of file.createReadStream({ signal, end: bytes, autoClose: false })) {
                     size += chunk.length;
                     digest.update(chunk);
                 }
-                return size === bytes && digest.digest('hex') === expected;
+                const after = await file.stat({bigint: true});
+                const named = await fs.lstat(path, {bigint: true});
+                return [after, named].every(item => item.isFile() && item.nlink === 1n &&
+                    item.dev === info.dev && item.ino === info.ino && item.size === info.size &&
+                    item.mtimeNs === info.mtimeNs && item.ctimeNs === info.ctimeNs) &&
+                    size === bytes && digest.digest('hex') === expected;
             } finally {
                 await file.close();
             }
