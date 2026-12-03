@@ -414,17 +414,20 @@ class AdapterOutcomeTests(unittest.TestCase):
         node = shutil.which('node')
         if not node:
             self.skipTest('Node unavailable')
+        handlers = []
+        for adapter in ('h454_windows_personal_dispatcher.mjs', 'h454_linux_personal_dispatcher.mjs'):
+            source = (ROOT / 'scripts' / adapter).read_text(encoding='utf-8')
+            marker = '    let dispatched = false;'
+            self.assertEqual(source.count(marker), 1, adapter)
+            begin = source.index(marker)
+            end = source.index('\n  }\n}', begin)
+            handlers.append(
+                f"[{adapter!r}, async function(frame, authorize, callTool, send, normalizeToolOutcome, roots, checkPath, "
+                f"checkPdfResource, checkExistingWorkbook, entry, base) {{\n{source[begin:end]}\n}}]"
+            )
         code = r"""
-const assert = require('node:assert/strict'), fs = require('node:fs');
-const source = fs.readFileSync(process.argv[2], 'utf8').replace(/\r\n/g, '\n');
-const begin = source.indexOf('    let dispatched = false;');
-const end = source.indexOf('\n  }\n}', begin);
-assert.ok(begin >= 0 && end > begin);
-const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-const handle = new AsyncFunction('frame', 'authorize', 'callTool', 'send',
-  'normalizeToolOutcome', 'roots', 'checkPath', 'checkPdfResource',
-  'checkExistingWorkbook', 'entry', 'base', source.slice(begin, end));
-(async () => {
+const assert = require('node:assert/strict');
+async function exercise(handle) {
   const frames = [], effects = [];
   const callTool = async (_name, args) => {
     effects.push(args.value);
@@ -449,16 +452,30 @@ const handle = new AsyncFunction('frame', 'authorize', 'callTool', 'send',
   }
   assert.equal(frames[2].result.content[0].text, 'success');
   assert.equal(frames[3].result.content[0].text, 'H454_PERSONAL_CALL_DENIED');
-})().catch(err => { console.error(err); process.exitCode=1; });
+}
+async function main() {
+  const started = performance.now();
+  const deadline = setTimeout(() => { console.error('Adapter outcome checks timed out'); process.exit(1); }, 10000);
+  try {
+    for (const [adapter, handle] of handlers) {
+      try { await exercise(handle); }
+      catch (error) { throw new Error(adapter, {cause:error}); }
+    }
+    assert.ok(performance.now() - started < 10000, 'Adapter outcome checks exceeded 10 seconds');
+    console.log('ADAPTER_OUTCOME_SCENARIOS=PASS');
+  } finally { clearTimeout(deadline); }
+}
+main().catch(err => { console.error(err); process.exitCode=1; });
 """
         with tempfile.TemporaryDirectory(prefix='h454-adapter-outcome-') as temporary:
             fixture = Path(temporary) / 'adapter-outcome.cjs'
-            fixture.write_text(code, encoding='utf-8')
-            for adapter in ('h454_windows_personal_dispatcher.mjs', 'h454_linux_personal_dispatcher.mjs'):
-                with self.subTest(adapter=adapter):
-                    result = subprocess.run([node, str(fixture), str(ROOT / 'scripts' / adapter)],
-                                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
-                    self.assertEqual(result.returncode, 0, result.stderr)
+            fixture.write_text('const handlers = [\n' + ',\n'.join(handlers) + '\n];\n' + code,
+                               encoding='utf-8')
+            # The JS deadline limits scenario execution separately from hosted Node startup.
+            result = subprocess.run([node, str(fixture)], stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=40)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('ADAPTER_OUTCOME_SCENARIOS=PASS', result.stdout)
 
 
 if os.name != "nt":
