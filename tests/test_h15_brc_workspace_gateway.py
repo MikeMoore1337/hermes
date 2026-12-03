@@ -630,6 +630,30 @@ for (const project of ['FH Windows','fh-windows','Financial Horizon Windows Orig
 const staleExplicit=await api.discoveredPersonalWorkspaceAction({project:'FH Windows'},personalDevices,missingDirectory);
 assert.equal(staleExplicit.reason,'personal_project_unavailable');
 assert.equal(staleExplicit.root,undefined);
+const configRoot=(access_path,original_path=access_path)=>({access_path,original_path});
+const windowsConfig=async()=>({status:'ok',roots:winRoots.map(root=>configRoot(root))});
+let verifiedDirectories=0;
+const directoryOnly=async(tool)=>{
+ assert.equal(tool,'get_file_info');
+ verifiedDirectories++;
+ return {ok:true,result:{content:[{type:'text',text:'isDirectory: true'}]}};
+};
+assert.equal((await api.discoveredPersonalWorkspaceAction({project:'FH Windows'},personalDevices,directoryOnly,windowsConfig)).root,dynamic.root);
+const linuxConfig=async()=>({status:'ok',roots:[configRoot('/workspace','/srv/synthetic-main'),
+ configRoot('/projects/demo','/srv/synthetic-demo')]});
+assert.equal((await api.discoveredPersonalWorkspaceAction({project:'demo Hermes VPS'},personalDevices,directoryOnly,linuxConfig)).root,'/projects/demo');
+assert.equal(verifiedDirectories,2);
+for (const snapshot of [
+ {status:'refused',reason:'config_unavailable'},
+ {status:'refused',reason:'config_busy'},
+ {status:'ok',roots:[configRoot(winRoots[0]),configRoot(winRoots[1],winRoots[2])]},
+ {status:'ok',roots:[configRoot(winRoots[0]),configRoot('D:/Pet-projects/.artifacts')]},
+]) {
+ const result=await api.discoveredPersonalWorkspaceAction({project:'FH Windows'},personalDevices,
+   directoryOnly,async()=>snapshot);
+ assert.equal(result.reason,'personal_discovery_unavailable');
+}
+assert.equal(verifiedDirectories,2);
 dynamic=await api.discoveredPersonalWorkspaceAction({project:'demo-hermes-vps'},personalDevices,discoveryInvoke);
 assert.equal(dynamic.root,'/projects/demo'); assert.equal(dynamic.deviceId,hermesOriginal.deviceId);
 assert.equal((await api.discoveredPersonalWorkspaceAction({project:'demo Hermes VPS'},personalDevices,discoveryInvoke)).root,'/projects/demo');

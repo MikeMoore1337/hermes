@@ -250,7 +250,7 @@ function personalProfile(id:string):{name:string;platform:string}|null {
         ? {name:'H454 YFC VPS personal Commander',platform:'linux'} : null;
 }
 export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
-    ctx:InvokeContext):Promise<Record<string,unknown>> {
+    ctx:InvokeContext, source:'settings'|'workspace'='settings'):Promise<Record<string,unknown>> {
   const args = inputObject(raw,['deviceId']);
   if (!args || (args.deviceId !== undefined && (typeof args.deviceId !== 'string' ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(args.deviceId)))) return {status:'refused',reason:'invalid_arguments'};
@@ -271,7 +271,7 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
   pending.set(id,ctx.userId);
   const started = Date.now(), socket = dev.socket, tokenHash = grant.token_hash;
   try {
-    const reply = await hub.call(id,CONFIG_TOOL,{}, {timeoutMs:8000});
+    const reply = await hub.call(id,CONFIG_TOOL,{}, {timeoutMs:source==='workspace' ? 30_000 : 8_000});
     const current = store.getDevice(id), live = hub.get(id);
     // A one-call session can close immediately after its socket-bound reply.
     if (!current || current.user_id !== ctx.userId || current.device_id !== id || current.paused ||

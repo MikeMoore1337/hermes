@@ -715,42 +715,55 @@ try {
     personalDevice.tools.push({name:'start_process'},{name:'get_file_info'});
     const projectCalls=[];
     let personalDirectoryAvailable=true;
+    let personalConfigAvailable=true;
     const syntheticGit={schema:1,status:'observed',head:'c'.repeat(40),branch:'main',detached:false,
       origin:'https://github.com/example/project.git',origin_status:'public_https'};
-    hub.call=async (_id,name,args)=>{
+    const invokePersonalProject=async (_id,name,args,opts)=>{
       projectCalls.push({name,args});
+      if (name==='hermes_inspect_personal_config') {
+        if (opts.timeoutMs!==30_000 || Object.keys(args).length!==0) throw Error('WORKSPACE_CONFIG_QUERY_DRIFT');
+        if (!personalConfigAvailable) return {content:[],isError:true};
+        const roots=['D:/Pet-projects/yfc-dev','D:/Pet-projects/financial-horizon']
+          .map(path=>({access_path:path,original_path:path}));
+        return {content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',roots,operations:['get_file_info']})}]};
+      }
       if (name==='start_process' && args.command.startsWith('"C:\\Windows\\System32\\WindowsPowerShell'))
         return {content:[{type:'text',text:'Process 42 exited with code 0\nH1063_GIT_METADATA='+
           Buffer.from(JSON.stringify(syntheticGit)).toString('base64')+'\n'}]};
-      if (name==='start_process') return {content:[{type:'text',text:
-        'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=safe.directory\nGIT_CONFIG_VALUE_0=D:/Pet-projects/yfc-dev\n'+
-        'GIT_CONFIG_KEY_1=safe.directory\nGIT_CONFIG_VALUE_1=D:/Pet-projects/financial-horizon\n'}]};
       if (name==='get_file_info') return {content:[{type:'text',text:personalDirectoryAvailable
         ? 'isDirectory: true' : 'Directory unavailable'}],isError:!personalDirectoryAvailable};
       throw Error('UNEXPECTED_PROJECT_CALL');
     };
+    hub.call=invokePersonalProject;
     const resolved=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'fh'}});
     const project=JSON.parse(resolved.content[0].text);
     if (resolved.isError || project.scope!=='native-personal' ||
         project.root!=='D:\\Pet-projects\\financial-horizon' || project.git_verified!==false ||
         project.git_metadata_status!=='observed_not_attested' || project.head!==syntheticGit.head ||
         project.verification_required_before_write!==true ||
-        projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info,start_process')
+        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config,get_file_info,start_process')
       throw Error('PERSONAL_FIRST_PROJECT_ROUTING_FAILED');
     projectCalls.length=0;
     const qualified=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'FH Windows'}});
     const qualifiedProject=JSON.parse(qualified.content[0].text);
     if (qualified.isError || qualifiedProject.root!==project.root || qualifiedProject.deviceId!==personalId ||
-        projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info,start_process')
+        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config,get_file_info,start_process')
       throw Error('PERSONAL_QUALIFIED_ALIAS_ROUTING_FAILED');
     personalDirectoryAvailable=false;
     projectCalls.length=0;
     const stale=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'financial-horizon-windows'}});
     const staleProject=JSON.parse(stale.content[0].text);
     if (!stale.isError || staleProject.reason!=='personal_project_unavailable' || Object.hasOwn(staleProject,'root') ||
-        projectCalls.map(call=>call.name).join(',')!=='start_process,get_file_info')
+        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config,get_file_info')
       throw Error('PERSONAL_DISCOVERED_ROOT_WITHOUT_DIRECTORY_REFUSED');
     personalDirectoryAvailable=true;
+    personalConfigAvailable=false;
+    projectCalls.length=0;
+    const refused=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'FH Windows'}});
+    if (!refused.isError || JSON.parse(refused.content[0].text).reason!=='personal_discovery_unavailable' ||
+        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config')
+      throw Error('PERSONAL_CONFIG_REFUSAL_MUST_NOT_START_SHELL');
+    personalConfigAvailable=true;
     // Linux uses fixed OS-managed Python/Git paths and returns only sanitized
     // metadata. Both paths remain inside their existing device confinement.
     const vpsId='h454-linux-personal-hermes-'+'c'.repeat(32);
@@ -777,17 +790,7 @@ try {
         linuxProject.head!==syntheticGit.head || linuxProject.verification_required_before_write!==true)
       throw Error('PERSONAL_LINUX_GIT_OBSERVATION_FAILED');
     store.listDevices=()=>[personalGrant]; hub.list=()=>[{deviceId:personalId}];
-    hub.call=async (_id,name,args)=>{
-      projectCalls.push({name,args});
-      if (name==='start_process' && args.command.startsWith('"C:\\Windows\\System32\\WindowsPowerShell'))
-        return {content:[{type:'text',text:'Process 42 exited with code 0\nH1063_GIT_METADATA='+
-          Buffer.from(JSON.stringify(syntheticGit)).toString('base64')+'\n'}]};
-      if (name==='start_process') return {content:[{type:'text',text:
-        'GIT_CONFIG_COUNT=2\nGIT_CONFIG_KEY_0=safe.directory\nGIT_CONFIG_VALUE_0=D:/Pet-projects/yfc-dev\n'+
-        'GIT_CONFIG_KEY_1=safe.directory\nGIT_CONFIG_VALUE_1=D:/Pet-projects/financial-horizon\n'}]};
-      if (name==='get_file_info') return {content:[{type:'text',text:'isDirectory: true'}]};
-      throw Error('UNEXPECTED_PROJECT_CALL');
-    };
+    hub.call=invokePersonalProject;
     const missing=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'hermes'}});
     if (!missing.isError || JSON.parse(missing.content[0].text).reason!=='personal_project_unavailable_use_explicit_sandbox')
       throw Error('PERSONAL_FIRST_SILENT_SANDBOX_FALLBACK');

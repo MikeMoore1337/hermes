@@ -366,6 +366,14 @@ already reported the path in its configured roots. An unavailable directory
 returns `personal_project_unavailable`. The explicit sandbox alias selects the
 sandbox separately.
 
+For project selection, the candidate reads configured roots through the worker's
+structured configuration tool when supported. The relay verifies the current
+owner, device and grant before using those roots. Only older workers that omit
+this capability use the bounded terminal discovery command. An invalid,
+unavailable or refused configuration reply stops discovery. The chosen
+directory still receives its availability check. Git metadata verification
+remains a separate observation.
+
 ## Workspace registry and trust boundaries
 
 The Stage 2B candidate changes unqualified project lookup: it inspects the

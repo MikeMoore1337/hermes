@@ -412,6 +412,7 @@ function qualifiedPersonalAlias(value:string):string {
     (_match, kind:string, original:string|undefined) => '-' + kind.replace(' ','-') + (original ? '-original' : ''));
 }
 type WorkspaceInvoke = (tool:string,input:Record<string,unknown>)=>Promise<unknown>;
+type PersonalConfigReader = (id:string)=>Promise<Record<string,unknown>>;
 async function observePersonalDirectory(deviceId:unknown, path:unknown, invoke:WorkspaceInvoke):Promise<boolean> {
   if (typeof deviceId!=='string' || typeof path!=='string') return false;
   try {
@@ -648,6 +649,34 @@ function windowsOriginalRoot(value: string): string | null {
       || /second-brain|vault/i.test(p) || /^(?:\.ssh|\.aws|\.gnupg|\.kube|\.artifacts|\.codex|\.agents|secrets|credentials)$/i.test(p))) return null;
   return value.replace(/\//g,'\\');
 }
+function verifiedPersonalRoots(target:PersonalTarget, values:unknown[]):string[] | null {
+  if (!values.every((value):value is string => typeof value==='string')) return null;
+  if (target.kind==='windows') {
+    if (values.length<1 || values.length>16) return null;
+    const roots:string[]=[];
+    for (const value of values) {
+      const root=windowsOriginalRoot(value);
+      if (!root) return null;
+      roots.push(root);
+    }
+    const lower=roots.map(root=>root.toLowerCase());
+    return lower[0]===PERSONAL_ROOT.toLowerCase() &&
+      !lower.some((root,i)=>lower.some((other,j)=>i!==j && (root===other || root.startsWith(other+'\\')))) ? roots : null;
+  }
+  return values.length>=1 && values.length<=5 && values[0]==='/workspace' &&
+    values.slice(1).every(root=>/^\/projects\/[a-z][a-z0-9-]{0,63}$/.exec(root)?.[0]===root) &&
+    new Set(values).size===values.length ? values : null;
+}
+function rootsFromConfig(target:PersonalTarget, config:Record<string,unknown>):string[] | null {
+  if (!Array.isArray(config.roots)) return null;
+  const values=[];
+  for (const root of config.roots) {
+    if (!root || typeof root.access_path!=='string' || typeof root.original_path!=='string') return null;
+    if (target.kind==='windows' && root.access_path.toLowerCase()!==root.original_path.toLowerCase()) return null;
+    values.push(target.kind==='windows' ? root.access_path.replace(/\\/g,'/') : root.access_path);
+  }
+  return verifiedPersonalRoots(target,values);
+}
 function rootsFromTerminal(target:PersonalTarget, reply:unknown): string[] | null {
   try {
     const outer=reply as {ok?:unknown;result?:{isError?:unknown;content?:unknown}};
@@ -667,31 +696,32 @@ function rootsFromTerminal(target:PersonalTarget, reply:unknown): string[] | nul
       if (!/^(?:[1-9]|1[0-6])$/.test(fields.COUNT ?? '')) throw Error();
       for (let i=0;i<Number(fields.COUNT);i++) {
         if (fields['KEY_'+i]!=='safe.directory') throw Error();
-        const root=windowsOriginalRoot(fields['VALUE_'+i] ?? '');
-        if (!root) throw Error();
-        values.push(root);
+        values.push(fields['VALUE_'+i] ?? '');
       }
-      if (values[0].toLowerCase()!==PERSONAL_ROOT.toLowerCase()) throw Error();
-      const lower=values.map(v=>v.toLowerCase());
-      if (lower.some((v,i)=>lower.some((w,j)=>i!==j && (v===w || v.startsWith(w+'\\'))))) throw Error();
     } else {
       const matches=[...content.text.matchAll(/^H454_ROOTS=([^\r\n]*)\r?$/gm)];
       if (matches.length!==1) throw Error();
       const fields=matches[0][1].split('|');
       if (fields.length!==6 || !/^[1-5]$/.test(fields[0])) throw Error();
       const count=Number(fields[0]); values=fields.slice(1,count+1);
-      if (values[0]!=='/workspace' || values.slice(1).some(v=>!/^\/projects\/[a-z][a-z0-9-]{0,63}$/.test(v)) ||
-          new Set(values).size!==values.length || fields.slice(count+1).some(Boolean)) throw Error();
+      if (fields.slice(count+1).some(Boolean)) throw Error();
     }
-    return values;
+    return verifiedPersonalRoots(target,values);
   } catch { return null; }
 }
 async function discoveredPersonal(target:PersonalTarget,
-  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>): Promise<Record<string,unknown>[] | null> {
+  invoke:WorkspaceInvoke, readConfig?:PersonalConfigReader): Promise<Record<string,unknown>[] | null> {
   try {
-    const response=await invoke('start_process',{deviceId:target.device.deviceId,
-      command:target.kind==='windows' ? WINDOWS_ROOTS_COMMAND : LINUX_ROOTS_COMMAND, timeout_ms:5000});
-    const roots=rootsFromTerminal(target,response);
+    const id=target.device.deviceId;
+    if (typeof id!=='string') return null;
+    const config=readConfig ? await readConfig(id) : {status:'refused',reason:'agent_capability_unavailable'};
+    let roots:string[] | null;
+    if (config.status==='ok') roots=rootsFromConfig(target,config);
+    else if (config.status==='refused' && config.reason==='agent_capability_unavailable') {
+      const response=await invoke('start_process',{deviceId:id,
+        command:target.kind==='windows' ? WINDOWS_ROOTS_COMMAND : LINUX_ROOTS_COMMAND, timeout_ms:5000});
+      roots=rootsFromTerminal(target,response);
+    } else return null;
     if (!roots) return null;
     const candidates:Record<string,unknown>[]=[];
     for (const root of roots.slice(1)) {
@@ -721,7 +751,7 @@ async function discoveredPersonal(target:PersonalTarget,
 // Resolve an unqualified project to its unique live personal root before a
 // sandbox result is used. Unknown or ambiguous discovery never guesses.
 export async function preferPersonalWorkspace(args:unknown, devices:unknown,
-  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>):Promise<Record<string,unknown>|null> {
+  invoke:WorkspaceInvoke, readConfig?:PersonalConfigReader):Promise<Record<string,unknown>|null> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
   const input=args as Record<string,unknown>;
   if (Object.keys(input).length !== 1 || typeof input.project !== 'string' ||
@@ -742,7 +772,7 @@ export async function preferPersonalWorkspace(args:unknown, devices:unknown,
   }
   const targets=personalTargets(devices);
   if (!targets.length) return {schema:1,status:'refused',reason:'personal_device_unavailable_use_explicit_sandbox'};
-  const groups=await Promise.all(targets.map(target=>discoveredPersonal(target,invoke)));
+  const groups=await Promise.all(targets.map(target=>discoveredPersonal(target,invoke,readConfig)));
   if (groups.some(group=>group===null)) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
   const rows=groups.flatMap(group=>group ?? []).filter(item=>Array.isArray(item.aliases) &&
     item.aliases.some(alias=>typeof alias==='string' &&
@@ -777,7 +807,7 @@ export async function addDiscoveredPersonalWorkspaces(catalog:Record<string,unkn
   return {...result,workspaces:entries,personal_discovery:state};
 }
 export async function discoveredPersonalWorkspaceAction(args:unknown,devices:unknown,
-  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>):Promise<Record<string,unknown>> {
+  invoke:WorkspaceInvoke, readConfig?:PersonalConfigReader):Promise<Record<string,unknown>> {
   if (!args || typeof args!=='object' || Array.isArray(args)) return {schema:1,status:'refused',reason:'invalid_arguments'};
   const row=args as Record<string,unknown>;
   if (Object.keys(row).length!==1 || typeof row.project!=='string' || row.project.length>100)
@@ -788,7 +818,7 @@ export async function discoveredPersonalWorkspaceAction(args:unknown,devices:unk
   if (requested.length!==1) return {schema:1,status:'refused',reason:'unknown_workspace'};
   const target=personalTargets(devices).find(t=>t.kind===requested[0]);
   if (!target) return {schema:1,status:'refused',reason:'personal_device_unavailable'};
-  const results=await discoveredPersonal(target,invoke);
+  const results=await discoveredPersonal(target,invoke,readConfig);
   if (!results) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
   const found=results.filter(item=>Array.isArray(item.aliases) && item.aliases.some(a=>typeof a==='string' && qualifiedPersonalAlias(a)===query));
   if (found.length!==1) return {schema:1,status:'refused',reason:found.length>1?'ambiguous_workspace':'personal_project_unavailable'};

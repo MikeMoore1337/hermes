@@ -24,6 +24,7 @@ NEWLIST = ("      ...pinnedToolCatalog().map(t => ({ ...t, inputSchema: withDevi
 NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' || name === 'connect_sandbox_project' || name === 'import_public_project' || name === 'connect_original_vps_project' || name === 'connect_original_windows_project') {
       // Owner-authenticated relay only; never dispatch these tools to an agent.
       const devices = listUserDevices(hub, store, ctx.userId);
+      const readWorkspaceConfig = (deviceId:string) => readPersonalConfig({deviceId}, hub, store, ctx, 'workspace');
       let result: Record<string, unknown> = name === 'list_workspaces'
         ? listApprovedWorkspaces(devices) : name === 'connect_original_windows_project'
           ? await connectOriginalWindowsProject(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input))
@@ -38,13 +39,13 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
       }
       if (name === 'resolve_workspace' && ((result.status === 'resolved' && result.scope === 'sandbox') ||
           (result.status === 'refused' && ['unknown_workspace','owner_device_unavailable'].includes(String(result.reason))))) {
-        result = (await preferPersonalWorkspace(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input))) ?? result;
+        result = (await preferPersonalWorkspace(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input), readWorkspaceConfig)) ?? result;
       }
       if (name === 'resolve_workspace' && result.status === 'refused' && result.reason === 'unknown_workspace') {
         result = await personalWindowsProjectAction(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
       }
       if (name === 'resolve_workspace' && result.status === 'refused' && result.reason === 'unknown_workspace') {
-        result = await discoveredPersonalWorkspaceAction(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
+        result = await discoveredPersonalWorkspaceAction(args, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input), readWorkspaceConfig);
       }
       if (name === 'connect_sandbox_project' || (name === 'resolve_workspace'
           && result.status === 'refused' && result.reason === 'unknown_workspace')) {
