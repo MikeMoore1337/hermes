@@ -1,0 +1,414 @@
+"""Opt-in retention for stopped Hermes H454 relay/WSS pairs on the fixed-capacity VPS.
+
+Never delete live containers, volumes, bind-mounted data, named recovery anchors,
+unmatched candidates or unreferenced images outside the retired pair's identity.
+Default CLI is a read-only plan. Existing docker-gc.timer owns scheduling.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+import subprocess
+import sys
+
+HOST = "vps1777112993"
+POLICY = Path("/etc/hermes-agent/h454-rollback-gc.json")
+PIN_ROOT = Path("/var/lib/hermes-h454-wss-sidecar")
+APPROVAL_ROOT = Path("/etc/hermes-brc-relay")
+LOCK = Path("/run/lock/hermes-brc-relay-upgrade.lock")
+STATE = Path("/var/lib/hermes-rollback-gc")
+RELAY = "hermes-brc-relay"
+PROXY = "hermes-h454-wss-proxy"
+KEEP = 3
+MIN_AGE = timedelta(hours=72)
+MAX_BATCH = 12
+HEX = re.compile(r"[a-f0-9]{64}\Z")
+IMAGE = re.compile(r"sha256:[a-f0-9]{64}\Z")
+PERSONAL = re.compile(r"personal-[a-z0-9][a-z0-9-]{0,80}-rollback\Z")
+LEGACY = frozenset(stem + "-rollback" for stem in (
+    "root-1021", "import-1019", "projects-1016", "vps-d180648a",
+    "resolver-cdbe232f", "catalog-9d282618", "catalog-b3668fbf",
+    "projects-379de1d9", "reconnect-9083f221", "search-ecc24acc",
+    "list-7351", "nested-b8d3", "pages-370b", "yfcrelease-3aba05",
+    "yfcwait-7c3660", "win02feeb",
+))
+# Exact one-time owner opt-in: the historic personal-family checkpoints become
+# rotating history; stage1/native3/native-status and other names are excluded.
+EXPECTED_POLICY = {"schema": 1, "scope": "h454-paired-history-v1",
+                   "keep_latest_pairs": KEEP, "minimum_age_hours": 72}
+TAG = re.compile(r"(?:hermes-brc-relay-eval:[a-f0-9]{12}|"
+                 r"hermes-brc-relay:h454-[a-z0-9-]+|"
+                 r"hermes-h454-wss-proxy:[a-z0-9-]+)\Z")
+# Inspect only the operational fields; never read or emit container Env.
+CONTAINER_FORMAT = ('[{{json .Id}},{{json .Name}},{{json .Image}},'
+                    '{{json .State.Status}},{{json .State.Running}},'
+                    '{{json .State.Restarting}},{{json .State.FinishedAt}},'
+                    '{{json .HostConfig.RestartPolicy.Name}},'
+                    '{{json .HostConfig.NetworkMode}},{{json .HostConfig.PidMode}},'
+                    '{{json .HostConfig.IpcMode}},{{json .HostConfig.VolumesFrom}},'
+                    '{{json .HostConfig.Links}},{{json .Mounts}},'
+                    '{{json .Config.Labels}},{{json .HostConfig.ReadonlyRootfs}},'
+                    '{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}]')
+IMAGE_FORMAT = '[{{json .Id}},{{json .RepoTags}},{{json .Config.Labels}}]'
+
+
+class Blocked(ValueError):
+    """Fixed-code refusal; no private paths, env, or Docker stderr in output."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise Blocked(reason)
+
+
+def private_dir(path, *, mode=None):
+    info = path.lstat()
+    require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
+            and info.st_uid == 0 and not info.st_mode & 0o022
+            and (mode is None or stat.S_IMODE(info.st_mode) == mode), "UNSAFE_DIRECTORY")
+
+
+def private_json(path, *, mode=None):
+    private_dir(path.parent)
+    require(path.resolve(strict=True) == path, "UNSAFE_JSON_PATH")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and not info.st_mode & 0o022 and 0 < info.st_size <= 262144
+                and (mode is None or stat.S_IMODE(info.st_mode) == mode), "UNSAFE_JSON_FILE")
+        raw = stream.read(262145)
+        after = os.fstat(stream.fileno())
+        named = path.lstat()
+        require(len(raw) <= 262144 and
+                (info.st_ino, info.st_dev, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                == (after.st_ino, after.st_dev, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                == (named.st_ino, named.st_dev, named.st_size, named.st_mtime_ns, named.st_ctime_ns),
+                "JSON_CHANGED")
+    def unique(pairs):
+        out = {}
+        for key, value in pairs:
+            require(key not in out, "DUPLICATE_JSON_KEY")
+            out[key] = value
+        return out
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def load_policy():
+    if not POLICY.exists() and not POLICY.is_symlink():
+        return None
+    data = private_json(POLICY, mode=0o600)
+    require(data == EXPECTED_POLICY and type(data.get("schema")) is int
+            and type(data.get("keep_latest_pairs")) is int
+            and type(data.get("minimum_age_hours")) is int, "POLICY_INVALID")
+    return data
+
+
+def docker(*args, timeout=20):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("DOCKER_")}
+    p = subprocess.run(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", *args],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, timeout=timeout, check=False, env=env)
+    require(p.returncode == 0 and len(p.stdout) <= 8 * 1024**2, "DOCKER_COMMAND_FAILED")
+    return p.stdout.decode("utf-8").strip()
+
+
+def inventory():
+    ids = docker("ps", "-aq", "--no-trunc").splitlines()
+    require(0 < len(ids) <= 300 and len(set(ids)) == len(ids)
+            and all(HEX.fullmatch(cid) for cid in ids), "CONTAINER_INVENTORY_INVALID")
+    rows = docker("container", "inspect", "--format", CONTAINER_FORMAT, *ids).splitlines()
+    items = {}
+    for line in rows:
+        values = json.loads(line)
+        require(isinstance(values, list) and len(values) == 17, "INSPECT_SHAPE_INVALID")
+        (cid, name, image, status, running, restarting, finished, restart,
+         network, pid, ipc, volumes, links, mounts, labels, readonly, health) = values
+        require(isinstance(cid, str) and HEX.fullmatch(cid) and cid in ids
+                and isinstance(name, str) and name.startswith("/") and name[1:] not in items
+                and isinstance(image, str) and IMAGE.fullmatch(image)
+                and (mounts is None or isinstance(mounts, list) and all(isinstance(m, dict) for m in mounts))
+                and (labels is None or isinstance(labels, dict))
+                and type(readonly) is bool
+                and (volumes is None or isinstance(volumes, list))
+                and (links is None or isinstance(links, list)), "INSPECT_IDENTITY_INVALID")
+        items[name[1:]] = dict(id=cid, name=name[1:], image=image, status=status,
+                               running=running, restarting=restarting, finished=finished,
+                               restart=restart, network=network, pid=pid, ipc=ipc,
+                               volumes=volumes or [], links=links or [],
+                               mounts=[m.get("Type") for m in mounts or []],
+                               mount_targets=[m.get("Destination") for m in mounts or []],
+                               labels=labels or {}, readonly=readonly, health=health)
+    require({c["id"] for c in items.values()} == set(ids), "CONTAINER_INVENTORY_CHANGED")
+    return items
+
+
+def strings(value):
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def protected_refs():
+    private_dir(PIN_ROOT)
+    private_dir(APPROVAL_ROOT)
+    require(not any(PIN_ROOT.glob("*.pending")) and not any(APPROVAL_ROOT.glob("*.pending")),
+            "ROLLOUT_PENDING")
+    # Canonical current pins, retained original-pin snapshots and top-level
+    # owner approvals. Historical evidence directories are not modified.
+    paths = sorted(set(PIN_ROOT.glob("*.json")) | set(APPROVAL_ROOT.glob("*.json")) |
+                   set(PIN_ROOT.glob("*/old-pins.json")) | set(PIN_ROOT.glob("*/*-pins.json")))
+    require(PIN_ROOT / "pins.json" in paths and len(paths) <= 80, "PIN_INVENTORY_INVALID")
+    documents = {p: private_json(p) for p in paths}
+    current = documents[PIN_ROOT / "pins.json"]
+    require(isinstance(current, dict), "LIVE_PINS_INVALID")
+    refs = set()
+    for doc in documents.values():
+        for value in strings(doc):
+            refs.update(re.findall(r"(?<![a-f0-9])([a-f0-9]{64})(?![a-f0-9])", value))
+            if value.lstrip("/").startswith((RELAY, PROXY)):
+                refs.add(value.lstrip("/"))
+    return current, refs
+
+
+def points_to(value, target, *, id_only=False):
+    if not isinstance(value, str):
+        return False
+    value = value.removeprefix("container:").split(":", 1)[0].lstrip("/")
+    if not id_only and value == target["name"]:
+        return True
+    return 12 <= len(value) <= 64 and bool(re.fullmatch(r"[a-f0-9]+", value)) and target["id"].startswith(value)
+
+
+def attached(other, target):
+    return any(points_to(value, target) for value in (
+        other["network"], other["pid"], other["ipc"], *other["volumes"], *other["links"]))
+
+
+def live_pair(items, pins):
+    for name, prefix in ((RELAY, "relay"), (PROXY, "sidecar")):
+        c = items.get(name, {})
+        require(pins.get(prefix + "_name") == name
+                and HEX.fullmatch(str(pins.get(prefix + "_id", "")))
+                and IMAGE.fullmatch(str(pins.get(prefix + "_image", "")))
+                and c.get("id") == pins[prefix + "_id"]
+                and c.get("image") == pins[prefix + "_image"]
+                and c.get("status") == "running" and c.get("running") is True
+                and c.get("restarting") is False and c.get("health") in (None, "healthy"),
+                "LIVE_PAIR_NOT_VERIFIED")
+    require(str(items[PROXY]["network"]).startswith("container:")
+            and points_to(items[PROXY]["network"], items[RELAY]), "LIVE_PAIR_NETWORK_INVALID")
+    return (items[RELAY]["id"], items[PROXY]["id"])
+
+
+def in_scope(suffix):
+    return suffix in LEGACY or PERSONAL.fullmatch(suffix) is not None
+
+
+def retired(c, refs):
+    return (c["status"] == "exited" and c["running"] is False and c["restarting"] is False
+            and c["restart"] in ("no", "unless-stopped")
+            and c["id"] not in refs and c["name"] not in refs
+            and c["labels"].get("hermes.storage.preserve") != "true"
+            and c["readonly"] is True
+            and bool(c["mounts"]) and all(kind == "bind" for kind in c["mounts"]))
+
+
+def stopped_at(c):
+    try:
+        value = datetime.fromisoformat(c["finished"].replace("Z", "+00:00"))
+        return value if value.tzinfo else None
+    except (AttributeError, ValueError):
+        return None
+
+
+def plan(items, pins, refs, now):
+    live_pair(items, pins)
+    pairs = []
+    for name, relay in items.items():
+        prefix = RELAY + "-h454-"
+        if not name.startswith(prefix):
+            continue
+        suffix = name[len(prefix):]
+        if not in_scope(suffix):
+            continue
+        proxy = items.get(PROXY + "-h454-" + suffix)
+        if proxy is None or not all(retired(c, set()) for c in (relay, proxy)):
+            continue
+        if set(relay["mount_targets"]) != {"/state", "/run/h454/workspace-registry.json"}:
+            continue
+        if not str(proxy["network"]).startswith("container:") or not points_to(proxy["network"], relay, id_only=True):
+            continue
+        dates = [stopped_at(c) for c in (relay, proxy)]
+        if any(d is None or d > now for d in dates):
+            continue
+        pair = {"suffix": suffix, "relay": relay, "proxy": proxy, "finished": max(dates)}
+        pairs.append(pair)
+    # Retain the newest three structurally complete stopped pairs, plus all
+    # explicitly pinned/preserved/dependent pairs and all pairs younger than 72h.
+    pairs.sort(key=lambda p: (p["finished"], p["suffix"]), reverse=True)
+    selected = []
+    for p in pairs[KEEP:]:
+        relay, proxy = p["relay"], p["proxy"]
+        if now - p["finished"] < MIN_AGE or not all(retired(c, refs) for c in (relay, proxy)):
+            continue
+        if any(attached(other, target) for other in items.values()
+               if other["id"] not in (relay["id"], proxy["id"]) for target in (relay, proxy)):
+            continue
+        selected.append(p)
+    # Oldest first. Keep each run bounded.
+    return list(reversed(selected))[:MAX_BATCH], len(pairs)
+
+
+def pair_identity(pair):
+    return (pair["suffix"], pair["relay"]["id"], pair["proxy"]["id"],
+            pair["relay"]["image"], pair["proxy"]["image"])
+
+
+@contextmanager
+def locked(*, apply):
+    if apply:
+        fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    else:
+        # A dry-run never creates a lock or state file.
+        fd = os.open(LOCK, os.O_RDONLY | os.O_NOFOLLOW) if LOCK.exists() else None
+    pinfd = None
+    try:
+        if fd is not None:
+            st = os.fstat(fd)
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and st.st_nlink == 1
+                    and stat.S_IMODE(st.st_mode) == 0o600, "UPGRADE_LOCK_UNSAFE")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pinfd = os.open(PIN_ROOT / "pins.json", os.O_RDONLY | os.O_NOFOLLOW)
+        fcntl.flock(pinfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        st, named = os.fstat(pinfd), (PIN_ROOT / "pins.json").lstat()
+        require((st.st_ino, st.st_dev) == (named.st_ino, named.st_dev), "PIN_LOCK_RACE")
+        yield
+    finally:
+        if pinfd is not None:
+            os.close(pinfd)
+        if fd is not None:
+            os.close(fd)
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def pending(pair):
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    private_dir(STATE, mode=0o700)
+    path = STATE / "pending.json"
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as stream:
+        json.dump({"schema": 1, "identity": pair_identity(pair)}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_dir(STATE)
+    return path
+
+
+def maybe_remove_image(image, items, refs):
+    if image.removeprefix("sha256:") in refs or any(c["image"] == image for c in items.values()):
+        return False
+    # Only the exact image of a just-retired pair, with a single known Hermes
+    # tag (or dangling), never a blanket image/volume/system prune.
+    current, tags, labels = json.loads(docker("image", "inspect", "--format", IMAGE_FORMAT, image))
+    require(current == image and isinstance(tags or [], list)
+            and isinstance(labels or {}, dict), "IMAGE_INSPECT_INVALID")
+    labels = labels or {}
+    if labels.get("hermes.storage.preserve") == "true" or labels.get("hermes.native.tool.policy") is not None:
+        return False
+    if len(tags or []) > 1 or any(not isinstance(tag, str) or not TAG.fullmatch(tag) or tag in refs
+                                  for tag in tags or []):
+        return False
+    # Docker itself refuses deletion if a new container reference appears.
+    docker("image", "rm", "--no-prune", image, timeout=40)
+    return True
+
+
+def run(*, apply=False):
+    require(os.geteuid() == 0 and socket.gethostname() == HOST, "HOST_OR_PRIVILEGE")
+    require(load_policy() == EXPECTED_POLICY, "OWNER_POLICY_REQUIRED")
+    require(not (STATE / "pending.json").exists() and not (STATE / "pending.json").is_symlink(),
+            "PREVIOUS_GC_INTERRUPTED")
+    with locked(apply=apply):
+        pins, refs = protected_refs()
+        items = inventory()
+        live = live_pair(items, pins)
+        now = datetime.now(timezone.utc)
+        candidates, complete = plan(items, pins, refs, now)
+        result = {"complete_pairs": complete, "keep_latest": KEEP, "min_age_hours": 72,
+                  "candidates": [p["suffix"] for p in candidates],
+                  "removed_pairs": 0, "removed_images": 0, "mode": "APPLY" if apply else "DRY_RUN"}
+        if not apply:
+            return result
+        for candidate in candidates:
+            pins_now, refs_now = protected_refs()
+            items = inventory()
+            require(live_pair(items, pins_now) == live and pins_now == pins
+                    and refs_now == refs and load_policy() == EXPECTED_POLICY, "GUARDS_CHANGED")
+            fresh, _ = plan(items, pins_now, refs_now, now)
+            match = next((p for p in fresh if pair_identity(p) == pair_identity(candidate)), None)
+            require(match is not None, "PAIR_NO_LONGER_ELIGIBLE")
+            marker = pending(match)
+            # Never change restart policies. Docker rm without -f refuses a
+            # running container. Proxy first because it uses the relay namespace.
+            docker("container", "rm", match["proxy"]["id"])
+            current, current_refs = protected_refs()
+            items = inventory()
+            relay = items.get(match["relay"]["name"])
+            require(current == pins and current_refs == refs and live_pair(items, current) == live
+                    and relay == match["relay"] and retired(relay, refs)
+                    and all(not attached(other, relay) for other in items.values() if other["id"] != relay["id"]),
+                    "PAIR_PARTIALLY_RETIRED_REVIEW_REQUIRED")
+            docker("container", "rm", relay["id"])
+            items = inventory()
+            require(live_pair(items, current) == live
+                    and all(c["id"] not in (relay["id"], match["proxy"]["id"]) for c in items.values()),
+                    "POST_REMOVE_IDENTITY_FAILED")
+            for image in sorted({relay["image"], match["proxy"]["image"]}):
+                current, current_refs = protected_refs()
+                items = inventory()
+                require(current == pins and current_refs == refs and live_pair(items, current) == live,
+                        "GUARDS_CHANGED_AFTER_PAIR")
+                if maybe_remove_image(image, items, refs):
+                    result["removed_images"] += 1
+            marker.unlink()
+            sync_dir(STATE)
+            result["removed_pairs"] += 1
+        return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(run(apply=args.apply), sort_keys=True))
+        return 0
+    except (Blocked, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        reason = str(exc) if isinstance(exc, Blocked) else "PAIR_GC_EXECUTION_FAILED"
+        print(json.dumps({"status": "BLOCKED", "reason": reason}, sort_keys=True))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
