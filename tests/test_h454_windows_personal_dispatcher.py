@@ -416,7 +416,7 @@ class AdapterOutcomeTests(unittest.TestCase):
             self.skipTest('Node unavailable')
         code = r"""
 const assert = require('node:assert/strict'), fs = require('node:fs');
-const source = fs.readFileSync(process.argv[1], 'utf8').replace(/\r\n/g, '\n');
+const source = fs.readFileSync(process.argv[2], 'utf8').replace(/\r\n/g, '\n');
 const begin = source.indexOf('    let dispatched = false;');
 const end = source.indexOf('\n  }\n}', begin);
 assert.ok(begin >= 0 && end > begin);
@@ -451,11 +451,14 @@ const handle = new AsyncFunction('frame', 'authorize', 'callTool', 'send',
   assert.equal(frames[3].result.content[0].text, 'H454_PERSONAL_CALL_DENIED');
 })().catch(err => { console.error(err); process.exitCode=1; });
 """
-        for adapter in ('h454_windows_personal_dispatcher.mjs', 'h454_linux_personal_dispatcher.mjs'):
-            with self.subTest(adapter=adapter):
-                result = subprocess.run([node, '-e', code, str(ROOT / 'scripts' / adapter)],
-                                        capture_output=True, text=True, timeout=10)
-                self.assertEqual(result.returncode, 0, result.stderr)
+        with tempfile.TemporaryDirectory(prefix='h454-adapter-outcome-') as temporary:
+            fixture = Path(temporary) / 'adapter-outcome.cjs'
+            fixture.write_text(code, encoding='utf-8')
+            for adapter in ('h454_windows_personal_dispatcher.mjs', 'h454_linux_personal_dispatcher.mjs'):
+                with self.subTest(adapter=adapter):
+                    result = subprocess.run([node, str(fixture), str(ROOT / 'scripts' / adapter)],
+                                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if os.name != "nt":
