@@ -116,6 +116,27 @@ if os.name == "nt":
                 self.assertIs(run.call_args_list[0].kwargs['claim_exists'], replay.contains)
                 sleep.assert_called_once_with(60)
 
+        def test_unexpected_stops_remain_visible_to_task_scheduler_without_restarting(self):
+            package = types.ModuleType('websockets')
+            package.__path__ = []
+            sync = types.ModuleType('websockets.sync')
+            sync.__path__ = []
+            client = types.ModuleType('websockets.sync.client')
+            client.connect = lambda *_a, **_k: None
+            replay = types.SimpleNamespace(claim=lambda _id: True, contains=lambda _id: False)
+            modules = {'websockets': package, 'websockets.sync': sync, 'websockets.sync.client': client}
+            for outcome, expected in (('owner_changed', 20), ('isolation_lost', 21), ('unexpected', 2)):
+                with self.subTest(outcome=outcome), patch.dict(sys.modules, modules), \
+                     patch.object(sys, 'path', list(sys.path)), patch.object(entry, 'load_ca', return_value=CA), \
+                     patch.object(entry.bundle, 'verify', return_value=DIGEST), \
+                     patch.object(entry, 'PersonalReplay', return_value=replay), \
+                     patch.object(entry, 'attach_current_worker'), \
+                     patch.object(entry, 'run', return_value=outcome) as run, \
+                     patch.object(entry.time, 'sleep') as sleep:
+                    self.assertEqual(entry.main(['--run']), expected)
+                    run.assert_called_once()
+                    sleep.assert_not_called()
+
         def test_registration_reloads_changed_config_and_restores_on_startup_failure(self):
             package = types.ModuleType('websockets'); package.__path__ = []
             sync = types.ModuleType('websockets.sync'); sync.__path__ = []

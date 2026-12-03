@@ -27,6 +27,8 @@ from scripts.h454_windows_personal_worker import current_sid, load_ca
 
 REPARSE = 0x400
 WHEEL = "websockets-17.2-py3-none-any.whl"
+EXIT_OWNER_CHANGED = 20
+EXIT_ISOLATION_LOST = 21
 
 
 def _read_private(directory: Path, name: str, maximum: int) -> bytes:
@@ -120,8 +122,14 @@ def main(argv: list[str] | None = None) -> int:
             # active sessions were closed by run(); start a fresh worker after
             # the same bounded delay used for relay outages. Replay claims are
             # retained in the same durable journal and calls are never retried.
-            if outcome not in ("reconnect_exhausted", "dispatcher_failed"):
+            if outcome == "grant_inactive":
                 return 0
+            if outcome == "owner_changed":
+                return EXIT_OWNER_CHANGED
+            if outcome == "isolation_lost":
+                return EXIT_ISOLATION_LOST
+            if outcome not in ("reconnect_exhausted", "dispatcher_failed"):
+                return 2
             time.sleep(60)
     except Exception:
         return 2

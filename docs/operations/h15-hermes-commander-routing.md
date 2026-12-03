@@ -328,6 +328,13 @@ closes its dispatcher and terminal sessions even if a later scan would succeed.
 Project scans remain point-in-time checks. The filesystem boundary during a
 running command requires separate verification.
 
+For a stopped personal worker, check the last result of the existing
+`HermesCommanderYfcPersonal` scheduled task. The Stage 2B entry point reports
+`20` for a changed owner, `21` for lost isolation, and `2` for a startup or
+unexpected failure. An inactive grant produces `0`. These codes do not start a
+new worker. Earlier versions also reported `0` for some stops, so their last
+result alone cannot distinguish the causes.
+
 On the Windows personal terminal, termination is requested against the retained
 job handle, and success requires observing the terminal process exited and the
 job's active-process count at zero. An unconfirmed request reports
