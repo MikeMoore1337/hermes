@@ -12,8 +12,8 @@ The reserved ID is passed through the relay to the device's existing replay
 protection. An operation can be cancelled only before it starts. A started,
 interrupted or expired operation must not be repeated automatically.
 The relay binds each reserved operation to the grant that originally allowed
-it. If the device grant changes before dispatch, the original ID is consumed
-and the journal records `not_started`. A new grant never inherits an earlier
+it. If an active grant at dispatch differs from that reservation, the original
+ID is consumed and the journal records `not_started`. A new grant never inherits an earlier
 queued call. The same owner and the current grant are still required to read
 the operation.
 `running` means dispatch was initiated; it does not attest that the device

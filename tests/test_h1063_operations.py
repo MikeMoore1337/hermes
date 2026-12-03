@@ -450,6 +450,7 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
             self.assertIn('opts.requestId ?? randomUUID()', (root / patcher.HUB).read_text())
             self.assertIn('requestId: opts.requestId', (root / patcher.INVOKE).read_text())
             self.assertIn('HERMES_OPERATION_GRANT_CHANGED_BEFORE_DISPATCH', (root / patcher.INVOKE).read_text())
+            self.assertEqual((root / patcher.INVOKE).read_text().count(patcher.GRANT_PATCH), 1)
             self.assertIn('operation_id: typeof opts.requestId', (root / patcher.INVOKE).read_text())
             self.assertIn('ALTER TABLE audit ADD COLUMN operation_id TEXT', (root / patcher.SQLITE).read_text())
             prior = (root / patcher.HUB).read_bytes()

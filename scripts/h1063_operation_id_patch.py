@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from scripts.h15_brc_harden_gateway import GRANT_PATCH
 from scripts.h15_remote_commander_candidate_audit import AuditError, UPSTREAM_SHA, evaluate
 
 HUB = Path('packages/relay/src/device-hub.ts')
@@ -70,11 +71,11 @@ HUB_ID_PATCH = """    if (opts.requestId !== undefined && !/^[0-9a-f]{8}-[0-9a-f
 INVOKE_CALL = 'client: { name: ctx.clientId }, timeoutMs: opts.timeoutMs });'
 INVOKE_CALL_PATCH = ("client: { name: ctx.clientId, version: opts.requestId ? 'hermes-recovery-v1' : undefined }, "
                      'timeoutMs: opts.timeoutMs, requestId: opts.requestId });')
-INVOKE_GRANT = '  const grant = store.getDevice(deviceId);'
+INVOKE_GRANT = GRANT_PATCH
 INVOKE_GRANT_PATCH = INVOKE_GRANT + """
   if ((opts.requestId !== undefined || opts.expectedGrantHash !== undefined) &&
       (typeof opts.requestId !== 'string' || typeof opts.expectedGrantHash !== 'string' ||
-       !grant || typeof grant.token_hash !== 'string' || grant.user_id !== ctx.userId || grant.paused ||
+       typeof grant.token_hash !== 'string' ||
        createHash('sha256').update(grant.token_hash).digest('hex') !== opts.expectedGrantHash)) {
     return { ok: false, status: 403, message: 'HERMES_OPERATION_GRANT_CHANGED_BEFORE_DISPATCH' };
   }"""
