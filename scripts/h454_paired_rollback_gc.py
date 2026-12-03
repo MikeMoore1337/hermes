@@ -55,7 +55,7 @@ CONTAINER_FORMAT = ('[{{json .Id}},{{json .Name}},{{json .Image}},'
                     '{{json .HostConfig.NetworkMode}},{{json .HostConfig.PidMode}},'
                     '{{json .HostConfig.IpcMode}},{{json .HostConfig.VolumesFrom}},'
                     '{{json .HostConfig.Links}},{{json .Mounts}},'
-                    '{{json .Config.Labels}},'
+                    '{{json .Config.Labels}},{{json .HostConfig.ReadonlyRootfs}},'
                     '{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}]')
 IMAGE_FORMAT = '[{{json .Id}},{{json .RepoTags}},{{json .Config.Labels}}]'
 
@@ -129,20 +129,24 @@ def inventory():
     items = {}
     for line in rows:
         values = json.loads(line)
-        require(isinstance(values, list) and len(values) == 16, "INSPECT_SHAPE_INVALID")
+        require(isinstance(values, list) and len(values) == 17, "INSPECT_SHAPE_INVALID")
         (cid, name, image, status, running, restarting, finished, restart,
-         network, pid, ipc, volumes, links, mounts, labels, health) = values
+         network, pid, ipc, volumes, links, mounts, labels, readonly, health) = values
         require(isinstance(cid, str) and HEX.fullmatch(cid) and cid in ids
                 and isinstance(name, str) and name.startswith("/") and name[1:] not in items
                 and isinstance(image, str) and IMAGE.fullmatch(image)
-                and isinstance(mounts, list) and all(isinstance(m, dict) for m in mounts)
-                and (labels is None or isinstance(labels, dict)), "INSPECT_IDENTITY_INVALID")
+                and (mounts is None or isinstance(mounts, list) and all(isinstance(m, dict) for m in mounts))
+                and (labels is None or isinstance(labels, dict))
+                and type(readonly) is bool
+                and (volumes is None or isinstance(volumes, list))
+                and (links is None or isinstance(links, list)), "INSPECT_IDENTITY_INVALID")
         items[name[1:]] = dict(id=cid, name=name[1:], image=image, status=status,
                                running=running, restarting=restarting, finished=finished,
                                restart=restart, network=network, pid=pid, ipc=ipc,
                                volumes=volumes or [], links=links or [],
-                               mounts=[m.get("Type") for m in mounts],
-                               labels=labels or {}, health=health)
+                               mounts=[m.get("Type") for m in mounts or []],
+                               mount_targets=[m.get("Destination") for m in mounts or []],
+                               labels=labels or {}, readonly=readonly, health=health)
     require({c["id"] for c in items.values()} == set(ids), "CONTAINER_INVENTORY_CHANGED")
     return items
 
@@ -165,7 +169,8 @@ def protected_refs():
             "ROLLOUT_PENDING")
     # Canonical current pins, retained original-pin snapshots and top-level
     # owner approvals. Historical evidence directories are not modified.
-    paths = sorted(set(PIN_ROOT.glob("*.json")) | set(APPROVAL_ROOT.glob("*.json")))
+    paths = sorted(set(PIN_ROOT.glob("*.json")) | set(APPROVAL_ROOT.glob("*.json")) |
+                   set(PIN_ROOT.glob("*/old-pins.json")) | set(PIN_ROOT.glob("*/*-pins.json")))
     require(PIN_ROOT / "pins.json" in paths and len(paths) <= 80, "PIN_INVENTORY_INVALID")
     documents = {p: private_json(p) for p in paths}
     current = documents[PIN_ROOT / "pins.json"]
@@ -173,9 +178,8 @@ def protected_refs():
     refs = set()
     for doc in documents.values():
         for value in strings(doc):
-            if HEX.fullmatch(value) or IMAGE.fullmatch(value):
-                refs.add(value.removeprefix("sha256:"))
-            elif value.lstrip("/").startswith((RELAY, PROXY)):
+            refs.update(re.findall(r"(?<![a-f0-9])([a-f0-9]{64})(?![a-f0-9])", value))
+            if value.lstrip("/").startswith((RELAY, PROXY)):
                 refs.add(value.lstrip("/"))
     return current, refs
 
@@ -219,6 +223,7 @@ def retired(c, refs):
             and c["restart"] in ("no", "unless-stopped")
             and c["id"] not in refs and c["name"] not in refs
             and c["labels"].get("hermes.storage.preserve") != "true"
+            and c["readonly"] is True
             and bool(c["mounts"]) and all(kind == "bind" for kind in c["mounts"]))
 
 
@@ -242,6 +247,8 @@ def plan(items, pins, refs, now):
             continue
         proxy = items.get(PROXY + "-h454-" + suffix)
         if proxy is None or not all(retired(c, set()) for c in (relay, proxy)):
+            continue
+        if set(relay["mount_targets"]) != {"/state", "/run/h454/workspace-registry.json"}:
             continue
         if not str(proxy["network"]).startswith("container:") or not points_to(proxy["network"], relay, id_only=True):
             continue
@@ -329,7 +336,8 @@ def maybe_remove_image(image, items, refs):
     labels = labels or {}
     if labels.get("hermes.storage.preserve") == "true" or labels.get("hermes.native.tool.policy") is not None:
         return False
-    if len(tags or []) > 1 or any(not isinstance(tag, str) or not TAG.fullmatch(tag) for tag in tags or []):
+    if len(tags or []) > 1 or any(not isinstance(tag, str) or not TAG.fullmatch(tag) or tag in refs
+                                  for tag in tags or []):
         return False
     # Docker itself refuses deletion if a new container reference appears.
     docker("image", "rm", "--no-prune", image, timeout=40)

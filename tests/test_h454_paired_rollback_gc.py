@@ -14,7 +14,9 @@ def container(name, n, *, running=False, network="bridge", age=4, restart="unles
             "status": "running" if running else "exited", "running": running,
             "restarting": False, "finished": (NOW-timedelta(days=age)).isoformat(),
             "restart": restart, "network": network, "pid": "", "ipc": "",
-            "volumes": [], "links": [], "mounts": ["bind"], "labels": {}, "health": None}
+            "volumes": [], "links": [], "mounts": ["bind","bind"],
+            "mount_targets": ["/state", "/run/h454/workspace-registry.json"],
+            "labels": {}, "readonly": True, "health": None}
 
 
 def fixture():
@@ -126,3 +128,22 @@ class ImageTests(TestCase):
             pairs.assert_called_once_with(apply=True)
             command.assert_called_once()
             self.assertEqual(command.call_args.args[0],h01.GC_JOBS[1][1])
+
+
+    def test_pinned_tag_blocks_removal_even_without_a_container(self):
+        image="sha256:"+"d"*64
+        tag="hermes-brc-relay-eval:0123456789ab"
+        import json
+        with patch.object(gc,"docker",return_value=json.dumps([image,[tag],{}])) as command:
+            self.assertFalse(gc.maybe_remove_image(image,{}, {tag}))
+            command.assert_called_once()
+
+
+class StorageProtectionTests(TestCase):
+    def test_writable_root_and_unknown_data_mount_protect_pair(self):
+        items,pins=fixture()
+        items[gc.RELAY+"-h454-personal-fixture-6-rollback"]["readonly"]=False
+        items[gc.RELAY+"-h454-personal-fixture-5-rollback"]["mount_targets"].append("/unknown")
+        selected=[p["suffix"] for p in gc.plan(items,pins,set(),NOW)[0]]
+        self.assertNotIn("personal-fixture-6-rollback",selected)
+        self.assertNotIn("personal-fixture-5-rollback",selected)
