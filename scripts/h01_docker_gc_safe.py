@@ -19,6 +19,7 @@ import sys
 import time
 
 from scripts.h01_ops_agent_service import CONFIG, H01Denied, IMAGE_PATTERN, safe_image
+from scripts import h454_paired_rollback_gc as paired
 
 TARGET_HOST = "vps1777112993"
 ARCHIVE_RECEIPT = Path("/etc/hermes-agent/h01-gc-archive.json")
@@ -156,10 +157,25 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
     if os.geteuid() != 0 or socket.gethostname() != TARGET_HOST:
         raise GCBlocked("wrong_host_or_privilege")
     before = protected_identity()
-    if not apply:
-        return {"status": "DRY_RUN", "pin": before[0], "mutated": False}
+    try:
+        policy = paired.load_policy()
+        if policy is not None:
+            report = paired.run(apply=apply)
+            if not apply:
+                return {"status": "DRY_RUN", "pin": before[0], "mutated": False,
+                        "paired_gc": report}
+            # Scoped policy replaces old generic rollback and image pruning.
+            # Builder cache is still cleaned with the existing seven-day filter.
+            jobs = (GC_JOBS[1],)
+        else:
+            report = None
+            if not apply:
+                return {"status": "DRY_RUN", "pin": before[0], "mutated": False}
+            jobs = GC_JOBS
+    except (paired.Blocked, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        raise GCBlocked("paired_gc_failed") from None
 
-    for name, command in GC_JOBS:
+    for name, command in jobs:
         try:
             process = subprocess.run(
                 command, capture_output=False,
@@ -176,7 +192,10 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
         raise GCBlocked("h01_image_missing_after_gc") from None
     if after != before:
         raise GCBlocked("h01_image_changed_after_gc")
-    return {"status": "GC_PASS", "pin": before[0], "mutated": True}
+    result = {"status": "GC_PASS", "pin": before[0], "mutated": True}
+    if report is not None:
+        result["paired_gc"] = report
+    return result
 
 
 def main() -> int:
