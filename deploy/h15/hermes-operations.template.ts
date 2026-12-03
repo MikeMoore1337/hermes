@@ -52,7 +52,7 @@ function remember(store:SqliteStore, id:string, owner:string, serialized:string)
   cache.set(id,{owner,expires:Date.now()+RESULT_MS,value:JSON.parse(serialized),timer});
 }
 type Invoke = (hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, tool:string,
-  args:Record<string,unknown>, opts:{timeoutMs:number;requestId:string}) => Promise<InvokeOutcome>;
+  args:Record<string,unknown>, opts:{timeoutMs:number;requestId:string;expectedGrantHash:string}) => Promise<InvokeOutcome>;
 
 const properties = (extra:Record<string,unknown>) => ({type:'object',properties:extra,additionalProperties:false});
 const operationId = {type:'string',minLength:36,maxLength:36};
@@ -605,6 +605,7 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
     const available = !!cached && cached.owner === ctx.userId && cached.expires > now;
     const recoveryRequested = row.state === 'unknown' && !available && recover(row,hub,store,ctx,now);
     return {status:'ok',...view(row),result_available:available,do_not_retry:row.state !== 'waiting',
+      ...(row.state === 'not_started' ? {reason:'operation_grant_changed_before_dispatch'} : {}),
       ...(row.state === 'unknown' && !available ? {recovery_requested:recoveryRequested} : {}),
       ...(available ? {result:cached.value} : {}),
       ...(!available && (row.state === 'success' || row.state === 'error')
@@ -650,7 +651,7 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
   const tool = args.tool;
   const principal = {userId:ctx.userId,clientId:ctx.clientId};
   void Promise.resolve().then(() => invoke(hub,store,principal,tool,{...callArgs,deviceId:row.device_id},
-    {timeoutMs:RUN_MS,requestId:id})).then(out => {
+    {timeoutMs:RUN_MS,requestId:id,expectedGrantHash:row.grant_hash})).then(out => {
       let state = 'unknown';
       let serialized:string|undefined;
       if (out.ok) {
@@ -658,7 +659,7 @@ export function operationAction(name:string, raw:unknown, hub:DeviceHub, store:S
           item.type === 'text' && item.text === 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY');
         state = unknown ? 'unknown' : out.result.isError ? 'error' : 'success';
         serialized = JSON.stringify(out.result);
-      }
+      } else if (out.message === 'HERMES_OPERATION_GRANT_CHANGED_BEFORE_DISPATCH') state = 'not_started';
       const saved = store.db.prepare("UPDATE hermes_remote_calls SET state=?,updated_at=? WHERE id=? AND owner_id=? AND state='running'")
         .run(state,Date.now(),id,principal.userId);
       if (saved.changes === 1 && serialized !== undefined && Buffer.byteLength(serialized,'utf8') <= MAX_RESULT_BYTES) {

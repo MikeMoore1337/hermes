@@ -431,7 +431,7 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
             for file, text in ((patcher.HUB, '\n'.join((patcher.HUB_OPTIONS, patcher.HUB_ID,
                                                          patcher.PENDING, patcher.PENDING_SET, patcher.HEARTBEAT,
                                                          patcher.CONNECTED,patcher.ATTACH,patcher.SET_DEVICE,patcher.HELLO,patcher.INCOMING))),
-                               (patcher.INVOKE, patcher.INVOKE_OPTIONS + '\n' + patcher.INVOKE_CALL + '\n' +
+                               (patcher.INVOKE, patcher.INVOKE_OPTIONS + '\n' + patcher.INVOKE_GRANT + '\n' + patcher.INVOKE_CALL + '\n' +
                                 ('device_id: deviceId, client: ctx.clientId, tool, args_hash: argsHash(args), ok:\n' * 2)),
                                (patcher.SQLITE, '\n'.join((patcher.AUDIT_TYPE, patcher.AUDIT_SCHEMA, patcher.AUDIT_METHOD))),
                                (patcher.APP, 'hermesAuthTokenHash\n' + patcher.APP_ATTACH)):
@@ -449,6 +449,7 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
             patcher.apply(root)
             self.assertIn('opts.requestId ?? randomUUID()', (root / patcher.HUB).read_text())
             self.assertIn('requestId: opts.requestId', (root / patcher.INVOKE).read_text())
+            self.assertIn('HERMES_OPERATION_GRANT_CHANGED_BEFORE_DISPATCH', (root / patcher.INVOKE).read_text())
             self.assertIn('operation_id: typeof opts.requestId', (root / patcher.INVOKE).read_text())
             self.assertIn('ALTER TABLE audit ADD COLUMN operation_id TEXT', (root / patcher.SQLITE).read_text())
             prior = (root / patcher.HUB).read_bytes()
@@ -487,9 +488,10 @@ db.exec('CREATE TABLE audit (user_id TEXT,device_id TEXT,tool TEXT)');
 const hub={resolveDefault:()=> 'device-1',get:id=>id==='device-1'?
  {ownerId:'owner',socket:{hermesAuthTokenHash:grant.token_hash}}:undefined};
 const ctx={userId:'owner',clientId:'client-a'}, other={userId:'other',clientId:'client-b'};
-let calls=0, finish, observedId, observedArgs;
+let calls=0, finish, observedId, observedArgs, observedGrant;
 const invoke=(_hub,_store,_ctx,_tool,_args,opts)=>{
- calls++; observedId=opts.requestId; observedArgs=_args; return new Promise(resolve=>{finish=resolve});
+ calls++; observedId=opts.requestId; observedArgs=_args; observedGrant=opts.expectedGrantHash;
+ return new Promise(resolve=>{finish=resolve});
 };
 const call=(name,args,who=ctx)=>api.operationAction(name,args,hub,store,who,invoke);
 assert.equal(api.recentOperationMetadata(store,'owner',undefined,25).reason,'operation_journal_not_initialized');
@@ -531,6 +533,7 @@ assert.equal(call('start_remote_tool_call',{operationId:prep.operationId,tool:'w
 assert.equal(call('get_tool_result',{operationId:prep.operationId},other).reason,'operation_unavailable_do_not_retry');
 await new Promise(resolve=>setImmediate(resolve)); assert.equal(calls,1); assert.equal(observedId,prep.operationId);
 assert.equal(observedArgs.content,'SECRET_CONTENT');
+assert.equal(observedGrant,grantHash);
 assert.ok(!JSON.stringify(db.prepare('SELECT * FROM hermes_remote_calls').all()).includes('SECRET_CONTENT'));
 finish({ok:true,result:{content:[{type:'text',text:'SYNTHETIC_RESULT'}],isError:false}});
 await new Promise(resolve=>setImmediate(resolve));
@@ -606,6 +609,17 @@ for(let i=0;i<65;i++) {
 }
 assert.equal(restarted.operationAction('get_tool_result',{operationId:firstCached},hub,store,ctx,smallInvoke).result_available,false);
 assert.equal(restarted.operationAction('get_tool_result',{operationId:lastCached},hub,store,ctx,smallInvoke).result_available,true);
+const refusal=async()=>({ok:false,status:403,message:'HERMES_OPERATION_GRANT_CHANGED_BEFORE_DISPATCH'});
+const refusedOperation=restarted.operationAction('prepare_remote_tool_call',{},hub,store,ctx,refusal);
+const refusedArgs={operationId:refusedOperation.operationId,tool:'write_file',arguments:{}};
+assert.equal(restarted.operationAction('start_remote_tool_call',refusedArgs,hub,store,ctx,refusal).state,'running');
+await new Promise(resolve=>setImmediate(resolve));
+const refusedResult=restarted.operationAction('get_tool_result',{operationId:refusedOperation.operationId},hub,store,ctx,refusal);
+assert.equal(refusedResult.state,'not_started');
+assert.equal(refusedResult.reason,'operation_grant_changed_before_dispatch');
+assert.equal(refusedResult.result_available,false);
+assert.equal(refusedResult.do_not_retry,true);
+assert.equal(restarted.operationAction('start_remote_tool_call',refusedArgs,hub,store,ctx,refusal).status,'refused');
 const count=Number(db.prepare('SELECT count(*) AS n FROM hermes_remote_calls').get().n);
 const insert=db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)');
 for(let i=count;i<1024;i++) insert.run('fixture-'+i,'owner','device-1','hash','waiting',null,Date.now(),Date.now());

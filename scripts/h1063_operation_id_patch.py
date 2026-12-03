@@ -70,6 +70,14 @@ HUB_ID_PATCH = """    if (opts.requestId !== undefined && !/^[0-9a-f]{8}-[0-9a-f
 INVOKE_CALL = 'client: { name: ctx.clientId }, timeoutMs: opts.timeoutMs });'
 INVOKE_CALL_PATCH = ("client: { name: ctx.clientId, version: opts.requestId ? 'hermes-recovery-v1' : undefined }, "
                      'timeoutMs: opts.timeoutMs, requestId: opts.requestId });')
+INVOKE_GRANT = '  const grant = store.getDevice(deviceId);'
+INVOKE_GRANT_PATCH = INVOKE_GRANT + """
+  if ((opts.requestId !== undefined || opts.expectedGrantHash !== undefined) &&
+      (typeof opts.requestId !== 'string' || typeof opts.expectedGrantHash !== 'string' ||
+       !grant || typeof grant.token_hash !== 'string' || grant.user_id !== ctx.userId || grant.paused ||
+       createHash('sha256').update(grant.token_hash).digest('hex') !== opts.expectedGrantHash)) {
+    return { ok: false, status: 403, message: 'HERMES_OPERATION_GRANT_CHANGED_BEFORE_DISPATCH' };
+  }"""
 AUDIT_TYPE = 'export interface AuditRow { id: number;'
 AUDIT_SCHEMA = '    this.db.exec(SCHEMA);'
 AUDIT_METHOD = """  audit(row: Omit<AuditRow, 'id'>): void {
@@ -109,15 +117,17 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> None:
     sqlite_text = sqlite.read_text(encoding='utf-8')
     audit_marker = 'device_id: deviceId, client: ctx.clientId, tool, args_hash: argsHash(args), ok:'
     if (any(hub_text.count(marker) != 1 for marker in (HUB_OPTIONS, HUB_ID)) or
-        invoke_text.count(INVOKE_OPTIONS) != 1 or invoke_text.count(INVOKE_CALL) != 1 or
-        'requestId: opts.requestId' in invoke_text or 'DUPLICATE_REQUEST_ID' in hub_text or
+        any(invoke_text.count(marker) != 1 for marker in (INVOKE_OPTIONS, INVOKE_CALL, INVOKE_GRANT)) or
+        'requestId: opts.requestId' in invoke_text or 'expectedGrantHash' in invoke_text or 'DUPLICATE_REQUEST_ID' in hub_text or
         invoke_text.count(audit_marker) != 2 or
         any(sqlite_text.count(marker) != 1 for marker in (AUDIT_TYPE, AUDIT_SCHEMA, AUDIT_METHOD)) or
         'HERMES_AUDIT_OPERATION_COLUMN_INVALID' in sqlite_text):
         raise AuditError('operation_patch_marker_drift')
     updated_hub = hub_text.replace(HUB_OPTIONS, HUB_OPTIONS.replace('timeoutMs?: number', 'timeoutMs?: number; requestId?: string'))
     updated_hub = updated_hub.replace(HUB_ID, HUB_ID_PATCH)
-    updated_invoke = invoke_text.replace(INVOKE_OPTIONS, 'opts: { timeoutMs?: number; requestId?: string } = {}')
+    updated_invoke = invoke_text.replace(INVOKE_OPTIONS,
+        'opts: { timeoutMs?: number; requestId?: string; expectedGrantHash?: string } = {}')
+    updated_invoke = updated_invoke.replace(INVOKE_GRANT, INVOKE_GRANT_PATCH, 1)
     updated_invoke = updated_invoke.replace(INVOKE_CALL, INVOKE_CALL_PATCH)
     updated_invoke = updated_invoke.replace(audit_marker,
         "device_id: deviceId, client: ctx.clientId, tool, args_hash: argsHash(args), operation_id: "

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 
 const root = process.cwd();
 const { liveTools, createMcpServer } = await import(pathToFileURL(path.join(root, 'packages/relay/dist/mcp/server.js')).href);
@@ -234,6 +235,25 @@ for (const [scenario, candidate, expectedStatus] of deniedGrants) {
 }
 grant = { ...validGrant };
 console.log('HERMES_BRC_DELETED_REKEYED_CROSS_OWNER_AND_PAUSED_GRANTS=DENIED');
+
+// A recoverable call keeps the grant from its reservation even if the same
+// owner pairs the same device ID again before the relay dispatches it.
+const requestId='e27d5464-9a9c-421d-88ca-85c89c2006a1';
+const savedGrantHash=createHash('sha256').update(validGrant.token_hash).digest('hex');
+const fixtureRead={deviceId:'d-test',path:'/workspace/synthetic-only'};
+const matching=await invokeTool(hub,store,ctx,'read_file',fixtureRead,{requestId,expectedGrantHash:savedGrantHash});
+if (!matching.ok) throw Error('BOUND_RECOVERABLE_GRANT_REFUSED');
+const initialGrantSocket=device.socket;
+grant={...validGrant,token_hash:'ci-replacement-device-grant'};
+device.socket={...initialGrantSocket,hermesAuthTokenHash:grant.token_hash};
+const beforeReplacement=forwarded;
+for (const opts of [{requestId,expectedGrantHash:savedGrantHash},{requestId}]) {
+  const refusal=await invokeTool(hub,store,ctx,'read_file',fixtureRead,opts);
+  if (refusal.ok || refusal.message!=='HERMES_OPERATION_GRANT_CHANGED_BEFORE_DISPATCH' || forwarded!==beforeReplacement)
+    throw Error('RECOVERABLE_CALL_USED_WRONG_DEVICE_GRANT');
+}
+device.socket=initialGrantSocket;
+grant={...validGrant};
 
 
 // A malicious device may put arbitrary secret-looking strings in its remote
