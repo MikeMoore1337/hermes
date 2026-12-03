@@ -92,6 +92,17 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
         bridge = (bridge_factory or PersonalCommanderPipe)(process,
                     list(config.roots_for(candidate.profile, roots=candidate.roots)))
         failed = False
+        isolation_lost = False
+
+        def verify_active_isolation() -> bool:
+            nonlocal isolation_lost
+            if not isolation_lost:
+                try:
+                    isolation_lost = isolation_verified() is not True
+                except Exception:
+                    isolation_lost = True
+            return not isolation_lost
+
         def dispatch_inner(name: str, args: dict) -> dict:
             nonlocal failed
             try:
@@ -157,7 +168,7 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                     + ([CONFIG_TERMINAL_SCHEMA] if active_terminal_sessions is not None
                        and callable(getattr(session_settings, 'set_terminal', None)) else []),
                     connector=connector, dispatch=dispatch,
-                    is_active=lambda: isolation_verified() is True and status() is True,
+                    is_active=lambda: verify_active_isolation() and status() is True,
                     claim_call=claim_call,
                     reload_pending=project_broker.reload_pending if project_broker is not None else None,
                     result_cache=result_cache, config_roots=config.roots_for(candidate.profile, roots=candidate.roots),
@@ -171,7 +182,7 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                 failures = 0
                 pause(1)
             except PersonalTransportDenied:
-                if project_broker is not None and project_broker.reload_pending():
+                if not isolation_lost and project_broker is not None and project_broker.reload_pending():
                     return 'reload_requested'
                 # The dispatcher can also die while no call is in flight. In
                 # that case the isolation check fails before dispatch is ever
@@ -180,7 +191,9 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                 poll = getattr(process, "poll", None)
                 if failed or (callable(poll) and poll() is not None):
                     return "dispatcher_failed"
-                if isolation_verified() is not True:
+                # A subsequent clean snapshot must not clear an observed failure
+                # while the same dispatcher and terminal sessions are still alive.
+                if not verify_active_isolation():
                     return "isolation_lost"
                 state = status()
                 if state is False:

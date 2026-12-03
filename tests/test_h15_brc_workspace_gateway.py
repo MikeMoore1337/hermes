@@ -148,6 +148,19 @@ const store={getDevice:id=>id==='mine'?{device_id:id,user_id:'owner',name:'Synth
 const socket={get hermesAuthTokenHash(){return liveToken},readyState:1,terminate(){terminations++;this.readyState=2}};
 const hub={get:id=>id==='mine' && online?{ownerId:liveOwner,info:{deviceId:liveId},socket}:undefined};
 const shutdown=()=>api.supportAction('shutdown',{deviceId:'mine'},store,'owner',[],hub);
+const review=(args,owner='owner')=>api.supportAction('review_device_call',
+  {operation:'shutdown',deviceId:'mine',...args},store,owner,[],
+  {get(){throw Error('review must not inspect the socket')}});
+const beforePause=review();
+assert.equal(beforePause.status,'ok');
+assert.equal(beforePause.operation,'shutdown');
+assert.equal(beforePause.deviceId,'mine');
+assert.equal(beforePause.scope,'new_remote_calls_to_this_device');
+assert.equal(beforePause.approval,'owner_pause_required');
+assert.equal(review({},'other').reason,'device_unavailable');
+assert.equal(review({operation:'start_process'}).reason,'invalid_arguments');
+assert.equal(review({approved:true}).reason,'invalid_arguments');
+assert.equal(review({operation:undefined}).reason,'invalid_arguments');
 const ready=shutdown();
 assert.equal(ready.status,'owner_action_required'); assert.equal(ready.approval,'not_observed');
 assert.equal(ready.changed_by_tool,false); assert.equal(ready.host_power,'unchanged');
@@ -155,6 +168,12 @@ assert.equal(ready.deviceName,'Synthetic device');
 assert.equal(api.supportAction('shutdown',{deviceId:'foreign'},store,'owner').reason,'device_unavailable');
 assert.equal(api.supportAction('shutdown',{deviceId:'mine',approved:true},store,'owner').reason,'invalid_arguments');
 paused=1;
+const afterPause=review();
+assert.equal(afterPause.approval,'paused_grant_observed');
+assert.equal(afterPause.grant_state,'paused');
+assert.equal(Object.hasOwn(afterPause,'token_hash'),false);
+assert.equal(entries.length,0);
+assert.equal(terminations,0);
 liveToken='revoked';assert.equal(shutdown().transport,'identity_or_grant_unverified');assert.equal(terminations,0);
 liveToken='current';liveOwner='other';assert.equal(shutdown().transport,'identity_or_grant_unverified');assert.equal(terminations,0);
 liveOwner='owner';liveId='different';assert.equal(shutdown().transport,'identity_or_grant_unverified');assert.equal(terminations,0);
@@ -187,6 +206,7 @@ assert.equal(api.supportAction('shutdown',{deviceId:'mine'},store,'owner').statu
 paused='invalid';
 assert.equal(api.supportAction('shutdown',{deviceId:'mine'},store,'owner').reason,'device_state_unavailable');
 paused=0;
+assert.equal(review().approval,'owner_pause_required');
 const search=api.supportAction('search_remote_support',{query:'operation unknown result'},store,'owner');
 assert.equal(search.status,'ok'); assert.equal(search.diagnosis,'not_performed');
 assert.ok(search.articles.some(item=>item.articleId==='unknown-result'));

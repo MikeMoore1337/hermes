@@ -242,6 +242,27 @@ class PersonalWorkerTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertTrue(self.bridge.closed)
 
+    def test_isolation_failure_during_session_closes_brokers_even_if_next_scan_would_pass(self):
+        isolation = MagicMock(side_effect=(True, False, True))
+        terminal = MagicMock()
+        project = MagicMock()
+        project.reload_pending.return_value = True
+        self.args.update(isolation_verified=isolation, terminal_broker=terminal, project_broker=project)
+
+        def denied_session(**kwargs):
+            self.assertFalse(kwargs['is_active']())
+            raise PersonalTransportDenied('synthetic')
+
+        with patch.object(worker, 'PersonalCommanderPipe', return_value=self.bridge), \
+             patch.object(worker, 'run_session', side_effect=denied_session) as run:
+            self.assertEqual(worker.serve(self.raw, **self.args), 'isolation_lost')
+        run.assert_called_once()
+        self.assertEqual(isolation.call_count, 2)
+        project.reload_pending.assert_not_called()
+        project.close.assert_called_once()
+        terminal.close.assert_called_once()
+        self.assertTrue(self.bridge.closed)
+
     def test_idle_dispatcher_exit_requests_fresh_worker_without_replaying(self):
         class ExitedProcess:
             def poll(self):

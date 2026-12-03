@@ -126,7 +126,8 @@ must(tools.has('read_file') && tools.has('write_file') &&
      tools.has('start_process') && tools.has('list_devices'),
      'TWO_NATIVE_MCP_REAL_FILE_AND_PROCESS_TOOLS');
 must(tools.has('get_config') && !tools.has('hermes_inspect_personal_config') && !tools.has('hermes_configure_personal_session') && !tools.has('hermes_configure_personal_idle_timeout') && !tools.has('hermes_configure_personal_result_limit') &&
-     !tools.has('send_file_transfer') && tools.has('set_config_value') && tools.has('shutdown') && tools.has('get_recent_tool_calls'),
+     !tools.has('send_file_transfer') && tools.has('set_config_value') && tools.has('shutdown') &&
+     tools.has('review_device_call') && tools.has('get_recent_tool_calls'),
      'TWO_NATIVE_MCP_RESTRICTED_TOOLSET');
 const call = (name, args) => rpc('tools/call', { name, arguments: args });
 
@@ -257,6 +258,17 @@ must(disallowed.isError === true, 'TWO_NATIVE_DIRECT_CONFIG_ACCESS_DENIED');
 
 // The synthetic admin can pause exactly one device while the other
 // remains available. Validate through the same MCP HTTP client.
+async function reviewDisconnect(expectedApproval, expectedGrant) {
+  const reply=await call('review_device_call',{operation:'shutdown',deviceId:'ci-native-two'});
+  const body=JSON.parse(reply.content?.[0]?.text ?? '{}');
+  must(reply.isError !== true && body.status==='ok' && body.operation==='shutdown' &&
+       body.deviceId==='ci-native-two' && body.scope==='new_remote_calls_to_this_device' &&
+       body.approval===expectedApproval && body.grant_state===expectedGrant && body.changed_by_tool===false,
+       'TWO_NATIVE_DEVICE_REVIEW_GRANT_MISMATCH');
+}
+await reviewDisconnect('owner_pause_required','active');
+const claimedApproval=await call('review_device_call',{operation:'shutdown',deviceId:'ci-native-two',approved:true});
+must(claimedApproval.isError === true, 'TWO_NATIVE_DEVICE_REVIEW_REFUSES_CLAIMED_APPROVAL');
 const shutdownBefore = await call('shutdown', {deviceId:'ci-native-two'});
 const beforeBody = JSON.parse(shutdownBefore.content?.[0]?.text ?? '{}');
 must(shutdownBefore.isError === true && beforeBody.status === 'owner_action_required' &&
@@ -268,6 +280,7 @@ const paused = await fetch(base + '/admin/device', {
   body: form({ device_id: 'ci-native-two', action: 'pause' }),
 });
 must(paused.status === 302, 'TWO_NATIVE_OWNER_PAUSE_APPLIED');
+await reviewDisconnect('paused_grant_observed','paused');
 let shutdownAfter,afterBody;
 const disconnectDeadline=Date.now()+10000;
 do {
@@ -304,6 +317,7 @@ const resumed = await fetch(base + '/admin/device', {
   body:form({device_id:'ci-native-two',action:'resume'}),
 });
 must(resumed.status === 302, 'TWO_NATIVE_OWNER_RESUME_APPLIED');
+await reviewDisconnect('owner_pause_required','active');
 let returned=false;
 const reconnectDeadline=Date.now()+15000;
 do {

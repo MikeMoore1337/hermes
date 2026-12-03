@@ -214,6 +214,14 @@ bundle therefore cannot be mixed with the new runner. This preparation is not
 an authorization or evidence of delivery, and the same transformation is not
 claimed to cover a different Linux personal bundle.
 
+Before a disconnect, call `review_device_call` with `operation: "shutdown"` and
+the exact device ID. It reports the scope, whether a Pause is required or
+already visible on the grant, and the next step. Review reads the grant without
+changing it or touching the device connection. `shutdown` independently checks
+the current grant again, so a Resume invalidates the earlier Pause observation.
+Only `shutdown` has this review workflow. Requests to approve arbitrary actions
+or to supply a claimed approval are refused.
+
 The `shutdown` tool provides an owner-guided pause and disconnect workflow for an
 explicitly selected owned device. If its grant is active, it returns the device
 ID and asks the owner to use Pause on the existing authenticated `/admin` page;
@@ -298,6 +306,11 @@ the PID, so a recycled PID cannot retarget that request. CPU and memory values
 come from the preceding inventory sample, not the retained handle. Managed
 terminal sessions use `force_terminate`. This does not prove the executable or
 the process's purpose stayed unchanged while the handle was retained.
+In the Windows worker, a failed confinement check ends the current worker and
+closes its dispatcher and terminal sessions even if a later scan would succeed.
+Project scans remain point-in-time checks. The filesystem boundary during a
+running command requires separate verification.
+
 On the Windows personal terminal, termination is requested against the retained
 job handle, and success requires observing the terminal process exited and the
 job's active-process count at zero. An unconfirmed request reports
