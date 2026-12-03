@@ -498,6 +498,62 @@ def strict_internal_text_encoding(raw: str) -> str:
     return raw.replace(old, new, 1)
 
 
+def stale_text_edit(filesystem: str, edit: str) -> tuple[str, str]:
+    """Recheck plain text before handing a computed edit to the existing writer."""
+    fs_import = 'import fs from "fs/promises";'
+    write = "export async function writeFile(filePath: string, content: string, mode: 'rewrite' | 'append' = 'rewrite'): Promise<void> {"
+    dispatch = '    await handler.write(validPath, content, mode);'
+    edit_write = '        await writeFile(filePath, newContent);'
+    if (any(filesystem.count(anchor) != 1 for anchor in (fs_import, write, dispatch)) or
+            edit.count(edit_write) != 1 or 'h1063VerifyEditSource' in filesystem):
+        raise AuditError('unreviewed_text_edit_write')
+    filesystem = filesystem.replace(fs_import, fs_import + "\n"
+        "import { createHash as h1063CreateHash } from 'node:crypto';\n"
+        "import { constants as h1063FsFlags } from 'node:fs';", 1)
+    helper = """async function h1063VerifyEditSource(path: string, original: string): Promise<void> {
+    const bytes = Buffer.byteLength(original, 'utf8');
+    const expected = h1063CreateHash('sha256').update(original, 'utf8').digest('hex');
+    let unchanged: boolean;
+    try {
+        unchanged = await runWithAbortableTimeout(async signal => {
+            const flags = h1063FsFlags.O_RDONLY | h1063FsFlags.O_NOFOLLOW | h1063FsFlags.O_NONBLOCK;
+            const file = await fs.open(path, flags);
+            try {
+                const info = await file.stat();
+                if (!info.isFile() || info.size !== bytes) return false;
+                const digest = h1063CreateHash('sha256');
+                let size = 0;
+                for await (const chunk of file.createReadStream({ signal, end: bytes, autoClose: false })) {
+                    size += chunk.length;
+                    digest.update(chunk);
+                }
+                return size === bytes && digest.digest('hex') === expected;
+            } finally {
+                await file.close();
+            }
+        }, READ_OPERATION_TIMEOUT_MS, 'Verify text edit source');
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+            throw new Error('HERMES_TEXT_EDIT_SOURCE_CHANGED');
+        throw new Error('HERMES_TEXT_EDIT_SOURCE_UNVERIFIED');
+    }
+    if (!unchanged) throw new Error('HERMES_TEXT_EDIT_SOURCE_CHANGED');
+}
+
+"""
+    signature = ("export async function writeFile(filePath: string, content: string, mode: 'rewrite' | 'append' = 'rewrite',\n"
+                 "    expectedEdit?: {path: string; content: string}): Promise<void> {")
+    filesystem = filesystem.replace(write, helper + signature, 1)
+    filesystem = filesystem.replace(dispatch, """    if (expectedEdit) {
+        if (validPath !== expectedEdit.path) throw new Error('HERMES_TEXT_EDIT_SOURCE_CHANGED');
+        await h1063VerifyEditSource(validPath, expectedEdit.content);
+    }
+    // Independent writers can still change the file between verification and the write.
+""" + dispatch, 1)
+    return filesystem, edit.replace(edit_write,
+        "        await writeFile(filePath, newContent, 'rewrite', {path: validPath, content});", 1)
+
+
 def safe_termination(manager: str, tools: str) -> tuple[str, str]:
     """Isolate Linux sessions; keep other-platform escalation session-bound."""
     declaration = "const MAX_WAIT_OUTPUT_CHARS = 2 * 1024 * 1024;"
@@ -808,6 +864,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     updated_docx = docx_preserve_raw_part(docx_reject_cross_part_ambiguity(
         docx_validate_edited_xml(docx_path.read_text(encoding="utf-8"))))
     updated_filesystem = strict_internal_text_encoding(unknown_birthtime(filesystem_path.read_text(encoding="utf-8")))
+    updated_filesystem, updated_edit = stale_text_edit(updated_filesystem, updated_edit)
     updated_filesystem_handlers = multiple_read_errors(filesystem_handlers_path.read_text(encoding="utf-8"))
     updated_binary = binary_read_errors(binary_path.read_text(encoding="utf-8"))
     updated_terminal, updated_process_tools = safe_termination(

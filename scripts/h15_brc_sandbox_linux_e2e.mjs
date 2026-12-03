@@ -199,6 +199,32 @@ assert(firstResult.isError !== true && fs.readFileSync(racePath, 'utf8') === 'A-
   !fs.existsSync('/workspace/blocked.txt') && !fs.existsSync('/workspace/blocked-move.txt') &&
   !fs.existsSync('/workspace/blocked-dir') && !fs.existsSync('/workspace/blocked.pdf'),
   'MCP_MUTATION_FIRST_WRITE_PRESERVED');
+
+const stalePath = '/workspace/edit-source-changed.txt';
+for (const observed of ['writer\n', null]) {
+  fs.writeFileSync(stalePath, 'before\n');
+  let mutated = false;
+  let result;
+  try {
+    fsPromises.readFile = async (...args) => {
+      const original = await originalReadFile(...args);
+      if (!mutated && args[0] === stalePath && args[1]?.signal) {
+        mutated = true;
+        if (observed === null) fs.unlinkSync(stalePath);
+        else fs.writeFileSync(stalePath, observed);
+      }
+      return original;
+    };
+    result = await callTool('edit_block', {file_path: stalePath, old_string: 'before', new_string: 'edit'});
+  } finally {
+    fsPromises.readFile = originalReadFile;
+  }
+  assert(mutated && result.isError === true && JSON.stringify(result).includes('HERMES_TEXT_EDIT_SOURCE_CHANGED'),
+    'MCP_EDIT_CHANGED_SOURCE_REFUSED');
+  assert(observed === null ? !fs.existsSync(stalePath) : fs.readFileSync(stalePath, 'utf8') === observed,
+    'MCP_EDIT_CONCURRENT_CHANGE_PRESERVED');
+}
+
 const invalidEdit = await callTool('edit_block', {});
 const afterError = await callTool('write_file', {path:'/workspace/unlocked.txt', content:'ok', mode:'rewrite'});
 assert(invalidEdit.isError === true && afterError.isError !== true &&

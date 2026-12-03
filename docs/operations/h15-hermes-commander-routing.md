@@ -279,8 +279,13 @@ atomic replacement against independent writers.
 For text `edit_block`, the patched upstream reader checks that the original
 bytes are valid UTF-8 before any edit write. Non-UTF-8 input is refused
 with `HERMES_TEXT_EDIT_ENCODING_UNSUPPORTED`; valid UTF-8 including a BOM, CRLF
-and an actual replacement character remains valid. This does not prevent an
-independent writer from modifying or replacing the file during the operation.
+and an actual replacement character remains valid. Immediately before handing
+off to the writer, `edit_block` rechecks the resolved path and original byte
+length and digest. A changed or removed source returns
+`HERMES_TEXT_EDIT_SOURCE_CHANGED`. A failed read returns
+`HERMES_TEXT_EDIT_SOURCE_UNVERIFIED`. Read the current file before preparing a
+new edit. Another process can still change the file between the check and the
+write. The check covers plain-text edits and does not apply to document handlers.
 
 Personal adapters refuse `write_file` and `edit_block` on `.xls`, `.xlsm`, `.xlsb`,
 `.xltm` and `.xlam`; the pinned sandbox workbook handler also refuses `.xls` and

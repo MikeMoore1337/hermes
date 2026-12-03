@@ -47,6 +47,7 @@ EDIT = """async function edit() {
             content: [{type: 'text', text: 'Expected occurrences mismatch'}],
         };
     }
+        await writeFile(filePath, newContent);
     return writeReplacement();
 }
 async function rangeEdit() {
@@ -55,6 +56,9 @@ async function rangeEdit() {
 """
 
 FILESYSTEM = """import fs from "fs/promises";
+export async function writeFile(filePath: string, content: string, mode: 'rewrite' | 'append' = 'rewrite'): Promise<void> {
+    await handler.write(validPath, content, mode);
+}
     const content = await runWithAbortableTimeout(
         (signal) => fs.readFile(validPath, { encoding: 'utf8', signal }),
         READ_OPERATION_TIMEOUT_MS,
@@ -510,6 +514,8 @@ class BrcHardeningTests(unittest.TestCase):
         actual = self.edit.read_text(encoding="utf-8")
         from scripts.h15_brc_apply_policy_patch import range_edit_errors
         expected = range_edit_errors(EDIT.replace("        return {\n", "        return {\n            isError: true,\n"))
+        expected = expected.replace('await writeFile(filePath, newContent);',
+                                    "await writeFile(filePath, newContent, 'rewrite', {path: validPath, content});")
         self.assertEqual(actual, expected)
         self.assertIn("return writeReplacement();", actual)
         self.assertIn("h1063RangeResult.success !== true", actual)
@@ -613,6 +619,16 @@ class BrcHardeningTests(unittest.TestCase):
                  self.process_tools, self.search, self.search_handlers)
         before = {p: p.read_bytes() for p in paths}
         with self.assertRaisesRegex(AuditError, 'unreviewed_internal_text_read'):
+            apply(self.root)
+        self.assertEqual({p: p.read_bytes() for p in paths}, before)
+
+    def test_internal_text_writer_drift_refuses_before_any_source_write(self):
+        self.edit.write_text(EDIT.replace('await writeFile(filePath, newContent);',
+                                          'await writeFile(validPath, newContent);'), encoding='utf-8')
+        paths = (self.dispatcher, self.edit, self.filesystem, self.binary, self.terminal, self.types,
+                 self.process_tools, self.search, self.search_handlers)
+        before = {p: p.read_bytes() for p in paths}
+        with self.assertRaisesRegex(AuditError, 'unreviewed_text_edit_write'):
             apply(self.root)
         self.assertEqual({p: p.read_bytes() for p in paths}, before)
 
