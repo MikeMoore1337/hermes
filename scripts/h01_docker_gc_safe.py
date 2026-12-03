@@ -172,7 +172,9 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
             if not apply:
                 return {"status": "DRY_RUN", "pin": before[0], "mutated": False}
             jobs = GC_JOBS
-    except (paired.Blocked, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    except paired.Blocked as exc:
+        raise GCBlocked("paired_gc_" + str(exc).lower()) from None
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         raise GCBlocked("paired_gc_failed") from None
 
     for name, command in jobs:

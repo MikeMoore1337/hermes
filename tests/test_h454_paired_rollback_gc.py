@@ -147,3 +147,94 @@ class StorageProtectionTests(TestCase):
         selected=[p["suffix"] for p in gc.plan(items,pins,set(),NOW)[0]]
         self.assertNotIn("personal-fixture-6-rollback",selected)
         self.assertNotIn("personal-fixture-5-rollback",selected)
+
+
+class ApplyTests(TestCase):
+    def execute(self, *, apply=True, fail_after_proxy=False):
+        from contextlib import ExitStack, nullcontext
+        from pathlib import Path
+        import tempfile
+
+        items,pins=fixture()
+        for c in items.values():
+            old=datetime.fromisoformat(c["finished"])
+            c["finished"]=(datetime.now(timezone.utc)-(NOW-old)).isoformat()
+        commands=[]
+        markers=[]
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root=Path(temp.name)
+        def pending(pair):
+            marker=root/"pending.json"
+            with marker.open("x") as stream:
+                stream.write(pair["suffix"])
+            markers.append(marker)
+            return marker
+        def docker(*args, **kwargs):
+            commands.append(args)
+            self.assertEqual(args[:2],("container","rm"))
+            self.assertEqual(len(args),3)
+            target=next(c for c in items.values() if c["id"]==args[2])
+            self.assertFalse(target["running"])
+            if fail_after_proxy and target["name"].startswith(gc.RELAY+"-h454-"):
+                raise gc.Blocked("DOCKER_COMMAND_FAILED")
+            del items[target["name"]]
+            return target["id"]
+        with ExitStack() as stack:
+            for name,value in [("STATE",root),("load_policy",Mock(return_value=gc.EXPECTED_POLICY)),
+                    ("locked",Mock(side_effect=lambda **kw:nullcontext())),
+                    ("protected_refs",Mock(return_value=(pins,set()))),
+                    ("inventory",Mock(side_effect=lambda:dict(items))),
+                    ("pending",pending),("docker",docker),
+                    ("maybe_remove_image",Mock(return_value=False))]:
+                stack.enter_context(patch.object(gc,name,value))
+            stack.enter_context(patch.object(gc.os,"geteuid",return_value=0))
+            stack.enter_context(patch.object(gc.socket,"gethostname",return_value=gc.HOST))
+            if fail_after_proxy:
+                with self.assertRaisesRegex(gc.Blocked,"DOCKER_COMMAND_FAILED"):
+                    gc.run(apply=True)
+                self.assertTrue((root/"pending.json").is_file())
+                before=len(commands)
+                with self.assertRaisesRegex(gc.Blocked,"PREVIOUS_GC_INTERRUPTED"):
+                    gc.run(apply=True)
+                self.assertEqual(len(commands),before)
+                self.assertIn(gc.RELAY+"-h454-personal-fixture-6-rollback",items)
+                self.assertNotIn(gc.PROXY+"-h454-personal-fixture-6-rollback",items)
+                return
+            result=gc.run(apply=apply)
+        self.assertIn(gc.RELAY,items)
+        self.assertIn(gc.PROXY,items)
+        if not apply:
+            self.assertEqual(commands,[])
+            self.assertEqual(markers,[])
+            self.assertEqual(result["removed_pairs"],0)
+        else:
+            self.assertEqual(result["removed_pairs"],3)
+            self.assertEqual(len(commands),6)
+            self.assertEqual([x[2] for x in commands],[
+                f"{n:064x}" for n in (16,6,15,5,14,4)])
+            self.assertFalse((root/"pending.json").exists())
+            self.assertEqual(len(markers),3)
+            self.assertEqual(len(items),8)
+
+    def test_apply_removes_proxy_before_relay_without_force(self):
+        self.execute()
+
+    def test_read_only_plan_never_writes_or_deletes(self):
+        self.execute(apply=False)
+
+    def test_partial_removal_stops_and_persists_marker(self):
+        self.execute(fail_after_proxy=True)
+
+
+class WrapperFailureTests(TestCase):
+    def test_pair_refusal_is_reported_without_builder_or_image_prune(self):
+        with patch.object(h01.os,"geteuid",return_value=0), \
+                patch.object(h01.socket,"gethostname",return_value=h01.TARGET_HOST), \
+                patch.object(h01,"protected_identity",return_value=("ARCHIVED_VERIFIED","sha256:"+"c"*64)), \
+                patch.object(gc,"load_policy",return_value=gc.EXPECTED_POLICY), \
+                patch.object(gc,"run",side_effect=gc.Blocked("ROLLOUT_PENDING")), \
+                patch.object(h01.subprocess,"run") as child:
+            with self.assertRaisesRegex(h01.GCBlocked,"paired_gc_rollout_pending"):
+                h01.run_gc(apply=True)
+            child.assert_not_called()
