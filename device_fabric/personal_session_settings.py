@@ -170,6 +170,10 @@ class PersonalSessionSettings:
             raise ValueError()
 
     def _validate(self, db: sqlite3.Connection, *, version: int = 5) -> None:
+        self._validate_snapshot(db, device_hash=self._device_hash, version=version)
+
+    @classmethod
+    def _validate_snapshot(cls, db: sqlite3.Connection, *, device_hash: bytes, version: int) -> None:
         if (db.execute('PRAGMA application_id').fetchone() != (APPLICATION_ID,) or
                 db.execute('PRAGMA user_version').fetchone() != (version,) or
                 db.execute('PRAGMA quick_check(1)').fetchone() != ('ok',) or
@@ -195,7 +199,7 @@ class PersonalSessionSettings:
                     (4, 'ts', 'INTEGER', 1, None, 0)]):
             raise ValueError()
         row = db.execute('SELECT id,device_hash,revision,max_calls FROM settings').fetchall()
-        if (len(row) != 1 or row[0][0] != 1 or row[0][1] != self._device_hash or
+        if (len(row) != 1 or row[0][0] != 1 or row[0][1] != device_hash or
                 type(row[0][2]) is not int or not 0 <= row[0][2] <= MAX_REVISION or
                 type(row[0][3]) is not int or not 1 <= row[0][3] <= MAX_CALLS):
             raise ValueError()
@@ -223,17 +227,18 @@ class PersonalSessionSettings:
                 (previous is not None and previous != current)):
             raise ValueError()
         if version in (2, 3, 4, 5):
-            seen = self._validate_idle(db, seen)
+            seen = cls._validate_idle(db, seen)
             if version in (3, 4, 5):
-                seen = self._validate_result(db, seen)
+                seen = cls._validate_result(db, seen)
             if version in (4, 5):
-                seen = self._validate_request(db, seen)
+                seen = cls._validate_request(db, seen)
             if version == 5:
-                self._validate_terminal(db, seen)
+                cls._validate_terminal(db, seen)
         elif version != 1:
             raise ValueError()
 
-    def _validate_idle(self, db: sqlite3.Connection, existing_requests: set[bytes]) -> set[bytes]:
+    @staticmethod
+    def _validate_idle(db: sqlite3.Connection, existing_requests: set[bytes]) -> set[bytes]:
         if (db.execute('PRAGMA table_info(idle_settings)').fetchall() != [
                 (0, 'id', 'INTEGER', 0, None, 1), (1, 'revision', 'INTEGER', 1, None, 0),
                 (2, 'idle_seconds', 'INTEGER', 1, None, 0)] or
@@ -272,7 +277,8 @@ class PersonalSessionSettings:
             raise ValueError()
         return seen
 
-    def _validate_result(self, db: sqlite3.Connection, existing_requests: set[bytes]) -> set[bytes]:
+    @staticmethod
+    def _validate_result(db: sqlite3.Connection, existing_requests: set[bytes]) -> set[bytes]:
         if (db.execute('PRAGMA table_info(result_settings)').fetchall() != [
                 (0, 'id', 'INTEGER', 0, None, 1), (1, 'revision', 'INTEGER', 1, None, 0),
                 (2, 'result_bytes', 'INTEGER', 1, None, 0)] or
@@ -311,7 +317,8 @@ class PersonalSessionSettings:
             raise ValueError()
         return seen
 
-    def _validate_request(self, db: sqlite3.Connection, existing_requests: set[bytes]) -> set[bytes]:
+    @staticmethod
+    def _validate_request(db: sqlite3.Connection, existing_requests: set[bytes]) -> set[bytes]:
         if (db.execute('PRAGMA table_info(request_settings)').fetchall() != [
                 (0, 'id', 'INTEGER', 0, None, 1), (1, 'revision', 'INTEGER', 1, None, 0),
                 (2, 'request_bytes', 'INTEGER', 1, None, 0)] or
@@ -350,7 +357,8 @@ class PersonalSessionSettings:
             raise ValueError()
         return seen
 
-    def _validate_terminal(self, db: sqlite3.Connection, existing_requests: set[bytes]) -> None:
+    @staticmethod
+    def _validate_terminal(db: sqlite3.Connection, existing_requests: set[bytes]) -> None:
         if (db.execute('PRAGMA table_info(terminal_settings)').fetchall() != [
                 (0, 'id', 'INTEGER', 0, None, 1), (1, 'revision', 'INTEGER', 1, None, 0),
                 (2, 'max_sessions', 'INTEGER', 1, None, 0)] or

@@ -1,6 +1,7 @@
 """Offline contracts for the owner-scoped personal session setting."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import hashlib
 import os
 from pathlib import Path
 import sqlite3
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 from device_fabric.personal_session_settings import PersonalSessionSettings, SettingsConflict, SettingsDenied
 from device_fabric.personal_replay import PersonalReplay
+from scripts.h1063_personal_settings_rollback_guard import RollbackDenied, rehearse_v4
 
 
 class PersonalSessionSettingsTests(unittest.TestCase):
@@ -289,6 +291,41 @@ class PersonalSessionSettingsTests(unittest.TestCase):
         with closing(sqlite3.connect(store.path)) as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone(),(4,))
             self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='terminal_settings'").fetchone())
+
+    def test_v4_rollback_rehearsal_preserves_narrowed_request_and_replay_copies(self):
+        store = self.store()
+        self.assertTrue(self.replay.claim('request-prior'))
+        store.set_request(expected_revision=0, value=8192, request_id='request-prior')
+        originals = {path: path.read_bytes() for path in (store.path, self.replay.path)}
+
+        rehearse_v4(self.directory, self.device)
+
+        self.assertEqual(originals, {path: path.read_bytes() for path in originals})
+        self.assertEqual(store.read_request()['max_tool_request_bytes'], 8192)
+        self.assertFalse(self.replay.claim('request-prior'))
+        with self.assertRaisesRegex(RollbackDenied, 'rollback_copy_invalid'):
+            rehearse_v4(self.directory, 'different-device')
+        replay_journal = self.replay.path.with_name(self.replay.path.name + '-journal')
+        replay_journal.touch()
+        with self.assertRaisesRegex(RollbackDenied, 'copy_has_sqlite_sidecar'):
+            rehearse_v4(self.directory, self.device)
+
+    def test_v4_rollback_rehearsal_refuses_loss_of_terminal_history_and_prior_claims(self):
+        store = self.store()
+        self.assertTrue(self.replay.claim('request-prior'))
+        store.set_request(expected_revision=0, value=8192, request_id='request-prior')
+        with closing(sqlite3.connect(self.replay.path)) as db:
+            db.execute('DELETE FROM claimed WHERE id=?', (hashlib.sha256(b'request-prior').digest(),))
+            db.commit()
+        with self.assertRaisesRegex(RollbackDenied, 'replay_missing_settings_claim'):
+            rehearse_v4(self.directory, self.device)
+
+        store.set_terminal(expected_revision=0, value=2, request_id='terminal-narrowed')
+        with self.assertRaisesRegex(RollbackDenied, 'v4_would_discard_terminal_setting_or_history'):
+            rehearse_v4(self.directory, self.device)
+        store.set_terminal(expected_revision=1, value=8, request_id='terminal-restored')
+        with self.assertRaisesRegex(RollbackDenied, 'v4_would_discard_terminal_setting_or_history'):
+            rehearse_v4(self.directory, self.device)
 
     def test_simultaneous_terminal_updates_have_one_winner(self):
         first,second=self.store(),self.store()

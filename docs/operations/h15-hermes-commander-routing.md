@@ -185,6 +185,18 @@ worker that does not read the settings store can silently restore its built-in
 64-call limit, 50-second idle timeout and larger result bound. Verify and preserve the settings and replay journals together,
 and block such a rollback while a narrower value would be lost unless a
 separately approved compatible recovery procedure has been proven.
+
+For Windows personal workers, `python -m scripts.h1063_personal_settings_rollback_guard`
+can rehearse v5 to v4 on a private pair of SQLite backups prepared together after
+the worker has stopped. Supply the directory with `--copies` and the expected
+device with `--device-id`. The check validates the settings identity and the
+replay journal, including the provisioning marker and the claims associated
+with the retained settings changes. It permits the in-memory projection only
+if the Windows terminal setting has never changed. Returning it to eight still
+leaves a revision history that v4 would discard. A pass covers the supplied
+copies and the schema projection. Service shutdown, backup consistency and an
+approved runtime restore require separate verification.
+
 An older agent without the internal read capability returns unavailable.
 `get_more_search_results` accepts an integer offset and a page length from 1
 to 1000. A negative offset starts at that many results from the end; length

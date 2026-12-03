@@ -44,12 +44,7 @@ class PersonalReplay:
                     db.execute(f"PRAGMA application_id={APPLICATION_ID}")
                     db.execute("PRAGMA user_version=1")
                     db.execute("CREATE TABLE claimed (id BLOB PRIMARY KEY) WITHOUT ROWID")
-                if (db.execute("PRAGMA application_id").fetchone() != (APPLICATION_ID,)
-                    or db.execute("PRAGMA user_version").fetchone() != (1,)
-                    or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
-                    or db.execute("SELECT name,type FROM sqlite_master").fetchall() != [("claimed", "table")]
-                    or db.execute("PRAGMA table_info(claimed)").fetchall() != [(0, "id", "BLOB", 1, None, 1)]):
-                    raise ValueError()
+                self._validate_snapshot(db)
                 db.commit()
             self._check_file()
         except Exception:
@@ -59,6 +54,15 @@ class PersonalReplay:
         info = self.path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or getattr(info, "st_file_attributes", 0) & REPARSE or info.st_size > MAX_BYTES):
+            raise ReplayDenied("personal_replay_denied")
+
+    @staticmethod
+    def _validate_snapshot(db: sqlite3.Connection) -> None:
+        if (db.execute("PRAGMA application_id").fetchone() != (APPLICATION_ID,)
+            or db.execute("PRAGMA user_version").fetchone() != (1,)
+            or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",)
+            or db.execute("SELECT name,type FROM sqlite_master").fetchall() != [("claimed", "table")]
+            or db.execute("PRAGMA table_info(claimed)").fetchall() != [(0, "id", "BLOB", 1, None, 1)]):
             raise ReplayDenied("personal_replay_denied")
 
     def claim(self, request_id: str) -> bool:
