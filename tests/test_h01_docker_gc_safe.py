@@ -14,6 +14,29 @@ from scripts.h01_ops_agent_service import H01Denied
 
 
 class H01GCProtectionTests(unittest.TestCase):
+    def setUp(self):
+        # The host UID/hostname are mocked; filesystem permissions are not.
+        # Never inspect the real root-only policy during the offline suite.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        policy = patch.object(gc.paired, "POLICY",
+                              Path(directory.name).resolve() / "h454-rollback-gc.json")
+        policy.start()
+        self.addCleanup(policy.stop)
+
+    def test_unreadable_policy_never_falls_back_to_legacy_gc(self):
+        root, hostname = self.host()
+        policy = Mock()
+        policy.lstat.side_effect = PermissionError("fixture policy unreadable")
+        with root, hostname, patch.object(gc, "safe_image", return_value="sha256:" + "a" * 64), \
+                patch.object(gc.paired, "POLICY", policy), \
+                patch.object(gc.paired, "private_json") as read, \
+                patch.object(gc.subprocess, "run") as child:
+            with self.assertRaisesRegex(gc.GCBlocked, "^paired_gc_policy_unreadable$"):
+                gc.run_gc(apply=True)
+        read.assert_not_called()
+        child.assert_not_called()
+
     def host(self):
         return (
             patch.object(gc.os, "geteuid", return_value=0),
