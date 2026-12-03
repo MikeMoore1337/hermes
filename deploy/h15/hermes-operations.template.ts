@@ -22,6 +22,24 @@ const CONFIG_IDLE_TOOL = 'hermes_configure_personal_idle_timeout';
 const CONFIG_RESULT_TOOL = 'hermes_configure_personal_result_limit';
 const CONFIG_REQUEST_TOOL = 'hermes_configure_personal_request_limit';
 const CONFIG_TERMINAL_TOOL = 'hermes_configure_personal_terminal_limit';
+const SETTINGS = {
+  max_calls_per_connection: {min:1,max:64,snapshot:'worker_session_settings',tool:CONFIG_SET_TOOL,
+    scope:'worker_self_reported_session_limit_not_os_or_quota'},
+  idle_receive_timeout_seconds: {min:5,max:50,snapshot:'worker_idle_session_settings',tool:CONFIG_IDLE_TOOL,
+    scope:'worker_self_reported_connection_idle_timeout_not_request_timeout'},
+  max_tool_result_bytes: {min:8192,max:1048576,snapshot:'worker_result_session_settings',tool:CONFIG_RESULT_TOOL,
+    scope:'worker_self_reported_tool_result_frame_limit_not_file_or_os_limit'},
+  max_tool_request_bytes: {min:8192,max:1048576,snapshot:'worker_request_session_settings',tool:CONFIG_REQUEST_TOOL,
+    scope:'worker_self_reported_tool_argument_bytes_not_file_or_os_limit'},
+  max_terminal_sessions: {min:1,max:8,snapshot:'worker_terminal_session_settings',tool:CONFIG_TERMINAL_TOOL,
+    scope:'worker_self_reported_windows_terminal_sessions_not_os_process_limit'},
+  max_running_recoverable_calls: {min:1,max:MAX_RUNNING_PER_DEVICE,snapshot:'relay_operation_settings',tool:null,
+    scope:'relay_recoverable_calls_only_not_direct_calls_or_os_limit'},
+} as const;
+type SettingKey = keyof typeof SETTINGS;
+const settingFields = {key:{type:'string',enum:Object.keys(SETTINGS)},
+  value:{type:'integer',minimum:1,maximum:1048576},
+  expected_revision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER-1}};
 const RECOVERY_TOOL = 'hermes_get_cached_result';
 const RECOVERY_RETRY_MS = 15_000;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -56,12 +74,20 @@ type Invoke = (hub:DeviceHub, store:SqliteStore, ctx:InvokeContext, tool:string,
 
 const properties = (extra:Record<string,unknown>) => ({type:'object',properties:extra,additionalProperties:false});
 const operationId = {type:'string',minLength:36,maxLength:36};
+const reviewDeviceId = {type:'string',minLength:1,maxLength:128};
 export const OPERATION_TOOLS = [
+  {name:'review_device_call',description:'Read the Pause state and scope of disconnecting a device, or preview a settings change and compare the requested revision with the observed value. Reviews do not apply or authorize changes.',
+    inputSchema:{type:'object',properties:{operation:{type:'string',enum:['shutdown','set_config_value']},
+      deviceId:reviewDeviceId,...settingFields},required:['operation','deviceId'],additionalProperties:false,
+      oneOf:[
+        {properties:{operation:{enum:['shutdown']},deviceId:reviewDeviceId},additionalProperties:false},
+        {properties:{operation:{enum:['set_config_value']},deviceId:reviewDeviceId,...settingFields},
+          required:['key','value','expected_revision'],additionalProperties:false},
+      ]},annotations:{readOnlyHint:true}},
   {name:'get_config',description:'Read the selected personal device worker’s declared roots and advertised operations. Effective OS permissions and other settings are not inferred.',
     inputSchema:properties({deviceId:{type:'string',maxLength:128}}),annotations:{readOnlyHint:true}},
   {name:'set_config_value',description:'Change calls per connection (1–64), receive idle timeout (5–50 seconds), tool result frame or request argument limit (8192–1048576 bytes), Windows terminal sessions (1–8), or concurrent recoverable operations (1–4). Read the matching setting and revision from get_config. Worker settings apply after reconnect; the relay limit applies immediately. Never retry an unknown outcome automatically.',
-    inputSchema:{...properties({deviceId:{type:'string',maxLength:128},key:{type:'string',enum:['max_calls_per_connection','idle_receive_timeout_seconds','max_tool_result_bytes','max_tool_request_bytes','max_terminal_sessions','max_running_recoverable_calls']},
-      value:{type:'integer',minimum:1,maximum:1048576},expected_revision:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER-1}}),
+    inputSchema:{...properties({deviceId:{type:'string',maxLength:128},...settingFields}),
       required:['key','value','expected_revision']},annotations:{readOnlyHint:false,destructiveHint:true}},
   {name:'prepare_remote_tool_call',description:'For a recoverable call, reserve an operation ID, then pass it to start_remote_tool_call and later get_tool_result. Never executes the call itself.',
     inputSchema:properties({deviceId:{type:'string',maxLength:128}})},
@@ -249,6 +275,16 @@ function personalProfile(id:string):{name:string;platform:string}|null {
       : /^h454-linux-personal-yfc-[0-9a-f]{32}$/.test(id)
         ? {name:'H454 YFC VPS personal Commander',platform:'linux'} : null;
 }
+function configTarget(id:string, hub:DeviceHub, store:SqliteStore, owner:string) {
+  const profile = personalProfile(id), grant = store.getDevice(id), dev = hub.get(id);
+  if (!profile || !grant || grant.device_id !== id || grant.user_id !== owner || grant.paused || !dev ||
+      dev.ownerId !== owner || grant.name !== profile.name || grant.platform !== profile.platform ||
+      dev.info.deviceId !== id || dev.info.name !== profile.name || dev.info.platform !== profile.platform ||
+      !['x64','arm64'].includes(dev.info.arch) ||
+      (dev.socket as typeof dev.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== grant.token_hash)
+    return null;
+  return {profile,grant,dev};
+}
 export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
     ctx:InvokeContext, source:'settings'|'workspace'='settings'):Promise<Record<string,unknown>> {
   const args = inputObject(raw,['deviceId']);
@@ -256,13 +292,9 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
       !/^[A-Za-z0-9_-]{1,128}$/.test(args.deviceId)))) return {status:'refused',reason:'invalid_arguments'};
   const id = (args.deviceId as string|undefined) ?? hub.resolveDefault(ctx.userId);
   if (!id) return {status:'refused',reason:'device_required'};
-  const profile = personalProfile(id), grant = store.getDevice(id), dev = hub.get(id);
-  if (!profile || !grant || grant.device_id !== id || grant.user_id !== ctx.userId || grant.paused || !dev ||
-      dev.ownerId !== ctx.userId || grant.name !== profile.name || grant.platform !== profile.platform ||
-      dev.info.deviceId !== id || dev.info.name !== profile.name || dev.info.platform !== profile.platform ||
-      !['x64','arm64'].includes(dev.info.arch) ||
-      (dev.socket as typeof dev.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== grant.token_hash)
-    return {status:'refused',reason:'device_unavailable'};
+  const target=configTarget(id,hub,store,ctx.userId);
+  if (!target) return {status:'refused',reason:'device_unavailable'};
+  const {profile,grant,dev}=target;
   if (!dev.tools.some(tool=>tool.name === CONFIG_TOOL)) return {status:'refused',reason:'agent_capability_unavailable'};
   let pending = configRequests.get(store);
   if (!pending) { pending = new Map(); configRequests.set(store,pending); }
@@ -422,40 +454,64 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
   } catch { return {status:'refused',reason:'config_unavailable'}; }
   finally { pending.delete(id); }
 }
+function configChangeInput(raw:unknown, review:boolean) {
+  const fields=['deviceId','key','value','expected_revision'];
+  const args=inputObject(raw,review ? [...fields,'operation'] : fields);
+  if (!args || (review && (args.operation !== 'set_config_value' || args.deviceId === undefined)) ||
+      typeof args.key !== 'string' || !Object.hasOwn(SETTINGS,args.key) ||
+      (args.deviceId !== undefined && (typeof args.deviceId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(args.deviceId)))) return null;
+  const key=args.key as SettingKey, setting=SETTINGS[key];
+  const value=args.value as number, revision=args.expected_revision as number;
+  if (!Number.isSafeInteger(value) || value<setting.min || value>setting.max ||
+      !Number.isSafeInteger(revision) || revision<0 || revision>=Number.MAX_SAFE_INTEGER) return null;
+  return {deviceId:args.deviceId as string|undefined,key,value,revision,setting};
+}
+function supportsSetting(target:NonNullable<ReturnType<typeof configTarget>>, key:SettingKey):boolean {
+  const tool=SETTINGS[key].tool;
+  return (key !== 'max_terminal_sessions' || target.profile.platform === 'win32') &&
+    (tool === null || target.dev.tools.some(item => item.name === tool));
+}
+export async function reviewPersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
+    ctx:InvokeContext):Promise<Record<string,unknown>> {
+  const input=configChangeInput(raw,true), id=input?.deviceId;
+  if (!input || !id) return {status:'refused',reason:'invalid_arguments'};
+  const target=configTarget(id,hub,store,ctx.userId);
+  if (!target) return {status:'refused',reason:'device_unavailable'};
+  const {key,setting,value,revision}=input;
+  if (!supportsSetting(target,key)) return {status:'refused',reason:'agent_capability_unavailable'};
+  let state:Record<string,unknown>;
+  if (setting.tool === null) {
+    try { state=relayLimit(store,ctx.userId,id,target.grant.token_hash); }
+    catch { return {status:'refused',reason:'setting_unavailable'}; }
+  } else {
+    const snapshot=await readPersonalConfig({deviceId:id},hub,store,ctx);
+    if (snapshot.status !== 'ok') return snapshot;
+    const section=snapshot[setting.snapshot];
+    if (!section || typeof section !== 'object') return {status:'refused',reason:'setting_unavailable'};
+    state=section as Record<string,unknown>;
+  }
+  const observed=state.revision, current=state[key];
+  // Matching read-back describes the configured state. It cannot identify who changed it.
+  const review=observed === revision ? 'revision_matches' :
+    observed === revision+1 && current === value ? 'requested_value_observed' : 'revision_changed';
+  return {status:'ok',operation:'set_config_value',deviceId:id,deviceName:target.profile.name,
+    key,current_value:current,requested_value:value,current_revision:observed,expected_revision:revision,
+    review,scope:setting.scope,applies_after_reconnect:setting.tool !== null,changed_by_tool:false,
+    approval:'not_observed',observation:'configured_snapshot_may_change'};
+}
 export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
     ctx:InvokeContext):Promise<Record<string,unknown>> {
-  const args=inputObject(raw,['deviceId','key','value','expected_revision']);
-  if (!args || !['max_calls_per_connection','idle_receive_timeout_seconds','max_tool_result_bytes','max_tool_request_bytes','max_terminal_sessions','max_running_recoverable_calls'].includes(args.key as string) ||
-      !Number.isSafeInteger(args.value) ||
-      (args.key === 'max_running_recoverable_calls' ? (args.value as number)<1 || (args.value as number)>MAX_RUNNING_PER_DEVICE :
-       (args.key === 'max_tool_result_bytes' || args.key === 'max_tool_request_bytes') ? (args.value as number)<8192 || (args.value as number)>1048576 :
-       args.key === 'max_terminal_sessions' ? (args.value as number)<1 || (args.value as number)>8 :
-       args.key === 'idle_receive_timeout_seconds' ? (args.value as number)<5 || (args.value as number)>50 :
-        (args.value as number)<1 || (args.value as number)>64) ||
-      !Number.isSafeInteger(args.expected_revision) || (args.expected_revision as number)<0 ||
-      (args.expected_revision as number)>=Number.MAX_SAFE_INTEGER ||
-      (args.deviceId !== undefined && (typeof args.deviceId !== 'string' ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(args.deviceId)))) return {status:'refused',reason:'invalid_arguments'};
-  const id=(args.deviceId as string|undefined) ?? hub.resolveDefault(ctx.userId);
+  const args=configChangeInput(raw,false);
+  if (!args) return {status:'refused',reason:'invalid_arguments'};
+  const id=args.deviceId ?? hub.resolveDefault(ctx.userId);
   if (!id) return {status:'refused',reason:'device_required'};
-  const profile=personalProfile(id), grant=store.getDevice(id), dev=hub.get(id);
-  if (!profile || !grant || grant.device_id !== id || grant.user_id !== ctx.userId || grant.paused || !dev ||
-      dev.ownerId !== ctx.userId || grant.name !== profile.name || grant.platform !== profile.platform ||
-      dev.info.deviceId !== id || dev.info.name !== profile.name || dev.info.platform !== profile.platform ||
-      !['x64','arm64'].includes(dev.info.arch) ||
-      (dev.socket as typeof dev.socket & {hermesAuthTokenHash?:string}).hermesAuthTokenHash !== grant.token_hash)
-    return {status:'refused',reason:'device_unavailable'};
-  if (args.key==='max_running_recoverable_calls')
-    return updateRelayLimit(store,ctx.userId,id,grant.token_hash,args.expected_revision as number,args.value as number);
-  const isIdle=args.key === 'idle_receive_timeout_seconds';
-  const isResult=args.key === 'max_tool_result_bytes';
-  const isRequest=args.key === 'max_tool_request_bytes';
-  const isTerminal=args.key === 'max_terminal_sessions';
-  if (isTerminal && profile.platform !== 'win32')
-    return {status:'refused',reason:'agent_capability_unavailable'};
-  const internalTool=isTerminal ? CONFIG_TERMINAL_TOOL : isRequest ? CONFIG_REQUEST_TOOL : isResult ? CONFIG_RESULT_TOOL : isIdle ? CONFIG_IDLE_TOOL : CONFIG_SET_TOOL;
-  if (!dev.tools.some(tool=>tool.name === internalTool))
-    return {status:'refused',reason:'agent_capability_unavailable'};
+  const target=configTarget(id,hub,store,ctx.userId);
+  if (!target) return {status:'refused',reason:'device_unavailable'};
+  const {profile,grant,dev}=target;
+  const {key:valueKey,setting,value,revision}=args;
+  if (!supportsSetting(target,valueKey)) return {status:'refused',reason:'agent_capability_unavailable'};
+  if (setting.tool === null) return updateRelayLimit(store,ctx.userId,id,grant.token_hash,revision,value);
   let pending=configRequests.get(store);
   if (!pending) { pending=new Map(); configRequests.set(store,pending); }
   if (pending.has(id) || pending.size >= 128 || [...pending.values()].filter(owner=>owner === ctx.userId).length >= 4)
@@ -470,8 +526,7 @@ export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:Sql
   };
   try {
     // One dispatch only. A lost response is ambiguous even if the grant changes.
-    const reply=await hub.call(id,internalTool,
-      {expected_revision:args.expected_revision,value:args.value},{timeoutMs:8000});
+    const reply=await hub.call(id,setting.tool,{expected_revision:revision,value},{timeoutMs:8000});
     const current=store.getDevice(id), live=hub.get(id);
     // DeviceHub binds each reply to its original socket; the worker can close
     // that socket immediately after replying to apply the new session limit.
@@ -490,13 +545,12 @@ export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:Sql
       // A device response is not independent proof that no effect occurred.
       return unknown('settings_revision_changed');
     }
-    const valueKey=isTerminal ? 'max_terminal_sessions' : isRequest ? 'max_tool_request_bytes' : isResult ? 'max_tool_result_bytes' : isIdle ? 'idle_receive_timeout_seconds' : 'max_calls_per_connection';
     const previousKey=`previous_${valueKey}`, activeKey=`active_${valueKey}`;
     const expectedKeys=[activeKey,'applies_after_reconnect',valueKey,previousKey,'revision','status'].sort().join(',');
-    const minimum=isResult || isRequest ? 8192 : isIdle ? 5 : 1, maximum=isResult || isRequest ? 1048576 : isTerminal ? 8 : isIdle ? 50 : 64;
+    const {min:minimum,max:maximum}=setting;
     if (reply.isError === true || Object.keys(body).sort().join(',') !== expectedKeys ||
         body.status !== 'changed' || body.applies_after_reconnect !== true ||
-        body.revision !== (args.expected_revision as number)+1 || body[valueKey] !== args.value ||
+        body.revision !== revision+1 || body[valueKey] !== value ||
         !Number.isSafeInteger(body[previousKey]) || (body[previousKey] as number)<minimum ||
         (body[previousKey] as number)>maximum || !Number.isSafeInteger(body[activeKey]) ||
         (body[activeKey] as number)<minimum || (body[activeKey] as number)>maximum) return unknown();
@@ -504,11 +558,7 @@ export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:Sql
       args_hash:null,ok:1,ms:Date.now()-started,error:null});
     return {status:'changed',deviceId:id,key:valueKey,revision:body.revision,
       value:body[valueKey],previous_value:body[previousKey],active_value:body[activeKey],applies_after_reconnect:true,
-      scope:isTerminal ? 'worker_self_reported_windows_terminal_sessions_not_os_process_limit' :
-        isRequest ? 'worker_self_reported_tool_argument_bytes_not_file_or_os_limit' :
-        isResult ? 'worker_self_reported_tool_result_frame_limit_not_file_or_os_limit' :
-        isIdle ? 'worker_self_reported_connection_idle_timeout_not_request_timeout' :
-        'worker_self_reported_session_limit_not_os_or_quota'};
+      scope:setting.scope};
   } catch { return unknown(); }
   finally { pending.delete(id); }
 }

@@ -49,8 +49,6 @@ const SUPPORT_ARTICLES = [
 ] as const;
 const SUPPORT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 export const SUPPORT_TOOLS = [
-  {name:'review_device_call', description:'Review the scope of disconnecting a selected device and check whether its grant is currently paused. Use the existing authenticated admin page to Pause or Resume the device. This review is read-only.',
-    inputSchema:{type:'object',properties:{operation:{type:'string',enum:['shutdown']},deviceId:{type:'string',minLength:1,maxLength:128}},required:['operation','deviceId'],additionalProperties:false},annotations:{readOnlyHint:true}},
   {name:'shutdown', description:'Guide the owner to pause a specific device in the existing authenticated admin page. Once paused, request closure of its verified relay connection and check again until no live connection is observed. Running work may continue; the computer is not shut down.',
     inputSchema:{type:'object',properties:{deviceId:{type:'string',minLength:1,maxLength:128}},required:['deviceId'],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true}},
   {name:'search_remote_support', description:'Search the built-in Hermes troubleshooting articles; no external support service is contacted.',

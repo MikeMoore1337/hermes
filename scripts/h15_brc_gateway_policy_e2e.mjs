@@ -630,6 +630,21 @@ try {
         configValue.dispatcher_limits?.file_read_lines !== 1000 || configValue.dispatcher_limits?.telemetry_enabled !== false ||
         configValue.dispatcher_limits?.default_shell !== 'cmd.exe' || !configValue.dispatcher_limits?.blocked_commands?.includes('shutdown'))
       throw Error('PERSONAL_CONFIG_READ_FAILED');
+    const reviewArgs={operation:'set_config_value',deviceId:personalId,key:'max_calls_per_connection',
+      value:4,expected_revision:0};
+    const review=await nextClient.callTool({name:'review_device_call',arguments:reviewArgs});
+    const reviewed=JSON.parse(review.content[0].text);
+    if (review.isError || reviewed.review!=='revision_matches' || reviewed.current_value!==64 ||
+        reviewed.requested_value!==4 || reviewed.applies_after_reconnect!==true ||
+        reviewed.approval!=='not_observed' || reviewed.changed_by_tool!==false || settingsCalls!==0)
+      throw Error('PERSONAL_CONFIG_REVIEW_FAILED');
+    const forged=await nextClient.callTool({name:'review_device_call',arguments:{...reviewArgs,approved:true}});
+    if (!forged.isError || settingsCalls!==0) throw Error('PERSONAL_CONFIG_REVIEW_ACCEPTED_CLAIMED_APPROVAL');
+    const relayReview=await nextClient.callTool({name:'review_device_call',arguments:{...reviewArgs,
+      key:'max_running_recoverable_calls',value:1}});
+    const relayReviewed=JSON.parse(relayReview.content[0].text);
+    if (relayReview.isError || relayReviewed.current_value!==4 || relayReviewed.review!=='revision_matches' ||
+        relayReviewed.applies_after_reconnect!==false) throw Error('RELAY_LIMIT_REVIEW_FAILED');
     const changed=await nextClient.callTool({name:'set_config_value',arguments:{deviceId:personalId,
       key:'max_calls_per_connection',value:4,expected_revision:0}});
     const changedValue=JSON.parse(changed.content[0].text);
@@ -638,6 +653,10 @@ try {
     const afterChange=JSON.parse((await nextClient.callTool({name:'get_config',arguments:{deviceId:personalId}})).content[0].text);
     if (afterChange.worker_session_settings?.revision !== 1 ||
         afterChange.worker_session_settings?.max_calls_per_connection !== 4) throw Error('PERSONAL_CONFIG_REVISION_MISSING');
+    const readBack=await nextClient.callTool({name:'review_device_call',arguments:reviewArgs});
+    const readBackValue=JSON.parse(readBack.content[0].text);
+    if (readBack.isError || readBackValue.review!=='requested_value_observed' ||
+        readBackValue.approval!=='not_observed' || settingsCalls!==1) throw Error('PERSONAL_CONFIG_REVIEW_READBACK_FAILED');
     const idleChanged=await nextClient.callTool({name:'set_config_value',arguments:{deviceId:personalId,
       key:'idle_receive_timeout_seconds',value:10,expected_revision:0}});
     const idleValue=JSON.parse(idleChanged.content[0].text);

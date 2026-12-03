@@ -95,6 +95,9 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
   return result;
  }};
  const read=()=>api.readPersonalConfig({deviceId:id},hub,store,ctx);
+ const review=(key,revision,value,who=ctx)=>api.reviewPersonalConfig({
+  operation:'set_config_value',deviceId:id,key,expected_revision:revision,value,
+ },hub,store,who);
  const change=(version,value)=>api.updatePersonalConfig({deviceId:id,key:'max_calls_per_connection',
   expected_revision:version,value},hub,store,ctx);
  const idle=(version,value)=>api.updatePersonalConfig({deviceId:id,key:'idle_receive_timeout_seconds',
@@ -107,8 +110,30 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
   expected_revision:version,value},hub,store,ctx);
  let state=await read();assert.equal(state.worker_session_settings.revision,0);
  assert.equal(state.worker_transport_limits.max_calls_per_connection,64);
+ const beforeReview=calls;
+ const proposal=await review('max_calls_per_connection',0,3);
+ assert.equal(proposal.deviceName,name);
+ assert.equal(proposal.current_value,64);
+ assert.equal(proposal.requested_value,3);
+ assert.equal(proposal.current_revision,0);
+ assert.equal(proposal.review,'revision_matches');
+ assert.equal(proposal.applies_after_reconnect,true);
+ assert.equal(proposal.changed_by_tool,false);
+ assert.equal(proposal.approval,'not_observed');
+ assert.equal(Object.hasOwn(proposal,'roots'),false);
+ assert.equal((await review('max_calls_per_connection',0,3,{userId:'other'})).reason,'device_unavailable');
+ assert.equal((await review('max_calls_per_connection',0,65)).reason,'invalid_arguments');
+ grant.paused=1;
+ assert.equal((await review('max_calls_per_connection',0,3)).reason,'device_unavailable');
+ grant.paused=0;
+ assert.equal(calls,beforeReview+1);
+ assert.equal(logs.filter(event=>event.tool==='set_config_value').length,0);
  lose=true;const before=calls;const lost=await change(0,3);
  assert.equal(lost.status,'unknown');assert.equal(lost.do_not_retry,true);assert.equal(calls,before+1);
+ const observed=await review('max_calls_per_connection',0,3);
+ assert.equal(observed.review,'requested_value_observed');
+ assert.equal(observed.approval,'not_observed');
+ assert.equal((await review('max_calls_per_connection',0,4)).review,'revision_changed');
  state=await read();assert.equal(state.worker_session_settings.revision,1);
  assert.equal(state.worker_session_settings.previous_max_calls_per_connection,64);
  assert.equal(state.worker_transport_limits.max_calls_per_connection,3);
