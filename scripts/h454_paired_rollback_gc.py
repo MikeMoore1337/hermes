@@ -103,8 +103,15 @@ def private_json(path, *, mode=None):
 
 
 def load_policy():
-    if not POLICY.exists() and not POLICY.is_symlink():
+    # Only a genuinely absent policy selects the legacy GC mode. Python
+    # versions may suppress permission errors in Path.exists()/is_symlink().
+    # An unreadable policy must never silently enable broader legacy cleanup.
+    try:
+        POLICY.lstat()
+    except FileNotFoundError:
         return None
+    except OSError:
+        raise Blocked("POLICY_UNREADABLE") from None
     data = private_json(POLICY, mode=0o600)
     require(data == EXPECTED_POLICY and type(data.get("schema")) is int
             and type(data.get("keep_latest_pairs")) is int
