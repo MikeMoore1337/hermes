@@ -323,7 +323,8 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
   pending.set(id,ctx.userId);
   const started = Date.now(), socket = dev.socket, tokenHash = grant.token_hash;
   try {
-    const reply = await hub.call(id,CONFIG_TOOL,{}, {timeoutMs:source==='workspace' ? 30_000 : 8_000});
+    const timeoutMs = source === 'workspace' || profile.platform === 'win32' ? 30_000 : 8_000;
+    const reply = await hub.call(id,CONFIG_TOOL,{}, {timeoutMs});
     const current = store.getDevice(id), live = hub.get(id);
     // A one-call session can close immediately after its socket-bound reply.
     if (!current || current.user_id !== ctx.userId || current.device_id !== id || current.paused ||
