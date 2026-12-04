@@ -17,8 +17,13 @@ const SANDBOXES = [
   'H15 Hermes VPS sandbox',
   'H15 YFC VPS sandbox',
 ] as const;
-const NATIVE_NAME = 'H15 Windows native read-only';
-const NATIVE_ID = 'h454-win-01335a1f6e6705b4';
+const NATIVE_READ_ONLY = [
+  { name: 'H15 Windows native read-only', platform: 'win32', id: /^h454-win-01335a1f6e6705b4$/ },
+  { name: 'H454 Windows native read-only', platform: 'win32', id: /^h454-win-native-[0-9a-f]{32}$/ },
+  { name: 'H454 Hermes VPS native read-only', platform: 'linux', id: /^h454-linux-hermes-[0-9a-f]{32}$/ },
+  { name: 'H454 YFC VPS native read-only', platform: 'linux', id: /^h454-linux-yfc-[0-9a-f]{32}$/ },
+] as const;
+const MAX_DEVICES = SANDBOXES.length + NATIVE_READ_ONLY.length + 3; // Three personal profiles.
 const WORKSPACES = [
   ['hermes', 'main'],
   ['your-fitness-coach', 'master'],
@@ -80,7 +85,7 @@ export function sanitizedLiveObservation(
 ) {
   if (!Number.isSafeInteger(now) || now < 1_600_000_000_000) throw Error('invalid_clock');
   const rows = store.listDevices(userId);
-  if (!rows.length || rows.length > 7) throw Error('unexpected_devices');
+  if (!rows.length || rows.length > MAX_DEVICES) throw Error('unexpected_devices');
   const live = new Map(hub.list(userId).map(d => [d.deviceId, d]));
   const names = new Set<string>();
   const ids = new Set<string>();
@@ -95,11 +100,15 @@ export function sanitizedLiveObservation(
       const observed=personalDeviceObservation(row.device_id,hub,store,userId,now);
       if (!observed || observed.name!==row.name) throw Error('invalid_personal_identity');
       personalDevices.push(observed);
-    } else if (row.name === NATIVE_NAME) {
-      if (row.device_id !== NATIVE_ID || row.platform !== 'win32') throw Error('invalid_native_identity');
-    } else if (!SANDBOXES.includes(row.name as typeof SANDBOXES[number]) ||
-               row.platform !== 'linux/docker') {
-      throw Error('unapproved_device');
+    } else {
+      const readOnly = NATIVE_READ_ONLY.find(profile => profile.name === row.name || profile.id.test(row.device_id));
+      if (readOnly) {
+        // These paired read-only devices must never enter the observed sandbox or personal projections.
+        if (row.name !== readOnly.name || row.platform !== readOnly.platform || !readOnly.id.test(row.device_id))
+          throw Error('invalid_native_identity');
+      } else if (!SANDBOXES.includes(row.name as typeof SANDBOXES[number]) || row.platform !== 'linux/docker') {
+        throw Error('unapproved_device');
+      }
     }
     names.add(row.name); ids.add(row.device_id); byName.set(row.name, row);
   }
