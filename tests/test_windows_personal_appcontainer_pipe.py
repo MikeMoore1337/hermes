@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from device_fabric import windows_personal_appcontainer_pipe as channel
 from device_fabric.windows_personal_commander_pipe import PersonalPipeDenied
-from device_fabric.windows_personal_commander_transport import ADAPTER_TOOLS as TOOLS
+from device_fabric.windows_personal_commander_transport import ADAPTER_TOOLS as TOOLS, LOCAL_LIMITS_TOOL
 
 
 class Terminal:
@@ -61,6 +61,19 @@ class PersonalAppContainerPipeTests(unittest.TestCase):
         self.assertGreater(len(self.terminal.sizes), 2)
         self.assertLessEqual(max(self.terminal.sizes), channel.MAX_WRITE)
         self.assertEqual(self.terminal.frames[-1]["args"]["content"], "x" * 9000)
+
+    def test_internal_limits_call_keeps_adapter_open_and_is_not_advertised(self):
+        self.assertNotIn(LOCAL_LIMITS_TOOL, {tool['name'] for tool in self.pipe.tools})
+        result = self.pipe.dispatch(LOCAL_LIMITS_TOOL, {})
+        self.assertEqual(result['content'][0]['text'], 'synthetic')
+        self.assertEqual(self.terminal.frames[-1]['name'], LOCAL_LIMITS_TOOL)
+        self.assertFalse(self.terminal.closed)
+
+    def test_internal_limits_with_arguments_is_rejected_before_dispatch(self):
+        with self.assertRaises(PersonalPipeDenied):
+            self.pipe.dispatch(LOCAL_LIMITS_TOOL, {'unexpected': True})
+        self.assertEqual(len(self.terminal.frames), 1)
+        self.assertTrue(self.terminal.closed)
 
     def test_multiple_roots_are_forwarded_with_the_same_bound(self):
         terminal = Terminal()
