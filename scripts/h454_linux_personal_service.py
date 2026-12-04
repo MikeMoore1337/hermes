@@ -14,6 +14,7 @@ import sys
 
 from device_fabric import linux_personal_config, linux_personal_runtime
 from device_fabric.native_brc_enrollment import TOKEN
+from device_fabric.personal_session_settings import PersonalSessionSettings
 from device_fabric.windows_personal_commander_bundle import MAX_ENTRIES, MAX_MANIFEST
 
 CONFIG_ROOT = Path('/etc/hermes-commander-personal')
@@ -139,7 +140,9 @@ def run(target: str) -> str:
             project=config.project, bundle=config.bundle, expected_manifest=manifest,
             bundle_sha256=config.bundle_sha256, trust_release_sha=config.trust_release_sha,
             journal=state / 'claims', websocket_connect=sync_adapter(connect), keep_available=True,
-            additional_projects=config.additional_projects)
+            additional_projects=config.additional_projects, release_sha=config.release_sha,
+            session_settings_factory=lambda contains, claim: PersonalSessionSettings(
+                state, config.device_id, marker_exists=contains, marker_claim=claim))
     except Exception:
         raise ServiceDenied('personal_linux_service_denied') from None
 

@@ -1,8 +1,4 @@
-"""Synthetic-only interactive PSEC terminal; not an installed device.
-
-PSEC path policy permits an allowed hardlink to reach its outside alias.
-Until project-boundary handling exists, this module refuses real project paths.
-"""
+"""Base launcher for a PSEC process with inherited stdio and a dedicated Windows job."""
 from __future__ import annotations
 
 import ctypes
@@ -120,7 +116,8 @@ class SyntheticPsecTerminal(AppContainerTerminal):
 
     def __init__(self, root: str, *, command: str | None = None,
                  writable: tuple[str, ...] = (), readonly: tuple[str, ...] = (),
-                 denied: tuple[str, ...] = ()):
+                 denied: tuple[str, ...] = (), project_guard=None):
+        self._project_guard = project_guard
         self._k = self._model = self._environment = None
         self._process = self._input = self._output = self._job = None
         self.pid = 0
@@ -221,6 +218,8 @@ class SyntheticPsecTerminal(AppContainerTerminal):
                     raise ValueError()
             finally:
                 kernel.CloseHandle(token)
+            if project_guard is not None:
+                project_guard.arm(kernel, self._job)
             if kernel.ResumeThread(info.thread) != 1 or info.pid <= 0:
                 raise ValueError()
             self.pid = int(info.pid)
@@ -240,7 +239,12 @@ class SyntheticPsecTerminal(AppContainerTerminal):
                     self._k.DeleteProcThreadAttributeList(attributes)
 
     def close(self) -> None:
-        super().close()
-        if self._environment and self._model:
-            self._model.CloseProcessSecurityEnvironment(self._environment)
-            self._environment = None
+        try:
+            if self._project_guard is not None:
+                self._project_guard.close()
+                self._project_guard = None
+        finally:
+            super().close()
+            if self._environment and self._model:
+                self._model.CloseProcessSecurityEnvironment(self._environment)
+                self._environment = None

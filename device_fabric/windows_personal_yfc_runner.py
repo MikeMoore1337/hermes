@@ -14,6 +14,7 @@ from typing import Any, Callable
 from device_fabric import windows_personal_commander_bundle as bundle
 from device_fabric import windows_personal_commander_config as config
 from device_fabric import windows_personal_commander_worker as worker
+from device_fabric.personal_session_settings import PersonalSessionSettings
 from device_fabric.windows_personal_appcontainer_pipe import PersonalAppContainerPipe
 from device_fabric.windows_personal_project_scan import scan
 from device_fabric.windows_personal_project_import import PublicProjectImport
@@ -22,7 +23,8 @@ from device_fabric.windows_personal_project_hot_registration import WindowsProje
 from device_fabric.windows_personal_terminal_sessions import PersonalTerminalSessions
 from device_fabric.windows_personal_yfc_psec import APP_NAME, GIT_ROOT, YFC_DEV, YfcDevPsecTerminal
 
-SEARCH_MANAGER_SHA256 = "14bd3140d7e239d2e84f80d2dbe987cc86755243ca9f59590fb5dad816097f5f"
+SEARCH_MANAGER_SHA256 = "2bd067d7ebe7abc34c0c7195ccdda3df6c5dd6c2608e97eefd5ee39acc01b063"
+SEARCH_HANDLERS_SHA256 = "e958c93c4437ef348c8ec838355e20864a003948e196cec53170f9cd0a2c885e"
 
 
 class YfcRunnerDenied(ValueError):
@@ -41,6 +43,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
         current_sid: Callable[[], str], connector: Callable[..., Any],
         status_factory: Callable[[str, str], Callable[[], bool | None]],
         claim_call: Callable[[str], bool], attach_job: Callable[[], None],
+        claim_exists: Callable[[str], bool] | None = None,
         pause: Callable[[float], Any] = time.sleep,
         decrypt: Callable[..., str] | None = None) -> str:
     """Run one bounded personal device worker in a dedicated process.
@@ -52,7 +55,8 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
     try:
         if (not all(callable(item) for item in
                 (current_sid, connector, status_factory, claim_call, attach_job, pause))
-            or (decrypt is not None and not callable(decrypt))):
+            or (decrypt is not None and not callable(decrypt))
+            or (claim_exists is not None and not callable(claim_exists))):
             raise ValueError()
         candidate = config.parse_config(raw_config)
         if candidate.profile not in ("yfc-dev", "owner-projects"):
@@ -74,10 +78,12 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             return bundle.verify(release, expected_manifest, candidate.bundle_sha256)
         # Verify executable bytes before launching even the no-op probe.
         verify_bundle()
-        search = release / "bundle" / "packages" / "agent" / "dist" / "core" / "search-manager.js"
-        if (not search.is_file() or search.stat().st_size > 1024 * 1024
-            or hashlib.sha256(search.read_bytes()).hexdigest() != SEARCH_MANAGER_SHA256):
-            raise ValueError()
+        core = release / "bundle" / "packages" / "agent" / "dist" / "core"
+        for search, expected in ((core / "search-manager.js", SEARCH_MANAGER_SHA256),
+                                 (core / "handlers" / "search-handlers.js", SEARCH_HANDLERS_SHA256)):
+            if (not search.is_file() or search.stat().st_size > 1024 * 1024
+                or hashlib.sha256(search.read_bytes()).hexdigest() != expected):
+                raise ValueError()
         # A newly configurable root must be authenticated before any probe
         # process or filesystem scan can use it. The worker separately
         # unseals and checks the live grant before opening a session.
@@ -85,10 +91,13 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             unseal_options = {'decrypt': decrypt} if decrypt is not None else {}
             config.unseal(candidate, owner_sid=current_sid(), ca=ca,
                           bundle_sha256=candidate.bundle_sha256, **unseal_options)
-        def terminal(command_value: str | None):
+        def terminal(command_value: str | None, *, guarded: bool = False):
             options = {'project_roots': roots} if candidate.profile == 'owner-projects' else {}
+            if guarded:
+                options['protect_originals'] = True
+            writable = roots[1:] if guarded else (str(state), *roots[1:])
             return YfcDevPsecTerminal(roots[0], command=command_value,
-                writable=(str(state), *roots[1:]), readonly=(str(release), str(GIT_ROOT)), **options)
+                writable=writable, readonly=(str(release), str(GIT_ROOT)), **options)
         probe = terminal("exit /b 0")
         deadline = time.monotonic() + 10
         while probe.poll() is None and time.monotonic() < deadline:
@@ -116,7 +125,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             except Exception:
                 return False
         broker = PersonalTerminalSessions(1, roots[0],
-            factory=lambda _sid, _root, command: terminal(command))
+            factory=lambda _sid, _root, command: terminal(command, guarded=True))
         private = base / 'worker-private'
         def read_config():
             # Lazy import avoids an entry -> runner -> entry import cycle.
@@ -159,6 +168,10 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             # personal workspaces offline; the new tool stays unavailable.
             vps_registration = None
         options = {"decrypt": decrypt} if decrypt is not None else {}
+        if claim_exists is not None:
+            options['session_settings_factory'] = lambda: PersonalSessionSettings(
+                private.resolve(strict=True), candidate.device_id,
+                marker_exists=claim_exists, marker_claim=claim_call)
         return worker.serve(raw_config, ca=ca, current_sid=current_sid,
             verify_bundle=verify_bundle, isolation_verified=isolation_verified,
             attach_job=attach_job, start_dispatcher=start_dispatcher,

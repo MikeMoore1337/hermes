@@ -47,11 +47,24 @@ EDIT = """async function edit() {
             content: [{type: 'text', text: 'Expected occurrences mismatch'}],
         };
     }
+        await writeFile(filePath, newContent);
     return writeReplacement();
+}
+async function rangeEdit() {
+                await handler.editRange!(validatedPath!, parsed.range!, content, parsed.options);
 }
 """
 
-FILESYSTEM = """    const info: Record<string, any> = {
+FILESYSTEM = """import fs from "fs/promises";
+export async function writeFile(filePath: string, content: string, mode: 'rewrite' | 'append' = 'rewrite'): Promise<void> {
+    await handler.write(validPath, content, mode);
+}
+    const content = await runWithAbortableTimeout(
+        (signal) => fs.readFile(validPath, { encoding: 'utf8', signal }),
+        READ_OPERATION_TIMEOUT_MS,
+        `Internal read for ${filePath}`
+    );
+    const info: Record<string, any> = {
         created: fileInfo.created ?? fallbackInfo.created,
     };
 
@@ -67,7 +80,8 @@ FILESYSTEM_HANDLERS = """export async function handleReadMultipleFiles(args) {
 export async function handleWriteFile(args) { return args; }
 """
 
-BINARY = """class BinaryFileHandler {
+BINARY = """import fs from "fs/promises";
+class BinaryFileHandler {
     async read(filePath: string, options?: ReadOptions): Promise<FileResult> {
         const instructions = this.getBinaryInstructions(filePath);
 
@@ -80,6 +94,55 @@ BINARY = """class BinaryFileHandler {
         };
     }
     async write() { throw new Error('unchanged'); }
+}
+"""
+
+EXCEL = """import ExcelJS from 'exceljs';
+const FILE_SIZE_LIMIT = 10 * 1024 * 1024;
+export class ExcelFileHandler implements FileHandler {
+    async write(path: string, content: any, mode?: 'rewrite' | 'append'): Promise<void> {
+    }
+    async editRange(path: string, range: string, content: any, options?: Record<string, any>): Promise<EditResult> {
+        const cellRange = range;
+        if (!Array.isArray(content)) {
+            throw new Error('invalid content');
+        }
+        if (cellRange) {
+            const { startRow, startCol } = this.parseCellRange(cellRange);
+        }
+    }
+}
+"""
+
+DOCX = """import PizZip from 'pizzip';
+async function edit() {
+            // Also check headers/footers for the search string
+            let targetPretty = pretty;
+            let targetFile = 'word/document.xml';
+            let matchCount = countOccurrences(pretty, oldStr);
+
+            // If not found in document.xml, search through headers/footers
+            if (matchCount === 0) {
+                const xmlFiles = ['word/header1.xml', 'word/header2.xml', 'word/header3.xml',
+                    'word/footer1.xml', 'word/footer2.xml', 'word/footer3.xml'];
+                for (const xmlPath of xmlFiles) {
+                    const f = zip.file(xmlPath);
+                    if (!f) continue;
+                    const partPretty = prettyPrintXml(f.asText());
+                    const c = countOccurrences(partPretty, oldStr);
+                    if (c > 0) {
+                        targetPretty = partPretty;
+                        targetFile = xmlPath;
+                        matchCount = c;
+                        break;
+                    }
+                }
+            }
+            // Apply replacement
+            let edited = targetPretty;
+            // Compact and repack
+            const compacted = compactXml(edited);
+            zip.file(targetFile, compacted);
 }
 """
 
@@ -202,6 +265,25 @@ SEARCH_MANAGER = """        if (!session.isComplete && !session.process.killed) 
       if (session.totalMatches > 0) {
         session.isError = false;
       }
+      const tailCount = Math.abs(offset);
+      const tailResults = allResults.slice(-tailCount);
+        hasMoreResults: false, // Tail always returns what's available
+  terminateSearch(sessionId) {
+    const session = this.sessions.get(sessionId);
+\x20\x20\x20\x20
+    if (!session) {
+      return false;
+    }
+
+    if (!session.process.killed) {
+      session.process.kill('SIGTERM');
+    }
+
+    // Don't delete session immediately - let user read final results
+    // It will be cleaned up by cleanup process
+\x20\x20\x20\x20
+    return true;
+  }
 """
 SEARCH_HANDLERS = """export async function handleStartSearch(args) {
     output += `${result.isComplete ? 'COMPLETED' : 'RUNNING'}`;
@@ -211,7 +293,13 @@ SEARCH_HANDLERS = """export async function handleStartSearch(args) {
     };
 }
 export async function handleGetMoreSearchResults(args) {
+    const results = searchManager.readSearchResults(
+      parsed.data.sessionId, parsed.data.offset, parsed.data.length);
     output += `${results.isComplete ? 'COMPLETED' : 'IN PROGRESS'}`;
+      output += `Showing last ${results.returnedCount} results\\n\\n`;
+    if (results.isComplete) {
+        showCompleted();
+    }
       output += `\\n✅ Search completed.`;
       if (results.wasIncomplete) {
         permissionWarning();
@@ -220,7 +308,23 @@ export async function handleGetMoreSearchResults(args) {
       content: [{ type: "text", text: output }],
     };
 }
-export async function handleStopSearch(args) { return originalStop(); }
+export async function handleStopSearch(args) {
+  if (success) {
+    return { content: [{type: "text", text: `Search session ${parsed.data.sessionId} terminated successfully.`}] };
+  } else {
+      return {
+        content: [{
+          type: "text",
+          text: `Search session ${parsed.data.sessionId} not found or already completed.`
+        }],
+      };
+  }
+}
+export async function handleListSearches() {
+  if (sessions.length === 0) return {content:[{type:"text",text:"No active searches."}]};
+  let output = `Active Searches (${sessions.length}):\\n\\n`;
+  return {content:[{type:"text",text:output}]};
+}
 """
 
 
@@ -234,6 +338,8 @@ class BrcHardeningTests(unittest.TestCase):
                      "packages/agent/src/core/tools/improved-process-tools.ts", "packages/agent/src/core/terminal-manager.ts",
                      "packages/agent/src/core/types.ts",
                      "packages/agent/src/core/utils/files/binary.ts",
+                     "packages/agent/src/core/utils/files/docx.ts",
+                     "packages/agent/src/core/utils/files/excel.ts",
                      "packages/agent/src/core/search-manager.ts",
                      "packages/agent/src/core/handlers/search-handlers.ts"):
             self.assertIn(path, [line.strip() for line in paths.splitlines()])
@@ -256,6 +362,10 @@ class BrcHardeningTests(unittest.TestCase):
         self.binary = self.root / "packages/agent/src/core/utils/files/binary.ts"
         self.binary.parent.mkdir(parents=True)
         self.binary.write_text(BINARY, encoding="utf-8")
+        self.excel = self.binary.parent / "excel.ts"
+        self.excel.write_text(EXCEL, encoding="utf-8")
+        self.docx = self.binary.parent / "docx.ts"
+        self.docx.write_text(DOCX, encoding="utf-8")
         self.terminal = self.root / "packages/agent/src/core/terminal-manager.ts"
         self.terminal.write_text(TERMINAL, encoding="utf-8")
         self.types = self.root / "packages/agent/src/core/types.ts"
@@ -272,6 +382,47 @@ class BrcHardeningTests(unittest.TestCase):
         })
         guard.start()
         self.addCleanup(guard.stop)
+
+    def test_search_list_labels_retained_sessions_without_calling_them_active(self):
+        apply(self.root)
+        handler=self.search_handlers.read_text(encoding="utf-8")
+        self.assertIn('No retained search sessions.',handler)
+        self.assertIn('Retained Search Sessions (${sessions.length}):',handler)
+        self.assertNotIn('No active searches.',handler)
+
+    def test_search_tail_page_is_bounded_and_refreshes_last_read(self):
+        apply(self.root)
+        manager=self.search.read_text(encoding="utf-8")
+        handlers=self.search_handlers.read_text(encoding="utf-8")
+        self.assertIn('allResults.slice(tailStart, tailStart + length)',manager)
+        self.assertIn('session.lastReadTime = Date.now();',manager)
+        self.assertIn('tailStart + tailResults.length < allResults.length',manager)
+        self.assertIn('HERMES_SEARCH_PAGE_INVALID',handlers)
+        self.assertIn('parsed.data.length > 1000',handlers)
+        self.assertIn('More results remain in the requested tail window.',handlers)
+
+    def test_missing_or_finished_search_returns_error_without_changing_message(self):
+        apply(self.root)
+        handler=self.search_handlers.read_text(encoding="utf-8")
+        stop=handler[handler.index("export async function handleStopSearch("):]
+        self.assertIn('isError: true,\n        content: [{', stop)
+        self.assertIn('not found, already finished, or termination could not be requested.', stop)
+        self.assertIn('Termination requested for search session', stop)
+        manager=self.search.read_text(encoding="utf-8")
+        self.assertIn('!session || session.isComplete || session.process.killed',manager)
+        self.assertIn("const accepted = session.process.kill('SIGTERM');",manager)
+        self.assertIn("HERMES_SEARCH_CANCELLED: results may be incomplete.",manager)
+        self.assertIn("return accepted;",manager)
+
+    def test_changed_stop_search_failure_branch_is_not_patched(self):
+        self.search_handlers.write_text(SEARCH_HANDLERS.replace('not found or already completed.',
+                                                               'unexpected stop response.'), encoding="utf-8")
+        paths=(self.dispatcher,self.edit,self.filesystem,self.filesystem_handlers,self.binary,
+               self.terminal,self.types,self.process_tools,self.search,self.search_handlers)
+        before={p:p.read_bytes() for p in paths}
+        with self.assertRaisesRegex(AuditError,"unreviewed_search_stop_handler"):
+            apply(self.root)
+        self.assertEqual({p:p.read_bytes() for p in paths},before)
 
     def test_changed_search_inputs_refuse_before_any_source_write(self):
         for target, original in ((self.search, SEARCH_MANAGER), (self.search_handlers, SEARCH_HANDLERS)):
@@ -361,9 +512,76 @@ class BrcHardeningTests(unittest.TestCase):
     def test_edit_conflict_is_error_and_success_branch_is_preserved(self):
         apply(self.root)
         actual = self.edit.read_text(encoding="utf-8")
-        expected = EDIT.replace("        return {\n", "        return {\n            isError: true,\n")
+        from scripts.h15_brc_apply_policy_patch import range_edit_errors
+        expected = range_edit_errors(EDIT.replace("        return {\n", "        return {\n            isError: true,\n"))
+        expected = expected.replace('await writeFile(filePath, newContent);',
+                                    "await writeFile(filePath, newContent, 'rewrite', {path: validPath, content});")
         self.assertEqual(actual, expected)
         self.assertIn("return writeReplacement();", actual)
+        self.assertIn("h1063RangeResult.success !== true", actual)
+
+    def test_changed_range_handler_refuses_before_any_source_write(self):
+        changed = EDIT.replace("await handler.editRange!", "await unsafeRange!")
+        self.edit.write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_range_edit_handler"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.edit.read_text(encoding="utf-8"), changed)
+
+    def test_docx_changed_handler_refuses_before_writing_other_files(self):
+        changed = DOCX.replace("zip.file(targetFile, compacted)", "zip.file(targetFile, other)")
+        self.docx.write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_docx_handler"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.docx.read_text(encoding="utf-8"), changed)
+        changed_parts = DOCX.replace('if (matchCount === 0)', 'if (matchCount < 1)')
+        self.docx.write_text(changed_parts, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_docx_part_search"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.docx.read_text(encoding="utf-8"), changed_parts)
+        changed_raw = DOCX.replace('let edited = targetPretty;', 'let edited = changed;')
+        self.docx.write_text(changed_raw, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_docx_raw_edit"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.docx.read_text(encoding="utf-8"), changed_raw)
+        self.docx.write_text(DOCX, encoding="utf-8")
+        apply(self.root)
+        result = self.docx.read_text(encoding="utf-8")
+        self.assertLess(result.index('HERMES_DOCX_INVALID_EDITED_XML'), result.index('zip.file(targetFile, compacted)'))
+        self.assertIn("h1063ExcelRequire('saxes')", result)
+        self.assertIn('HERMES_DOCX_MULTIPLE_PARTS_MATCH', result)
+        self.assertIn('HERMES_DOCX_PART_LIMIT', result)
+        self.assertIn('HERMES_DOCX_RAW_MATCH_UNAVAILABLE', result)
+        self.assertIn('HERMES_DOCX_RAW_ENCODING_UNSUPPORTED', result)
+        self.assertIn('let edited = targetRaw;', result)
+
+    def test_excel_range_bounds_are_enforced_and_drift_fails_closed(self):
+        changed = EXCEL.replace("this.parseCellRange(cellRange)", "this.parseCellRange(other)")
+        self.excel.write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_excel_range_handler"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.excel.read_text(encoding="utf-8"), changed)
+        self.excel.write_text(EXCEL, encoding="utf-8")
+        apply(self.root)
+        result = self.excel.read_text(encoding="utf-8")
+        self.assertIn("HERMES_EXCEL_RANGE_EXCEEDED", result)
+        self.assertEqual(result.count("HERMES_EXCEL_FORMAT_UNSUPPORTED"), 2)
+        self.assertEqual(result.count("await h1063InspectExistingWorkbook(path)"), 2)
+        self.assertIn("HERMES_EXCEL_INSPECTION_DENIED", result)
+        self.assertIn("actual > count", result)
+        self.assertIn("cellRange.toUpperCase()", result)
+
+    def test_excel_dependency_drift_is_refused_before_writing(self):
+        changed = EXCEL.replace("import ExcelJS from 'exceljs';", "import ExcelJS from 'different';")
+        self.excel.write_text(changed, encoding="utf-8")
+        with self.assertRaisesRegex(AuditError, "unreviewed_excel_range_handler"):
+            apply(self.root)
+        self.assertEqual(self.dispatcher.read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.excel.read_text(encoding="utf-8"), changed)
 
     def test_patch_marks_ambiguous_epoch_without_removing_created_field(self):
         apply(self.root)
@@ -373,10 +591,13 @@ class BrcHardeningTests(unittest.TestCase):
         self.assertIn("info.createdStatus = 'unavailable_or_epoch';", actual)
         self.assertIn("return info;", actual)
 
-    def test_binary_read_is_an_error_and_other_methods_are_unchanged(self):
+    def test_binary_read_is_bounded_and_other_methods_are_unchanged(self):
         apply(self.root)
         actual = self.binary.read_text(encoding="utf-8")
-        self.assertIn("throw new Error(this.getBinaryInstructions(filePath));", actual)
+        self.assertIn("HERMES_BINARY_PAGE_INVALID", actual)
+        self.assertIn("HERMES_BINARY_READ_DENIED", actual)
+        self.assertIn("length > 8192", actual)
+        self.assertIn("metadataVersion", actual)
         self.assertNotIn("content: instructions", actual)
         self.assertIn("async write() { throw new Error('unchanged'); }", actual)
         handlers = self.filesystem_handlers.read_text(encoding="utf-8")
@@ -389,6 +610,25 @@ class BrcHardeningTests(unittest.TestCase):
                  self.process_tools, self.search, self.search_handlers)
         before = {p: p.read_bytes() for p in paths}
         with self.assertRaisesRegex(AuditError, "unreviewed_binary_read_handler"):
+            apply(self.root)
+        self.assertEqual({p: p.read_bytes() for p in paths}, before)
+
+    def test_internal_text_reader_drift_refuses_before_any_source_write(self):
+        self.filesystem.write_text(FILESYSTEM.replace("encoding: 'utf8'", "encoding: 'latin1'"), encoding='utf-8')
+        paths = (self.dispatcher, self.edit, self.filesystem, self.binary, self.terminal, self.types,
+                 self.process_tools, self.search, self.search_handlers)
+        before = {p: p.read_bytes() for p in paths}
+        with self.assertRaisesRegex(AuditError, 'unreviewed_internal_text_read'):
+            apply(self.root)
+        self.assertEqual({p: p.read_bytes() for p in paths}, before)
+
+    def test_internal_text_writer_drift_refuses_before_any_source_write(self):
+        self.edit.write_text(EDIT.replace('await writeFile(filePath, newContent);',
+                                          'await writeFile(validPath, newContent);'), encoding='utf-8')
+        paths = (self.dispatcher, self.edit, self.filesystem, self.binary, self.terminal, self.types,
+                 self.process_tools, self.search, self.search_handlers)
+        before = {p: p.read_bytes() for p in paths}
+        with self.assertRaisesRegex(AuditError, 'unreviewed_text_edit_write'):
             apply(self.root)
         self.assertEqual({p: p.read_bytes() for p in paths}, before)
 

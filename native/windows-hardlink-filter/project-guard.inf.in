@@ -1,0 +1,46 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = ActivityMonitor
+ClassGuid = {b86dff51-a31e-4bac-b3cf-e8cfe75c9fc2}
+Provider = %Provider%
+DriverVer = @DRIVER_VERSION@
+CatalogFile = HermesProjectGuard.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DriverFiles = 13
+
+[DefaultInstall.NTamd64]
+CopyFiles = DriverFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService = HermesProjectGuard,0x00000002,GuardService
+
+[GuardService]
+DisplayName = %Description%
+Description = %Description%
+ServiceBinary = %13%\HermesProjectGuard.sys
+ServiceType = 2
+StartType = 3
+ErrorControl = 1
+LoadOrderGroup = "FSFilter Activity Monitor"
+Dependencies = FltMgr
+AddReg = GuardInstances
+
+[GuardInstances]
+HKR,"Parameters\Instances",DefaultInstance,0x00000000,"HermesProjectGuard Instance"
+HKR,"Parameters\Instances\HermesProjectGuard Instance",Altitude,0x00000000,"@PACKAGE_ALTITUDE@"
+HKR,"Parameters\Instances\HermesProjectGuard Instance",Flags,0x00010001,0
+
+[DriverFiles]
+HermesProjectGuard.sys
+
+[SourceDisksNames]
+1 = %Description%,,,
+
+[SourceDisksFiles]
+HermesProjectGuard.sys = 1
+
+[Strings]
+Provider = "Hermes"
+Description = "Hermes project protection filter"

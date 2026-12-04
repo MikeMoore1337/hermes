@@ -22,6 +22,29 @@ async function setup(page,packet=snapshot()){
  }));
  await page.goto("/hermes-brc");
 }
+test("Stage 2B displays the agent version and read-only personal settings and operations",async({page})=>{
+ await page.setViewportSize({width:320,height:844});
+ const packet=snapshot(),name="H454 Windows personal Commander";
+ const stamp=Date.parse(packet.observed_at)-1000;
+ packet.personal_devices=[{name,status:"online",last_seen_age_seconds:1,agent_version:"2.1.0",
+  worker_settings_observed_at_ms:stamp,
+  settings:[{key:"max_terminal_sessions",min:1,max:8,revision:1,configured_value:4,active_value:8,applies_after_reconnect:true}],
+  operations:[{tool:"read_file",state:"unknown",updated_at_ms:stamp}]}];
+ await setup(page,packet);
+ await expect(page.locator("#brc-devices li").filter({hasText:name})).toContainText("Версия агента: 2.1.0");
+ const activity=page.getByRole("region",{name:"Операции и настройки"});
+ const summary=activity.locator("summary");
+ await summary.focus();
+ await summary.press("Enter");
+ await expect(activity.getByText("Применится после переподключения",{exact:false})).toBeVisible();
+ await expect(activity.getByText("Результат неизвестен")).toBeVisible();
+ await expect(activity.getByRole("textbox")).toHaveCount(0);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
+ await page.unroute("**/api/providers/hermes-brc");
+ await page.route("**/api/providers/hermes-brc",route=>route.fulfill({status:503,body:"{}"}));
+ await page.getByRole("button",{name:"Обновить снимок"}).click();
+ await expect(activity).toHaveCount(0);
+});
 for(const width of [320,390,1440]){
  test(`fork visual evidence and actual scrolling ${width}`,async({page},testInfo)=>{
   await page.setViewportSize({width,height:844});

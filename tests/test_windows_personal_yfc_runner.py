@@ -31,6 +31,7 @@ if os.name == "nt":
             for name in ("runner/node.exe", "runner/h454_windows_personal_adapter_launcher.mjs",
                          "bundle/packages/agent/dist/dispatcher.js",
                          "bundle/packages/agent/dist/core/search-manager.js",
+                         "bundle/packages/agent/dist/core/handlers/search-handlers.js",
                          "code/scripts/h15_offline_project_import.py"):
                 path = release / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -38,6 +39,9 @@ if os.name == "nt":
             search_pin = patch.object(runner, "SEARCH_MANAGER_SHA256", hashlib.sha256(b"synthetic").hexdigest())
             search_pin.start()
             self.addCleanup(search_pin.stop)
+            handlers_pin = patch.object(runner, "SEARCH_HANDLERS_SHA256", hashlib.sha256(b"synthetic").hexdigest())
+            handlers_pin.start()
+            self.addCleanup(handlers_pin.stop)
             self.paired = Paired("windows-personal", DEVICE, TOKEN, "wss://hermes.mikemoore.top/ws")
             self.raw = config.prepare_config(self.paired, owner_sid=SID, release_sha="d" * 40,
                 ca=CA, bundle_sha256=DIGEST, now=1000, profile="yfc-dev", seal=lambda *_a, **_k: b"s" * 64)
@@ -48,12 +52,17 @@ if os.name == "nt":
 
         def test_wires_verified_yfc_profile_to_owned_terminal_and_broker(self):
             calls = []
+            private=self.base / runner.APP_NAME / 'worker-private'
+            private.mkdir()
+            exists=lambda _id:False
+            self.args['claim_exists']=exists
+            settings=object()
             class Process:
-                def __init__(self, _root, *, command, writable, readonly):
+                def __init__(self, _root, *, command, writable, readonly, protect_originals=False):
                     self.command = command
                     self._closed = False
                     self._environment = self._job = object()
-                    calls.append((command, writable, readonly))
+                    calls.append((command, writable, readonly, protect_originals))
                 def poll(self): return 0 if self.command == "exit /b 0" else None
                 def close(self): self._closed = True
             def serve(_raw, **kwargs):
@@ -65,17 +74,25 @@ if os.name == "nt":
                 self.assertFalse(kwargs["isolation_verified"]())
                 self.assertIsNotNone(kwargs["import_broker"])
                 self.assertIsNone(kwargs["vps_broker"])
+                self.assertIs(kwargs['session_settings_factory'](),settings)
+                session = kwargs["terminal_broker"]._factory(1, str(runner.YFC_DEV), "echo guarded")
+                session.close()
                 kwargs["import_broker"].close()
                 kwargs["terminal_broker"].close()
                 return "synthetic"
             with patch.object(runner.bundle, "verify", return_value=DIGEST), \
                  patch.object(runner, "scan"), patch.object(runner, "YfcDevPsecTerminal", Process), \
                  patch.object(runner, "load_vps_registration", side_effect=ValueError('invalid optional config')), \
+                 patch.object(runner, 'PersonalSessionSettings', return_value=settings) as make_settings, \
                  patch.object(runner.worker, "serve", side_effect=serve):
                 self.assertEqual(runner.run(self.raw, **self.args), "synthetic")
-            self.assertEqual(len(calls), 2)
+            make_settings.assert_called_once_with(private.resolve(),DEVICE,
+                marker_exists=exists,marker_claim=self.args['claim_call'])
+            self.assertEqual(len(calls), 3)
             self.assertEqual(calls[0][0], "exit /b 0")
             self.assertIn("--preserve-symlinks", calls[1][0])
+            self.assertEqual(calls[2][1], ())
+            self.assertTrue(calls[2][3])
 
         def test_legacy_profile_is_rejected_before_starting_any_process(self):
             raw = config.prepare_config(self.paired, owner_sid=SID, release_sha="d" * 40,
@@ -164,6 +181,14 @@ if os.name == "nt":
         def test_unpatched_search_manager_never_starts_the_probe(self):
             with patch.object(runner.bundle, "verify", return_value=DIGEST), \
                  patch.object(runner, "SEARCH_MANAGER_SHA256", "0" * 64), \
+                 patch.object(runner, "YfcDevPsecTerminal") as process:
+                with self.assertRaises(runner.YfcRunnerDenied):
+                    runner.run(self.raw, **self.args)
+                process.assert_not_called()
+
+        def test_unpatched_search_handlers_never_start_the_probe(self):
+            with patch.object(runner.bundle, "verify", return_value=DIGEST), \
+                 patch.object(runner, "SEARCH_HANDLERS_SHA256", "0" * 64), \
                  patch.object(runner, "YfcDevPsecTerminal") as process:
                 with self.assertRaises(runner.YfcRunnerDenied):
                     runner.run(self.raw, **self.args)

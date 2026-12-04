@@ -121,6 +121,15 @@
 .oc-access-list strong{text-align:right;color:#90dec6;font-size:11px}
 .oc-diagnostic{color:#9bbbd2;line-height:1.6;font-size:11px;margin:13px 19px 0;padding:13px 0 0;border-top:1px solid #2a4a60}
 .oc-diagnostic:last-child{margin-bottom:20px}
+.oc-personal-activity details{margin:0 19px;border-top:1px solid #2c465d;padding:12px 0;color:#aec6d9;
+ font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.oc-personal-activity summary{cursor:pointer;color:#dbeaf6;font-weight:600;min-height:32px}
+.oc-personal-activity summary:focus-visible{outline:2px solid #9ed6fa;outline-offset:3px}
+.oc-personal-activity h3{margin:8px 0;font-size:13px;color:#dbeaf6}
+.oc-personal-activity p,.oc-personal-activity dl,.oc-personal-activity ul{margin:0 0 12px}
+.oc-personal-activity ul{padding:0;list-style:none}
+.oc-personal-activity li,.oc-personal-activity dl>div{display:flex;flex-wrap:wrap;gap:4px 12px;padding:4px 0}
+.oc-personal-activity dd{margin:0;color:#dbeaf6}
 .oc-footer{border-top:1px solid #284760;padding-top:17px;display:flex;align-items:center;
  justify-content:space-between;gap:14px;font-size:11px;color:#92b5cc;line-height:1.6}
 .oc-footer>div{display:flex;align-items:center;gap:18px;flex-wrap:wrap}

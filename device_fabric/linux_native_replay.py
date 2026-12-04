@@ -129,6 +129,22 @@ class LinuxReadReplay:
         except Exception:
             raise ReplayDenied('linux_replay_denied') from None
 
+    def contains(self, request_id: str) -> bool:
+        """Check a synchronized claim without appending to the journal."""
+        try:
+            if type(request_id) is not str or _REQUEST_ID.fullmatch(request_id) is None:
+                raise ValueError()
+            digest = hashlib.sha256(request_id.encode('ascii')).digest()
+            with self._lock:
+                fcntl.flock(self._fd, fcntl.LOCK_EX)
+                try:
+                    self._synchronize()
+                    return digest in self._seen
+                finally:
+                    fcntl.flock(self._fd, fcntl.LOCK_UN)
+        except Exception:
+            raise ReplayDenied('linux_replay_denied') from None
+
     def close(self) -> None:
         with self._lock:
             if self._fd >= 0:

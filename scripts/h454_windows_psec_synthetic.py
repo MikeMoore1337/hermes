@@ -13,6 +13,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from device_fabric.windows_personal_psec_terminal import SyntheticPsecTerminal  # noqa: E402
 from device_fabric.windows_personal_terminal_sessions import PersonalTerminalSessions  # noqa: E402
+from device_fabric.personal_replay import PersonalReplay  # noqa: E402
+from device_fabric.personal_session_settings import PersonalSessionSettings  # noqa: E402
 
 if os.name != "nt":
     raise SystemExit("WINDOWS_REQUIRED")
@@ -68,6 +70,9 @@ with tempfile.TemporaryDirectory(prefix="h454-psec-synthetic-") as tmp:
     private.mkdir()
     runtime.mkdir()
     state.mkdir()
+    settings_ledger = PersonalReplay(private.resolve(), create=True)
+    settings = PersonalSessionSettings(private.resolve(), 'h454-win-personal-' + 'a' * 32,
+        marker_exists=settings_ledger.contains, marker_claim=settings_ledger.claim)
     runtime_asset = runtime / "asset.txt"
     runtime_asset.write_text("H454_RUNTIME", encoding="ascii")
     original, outside = project / "existing.txt", private / "outside.txt"
@@ -133,6 +138,7 @@ with tempfile.TemporaryDirectory(prefix="h454-psec-synthetic-") as tmp:
     command = ('(echo synthetic>"' + str(created) + '") || exit /b 10 & '
         + '(echo updated>"' + str(original) + '") || exit /b 11 & '
         + '(echo bad>"' + str(denied) + '") && exit /b 12 & '
+        + '(echo bad>"' + str(settings.path) + '") && exit /b 14 & '
         + '(echo alias>"' + str(alias) + '") && exit /b 13 & exit /b 0')
     process = SyntheticPsecTerminal(str(project), command=command)
     try:
@@ -140,7 +146,9 @@ with tempfile.TemporaryDirectory(prefix="h454-psec-synthetic-") as tmp:
     finally:
         process.close()
     result.update({"created": created.is_file(), "existing_updated": original.read_text().strip() == "updated",
-        "outside_path_denied": not denied.exists(), "hardlink_alias_writable": outside.read_text().strip() == "alias",
+        "outside_path_denied": not denied.exists(),
+        "settings_path_denied": settings.read()['max_calls_per_connection'] == 64,
+        "hardlink_alias_writable": outside.read_text().strip() == "alias",
         "descriptors_unchanged": all(before[(name, info)] == security(path, info) for name, path in
             (("project", project), ("original", original), ("outside", outside),
              ("runtime", runtime), ("runtime_asset", runtime_asset)) for info in (4, 16)),
@@ -161,7 +169,7 @@ with tempfile.TemporaryDirectory(prefix="h454-psec-synthetic-") as tmp:
             kernel.CloseHandle(duplicate)
     alias.unlink()
     if (not all(result[name] for name in ("interactive", "node_child_interactive", "manager_interactive", "separate_policy_roots", "policy_closed", "created", "existing_updated",
-        "outside_path_denied", "descriptors_unchanged", "job_process_was_running", "job_process_stopped"))
+        "outside_path_denied", "settings_path_denied", "descriptors_unchanged", "job_process_was_running", "job_process_stopped"))
         or exit_code not in (0, 13) or result["hardlink_alias_writable"] != (exit_code == 13)):
         raise SystemExit("PSEC_SYNTHETIC_FAILED " + json.dumps(result))
     result["status"] = ("HARDLINK_BOUNDARY_NOT_ENFORCED" if result["hardlink_alias_writable"]

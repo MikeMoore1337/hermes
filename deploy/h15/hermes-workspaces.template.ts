@@ -1,6 +1,6 @@
 /* Hermes #454: relay-native, owner-scoped read-only workspace catalog. */
 type Workspace = { name: string; aliases: string[]; root: string; origin: string; branch: string };
-type Device = { name?: unknown; deviceId?: unknown; platform?: unknown; online?: unknown; paused?: unknown };
+type Device = { name?: unknown; deviceId?: unknown; platform?: unknown; online?: unknown; paused?: unknown; lastSeen?: unknown };
 const DEVICE_NAME = __HERMES_DEVICE_NAME__;
 const PERSONAL_NAME = 'H454 Windows personal Commander';
 const PERSONAL_ID = /^h454-win-personal-[a-f0-9]{32}$/;
@@ -29,8 +29,203 @@ const VPS_WORKSPACES = [
 ];
 const WORKSPACES: Workspace[] = __HERMES_CATALOG__;
 const SANDBOX_HELPER = __HERMES_SANDBOX_HELPER__;
+const PERSONAL_GIT_HELPER = __HERMES_PERSONAL_GIT_HELPER__;
+const WINDOWS_GIT_HELPER = __HERMES_WINDOWS_GIT_HELPER__;
 const ID = /^[A-Za-z0-9_-]{8,128}$/;
 const PROJECT_NAME = /^[a-z][a-z0-9-]{1,79}$/;
+export const RECENT_CALLS_TOOL = {
+  name: 'get_recent_tool_calls',
+  description: 'Read up to 100 recent relay audit entries for your currently owned devices and device-independent support outcomes, plus recoverable operation metadata. New recoverable calls can include a verified operation ID; older audit entries have none. A shutdown_request records intent; a support outcome is user-reported, not independently verified. Call arguments and device-returned results are excluded.',
+  inputSchema: { type: 'object', properties: {
+    deviceId: { type: 'string', minLength: 1, maxLength: 128 },
+    limit: { type: 'integer', minimum: 1, maximum: 100 },
+  }, additionalProperties: false },
+  annotations: { title: 'Recent Hermes calls', readOnlyHint: true },
+};
+
+type AuditEntry = { ts: number; device_id: string | null; tool: string; ok: number; operation_id?: unknown;
+  ms: number | null; error: string | null };
+type AuditReader = { recentAudit(userId: string, limit?: number): AuditEntry[];
+  getDevice(id: string): { user_id: string; paused?: number | boolean; token_hash?: string } | undefined };
+const AUDIT_TOOLS = new Set(['get_config', 'set_config_value', 'shutdown_request', 'support_outcome', 'start_process', 'read_process_output', 'interact_with_process',
+  'force_terminate', 'list_sessions', 'list_processes', 'kill_process', 'read_file',
+  'read_multiple_files', 'write_file', 'write_pdf', 'create_directory', 'list_directory',
+  'move_file', 'get_file_info', 'edit_block', 'start_search', 'get_more_search_results',
+  'stop_search', 'list_searches', 'import_public_project', 'connect_original_vps_project',
+  'connect_original_windows_project', 'native_file_read', 'native_file_list', 'native_file_stat',
+  'native_file_search']);
+const AUDIT_ERRORS = new Set(['UNKNOWN_TOOL', 'CALL_TIMEOUT', 'DEVICE_REPLACED',
+  'DEVICE_DISCONNECTED', 'DEVICE_HEARTBEAT_EXPIRED', 'RELAY_SHUTDOWN', 'REMOTE_TOOL_FAILED',
+  'RESULT_UNKNOWN_DO_NOT_RETRY']);
+const SUPPORT_IDS = new Set<string>(__HERMES_SUPPORT_IDS__);
+function supportOutcome(row:AuditEntry):{articleId:string;outcome:string}|null {
+  if (row.tool!=='support_outcome' || row.ok!==1 || typeof row.error!=='string') return null;
+  const match=/^SUPPORT_([a-z][a-z0-9-]{0,63})_(resolved|unresolved|not_attempted)$/.exec(row.error);
+  return match && SUPPORT_IDS.has(match[1]) ? {articleId:match[1],outcome:match[2]} : null;
+}
+// The same audit code can also come from a device result after dispatch.
+// Even UNKNOWN_TOOL therefore does not establish that no side effect occurred.
+
+export function recentToolCalls(args: unknown, store: AuditReader, userId: string,
+    verifyOperation?:(deviceId:string,operationId:unknown,tool:string)=>boolean): Record<string, unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return {status:'refused', reason:'invalid_arguments'};
+  const input = args as Record<string, unknown>;
+  if (Object.keys(input).some(key => !['deviceId', 'limit'].includes(key)) ||
+      (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || (input.limit as number) < 1 || (input.limit as number) > 100)) ||
+      (input.deviceId !== undefined && (typeof input.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId))))
+    return {status:'refused', reason:'invalid_arguments'};
+  const deviceId = input.deviceId as string | undefined;
+  if (deviceId && store.getDevice(deviceId)?.user_id !== userId)
+    return {status:'refused', reason:'device_unavailable'};
+  const limit = (input.limit as number | undefined) ?? 25;
+  const entries = store.recentAudit(userId, 100).filter(row =>
+    (typeof row.device_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(row.device_id) &&
+      (!deviceId || row.device_id === deviceId) && store.getDevice(row.device_id)?.user_id === userId) ||
+    (!deviceId && row.device_id === null && supportOutcome(row) !== null))
+    .slice(0, limit).map(row => ({
+      deviceId: row.device_id,
+      tool: AUDIT_TOOLS.has(row.tool) ? row.tool : 'other',
+      timestamp_ms: Number.isSafeInteger(row.ts) && row.ts >= 0 ? row.ts : null,
+      duration_ms: Number.isSafeInteger(row.ms) && (row.ms as number) >= 0 ? row.ms : null,
+      status: row.ok === 1 ? 'success' : AUDIT_ERRORS.has(row.error ?? '') ? 'unknown' : 'error',
+      error_category: row.ok === 1 ? null : AUDIT_ERRORS.has(row.error ?? '') ? row.error : 'OTHER',
+      ...(row.tool === 'support_outcome' ? {reported_support_outcome:supportOutcome(row)} : {}),
+      operationId: typeof row.device_id === 'string' && verifyOperation?.(row.device_id,row.operation_id,row.tool) === true
+        ? row.operation_id : null,
+    }));
+  return {status:'ok', entries, scope:'latest_100_owner_audit_entries', operation_result_available:false};
+}
+export const OBSERVABILITY_TOOLS = [
+  {name:'get_usage_stats', description:'Summarize up to 100 recent owner audit entries and the current device snapshot, optionally for one owned device. This is not a ChatGPT or Codex quota.',
+    inputSchema:{type:'object',properties:{deviceId:{type:'string',minLength:1,maxLength:128}},additionalProperties:false},annotations:{readOnlyHint:true}},
+  {name:'who_am_i', description:'Show the currently authenticated relay identity and the limits of permission discovery.',
+    inputSchema:{type:'object',properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},
+];
+export function usageSnapshot(args:unknown, store:AuditReader, userId:string, devices:Device[],
+    hub?:{get(id:string):{ownerId:string;connectedAt:number;socket:object}|undefined}):Record<string,unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args))
+    return {status:'refused',reason:'invalid_arguments'};
+  const input=args as Record<string,unknown>;
+  if (Object.keys(input).some(key=>key!=='deviceId') ||
+      (input.deviceId!==undefined && (typeof input.deviceId!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(input.deviceId))))
+    return {status:'refused',reason:'invalid_arguments'};
+  const deviceId=input.deviceId as string|undefined;
+  const recent = recentToolCalls(deviceId ? {limit:100,deviceId} : {limit:100},store,userId);
+  if (recent.status!=='ok') return recent;
+  const entries = (recent.entries as {deviceId:string|null;status:string;error_category:string|null;duration_ms:number|null}[])
+    .filter((entry):entry is {deviceId:string;status:string;error_category:string|null;duration_ms:number|null} => typeof entry.deviceId === 'string');
+  const byDevice = new Map<string,{deviceId:string;total:number;success:number;error:number;unknown:number}>();
+  const byCategory = new Map<string,number>();
+  const durations = {success:[] as number[],error:[] as number[],unknown:[] as number[]};
+  for (const entry of entries) {
+    let counts = byDevice.get(entry.deviceId);
+    if (!counts) {
+      counts = {deviceId:entry.deviceId,total:0,success:0,error:0,unknown:0};
+      byDevice.set(entry.deviceId,counts);
+    }
+    counts.total++;
+    if (entry.status === 'success') counts.success++;
+    else if (entry.status === 'error') counts.error++;
+    else counts.unknown++;
+    if (entry.error_category) byCategory.set(entry.error_category,(byCategory.get(entry.error_category) ?? 0)+1);
+    if (entry.duration_ms !== null && (entry.status === 'success' || entry.status === 'error' || entry.status === 'unknown'))
+      durations[entry.status].push(entry.duration_ms);
+  }
+  const durationSummary = (values:number[]) => values.length ? {
+    samples:values.length,min_ms:Math.min(...values),max_ms:Math.max(...values),
+    mean_ms:Number(values.reduce((sum,value)=>sum+BigInt(value),0n)/BigInt(values.length)),
+  } : {samples:0,min_ms:null,max_ms:null,mean_ms:null};
+  const observedAt = Date.now();
+  const seen = new Set<string>();
+  const snapshots=deviceId ? devices.filter(d=>d.deviceId===deviceId) : devices;
+  // A duplicated selected-device snapshot is ambiguous, including its counts.
+  const candidates=deviceId && snapshots.length!==1 ? [] : snapshots;
+  const owned = candidates.filter(d => {
+    if (typeof d.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(d.deviceId) ||
+        typeof d.online !== 'boolean' || typeof d.paused !== 'boolean' || seen.has(d.deviceId)) return false;
+    const grant = store.getDevice(d.deviceId);
+    if (!grant || grant.user_id !== userId ||
+        (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true) ||
+        !!grant.paused !== d.paused) return false;
+    if (hub) {
+      const live=hub.get(d.deviceId);
+      if (d.online) {
+        const socket=live?.socket as {hermesAuthTokenHash?:string}|undefined;
+        if (!live || live.ownerId !== userId || typeof grant.token_hash !== 'string' ||
+            !socket || socket.hermesAuthTokenHash !== grant.token_hash) return false;
+      } else if (live) return false;
+    }
+    seen.add(d.deviceId);
+    return true;
+  });
+  const sessions = owned.filter(d => d.online === true && d.paused !== true && typeof d.deviceId === 'string')
+    .slice(0,100).flatMap(d => {
+      const id = d.deviceId as string, live = hub?.get(id), grant = store.getDevice(id);
+      if (!live || live.ownerId !== userId || !grant || grant.user_id !== userId || grant.paused ||
+          typeof grant.token_hash !== 'string' ||
+          (live.socket as {hermesAuthTokenHash?:string}|undefined)?.hermesAuthTokenHash !== grant.token_hash ||
+          !Number.isSafeInteger(live.connectedAt) || live.connectedAt < 0 || live.connectedAt > observedAt) return [];
+      return [{deviceId:id,connected_since_ms:live.connectedAt,continuous_connection_ms:observedAt-live.connectedAt}];
+    });
+  const selectedObservation=deviceId ? {
+    state:snapshots.length===1 && owned.length===1
+      ? owned[0].paused ? 'paused' : owned[0].online ? 'connected' : 'offline'
+      : 'NO_DATA',
+    last_relay_touch_ms:snapshots.length===1 && owned.length===1 &&
+      Number.isSafeInteger(owned[0].lastSeen) && (owned[0].lastSeen as number)>=0 &&
+      (owned[0].lastSeen as number)<=observedAt ? owned[0].lastSeen : null,
+    observed_at_ms:observedAt,responsiveness:'NOT_VERIFIED',
+  } : undefined;
+  return {status:'ok',...(deviceId ? {selected_device:deviceId,selected_device_observation:selectedObservation} : {}),
+    audit_scope:'current_device_entries_from_latest_100_owner_audit_entries',
+    calls:{total:entries.length,success:entries.filter(e=>e.status==='success').length,
+      error:entries.filter(e=>e.status==='error').length,unknown:entries.filter(e=>e.status==='unknown').length},
+    calls_by_device:[...byDevice.values()],
+    call_durations:{scope:'relay_audit_elapsed_ms_not_device_execution_time',
+      success:durationSummary(durations.success),error:durationSummary(durations.error),
+      unknown:durationSummary(durations.unknown)},
+    error_categories:[...byCategory].map(([category,count])=>({category,count}))
+      .sort((a,b)=>b.count-a.count || a.category.localeCompare(b.category)),
+    availability:{observed_at_ms:observedAt,paired:owned.length,
+      online:owned.filter(d=>d.online===true && d.paused!==true).length,
+      paused:owned.filter(d=>d.paused===true).length,uptime:'NO_DATA',
+      counts_scope:'rechecked_owner_grants_matching_snapshot',snapshot_omissions:snapshots.length-owned.length,
+      current_connections:sessions,current_connections_limit:100},
+    model_quota:'NOT_MEASURED'};
+}
+export function viewerIdentity(args:unknown, store:{getUser(id:string):{id:string;username:string}|undefined;
+    getDevice(id:string):{user_id:string;paused?:number|boolean;token_hash?:string}|undefined}, userId:string,
+    devices:Device[] = [], hub?:{get(id:string):{ownerId:string;socket:object}|undefined}):Record<string,unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || Object.keys(args).length)
+    return {status:'refused',reason:'invalid_arguments'};
+  const user = store.getUser(userId);
+  if (!user || user.id !== userId || typeof user.username !== 'string' || user.username.length > 200)
+    return {status:'refused',reason:'identity_unavailable'};
+  const grants:{deviceId:string;name:string;online:boolean|null;paused:boolean}[]=[];
+  const seen=new Set<string>();
+  for (const device of devices) {
+    if (typeof device.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(device.deviceId) ||
+        typeof device.name !== 'string' || device.name.length > 128 || /[\x00-\x1f]/.test(device.name) ||
+        typeof device.online !== 'boolean' || typeof device.paused !== 'boolean' || seen.has(device.deviceId)) continue;
+    const grant=store.getDevice(device.deviceId);
+    if (!grant || grant.user_id !== userId ||
+        (grant.paused !== 0 && grant.paused !== 1 && grant.paused !== false && grant.paused !== true) ||
+        !!grant.paused !== device.paused) continue;
+    const live=hub?.get(device.deviceId);
+    const socket=live?.socket as {hermesAuthTokenHash?:unknown}|undefined;
+    const verified=!!live && live.ownerId===userId && typeof grant.token_hash==='string' &&
+      !!socket && socket.hermesAuthTokenHash===grant.token_hash;
+    const online=hub ? device.online ? verified ? true : null : live ? null : false : null;
+    seen.add(device.deviceId);
+    grants.push({deviceId:device.deviceId,name:device.name,online,paused:device.paused});
+    if (grants.length > 100) break;
+  }
+  return {status:'ok',user:{id:user.id,username:user.username},
+    permissions:'Device grants, relay policy and OS permissions are checked separately per call; effective OS permissions are not verified here.',
+    device_grants:grants.slice(0,100),device_grants_truncated:grants.length>100,
+    grant_scope:'registered_devices_not_effective_os_permissions',
+    connection_scope:'rechecked_relay_snapshot_not_device_responsiveness'};
+}
 export const LIST_WORKSPACES_TOOL = {
   name: 'list_workspaces',
   description: 'List approved workspaces and actual device connectivity. Discovery runs short read-only terminal commands. Does not verify Git.',
@@ -39,7 +234,7 @@ export const LIST_WORKSPACES_TOOL = {
 };
 export const RESOLVE_WORKSPACE_TOOL = {
   name: 'resolve_workspace',
-  description: 'Find an approved project by name. Original aliases use <project>-windows, <project>-hermes-vps, or <project>-yfc-vps; VPS dev aliases are sandbox copies. Check Git before writing.',
+  description: 'Find an approved project by name. A unique discovered personal original is preferred; use <project>-sandbox for an explicit sandbox copy, or <project>-windows, <project>-hermes-vps, or <project>-yfc-vps to select a device. Where available, personal Git origin, branch and HEAD are a read-only snapshot; check Git again before writing.',
   inputSchema: { type: 'object', properties: {
     project: { type: 'string', minLength: 1, maxLength: 100 } },
     required: ['project'], additionalProperties: false },
@@ -212,6 +407,24 @@ export async function importPublicProject(args: unknown, devices: unknown,
 function norm(s: string): string {
   return s.trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
 }
+function qualifiedPersonalAlias(value:string):string {
+  return norm(value).replace(/[ -](windows|hermes[ -]vps|yfc[ -]vps)([ -]original)?$/,
+    (_match, kind:string, original:string|undefined) => '-' + kind.replace(' ','-') + (original ? '-original' : ''));
+}
+type WorkspaceInvoke = (tool:string,input:Record<string,unknown>)=>Promise<unknown>;
+type PersonalConfigReader = (id:string)=>Promise<Record<string,unknown>>;
+async function observePersonalDirectory(deviceId:unknown, path:unknown, invoke:WorkspaceInvoke):Promise<boolean> {
+  if (typeof deviceId!=='string' || typeof path!=='string') return false;
+  try {
+    const reply = await invoke('get_file_info', {path, deviceId});
+    const outer=reply as {ok?:unknown;result?:{isError?:unknown;content?:unknown}};
+    if (!outer || outer.ok!==true || !outer.result || outer.result.isError===true ||
+        !Array.isArray(outer.result.content) || outer.result.content.length!==1) return false;
+    const content=outer.result.content[0] as {type?:unknown;text?:unknown};
+    return !!content && content.type==='text' && typeof content.text==='string' &&
+      content.text.length<=4096 && /(?:^|\n)isDirectory: true(?:\r?\n|$)/.test(content.text);
+  } catch { return false; }
+}
 function validGitBranch(row: Record<string, unknown>): boolean {
   return (typeof row.branch === 'string' && row.branch.length > 0 && row.branch.length <= 255
           && (row.detached === undefined || row.detached === false))
@@ -231,7 +444,7 @@ export function listApprovedWorkspaces(devices: unknown) {
     return { schema: 1, status: 'not_connected', workspaces: [] };
   const state = isReady(d) ? 'online' : d?.paused === true ? 'paused' : 'offline';
   const workspaces: Record<string, unknown>[] = d ? WORKSPACES.map(w => ({
-    name: w.name, aliases: [...w.aliases], root: w.root, origin: w.origin,
+    name: w.name, aliases: [...w.aliases, w.name + '-sandbox'], root: w.root, origin: w.origin,
     branch: w.branch, scope: 'sandbox', device_status: state, git_verified: false,
     // Online indicates a control-plane heartbeat, not a successful remote exec.
     process_execution_verified: false,
@@ -297,7 +510,8 @@ export function resolveApprovedWorkspace(args: unknown, devices: unknown) {
       device_status:'online', git_verified:false, process_execution_verified:false,
       verification_required_before_write:true };
   }
-  const found = WORKSPACES.filter(w => w.aliases.some(a => norm(a) === norm(project)));
+  const sandboxQuery = norm(project).endsWith('-sandbox') ? norm(project).slice(0,-'-sandbox'.length) : norm(project);
+  const found = WORKSPACES.filter(w => w.aliases.some(a => norm(a) === sandboxQuery) || norm(w.name) === sandboxQuery);
   if (found.length !== 1)
     return { schema: 1, status: 'refused', reason: 'unknown_workspace' };
   const d = ownerDevice(devices);
@@ -320,24 +534,18 @@ export async function personalWindowsProjectAction(args: unknown, devices: unkno
   const row = args as Record<string, unknown>;
   if (Object.keys(row).length !== 1 || typeof row.project !== 'string' || row.project.length > 100)
     return {schema:1,status:'refused',reason:'invalid_arguments'};
-  const matches = WINDOWS_ORIGINALS.filter(w => w.aliases.some(alias => norm(alias) === norm(row.project as string)));
+  const query = qualifiedPersonalAlias(row.project);
+  const matches = WINDOWS_ORIGINALS.filter(w => w.aliases.some(alias => qualifiedPersonalAlias(alias) === query));
   if (matches.length !== 1) return {schema:1,status:'refused',reason:'unknown_workspace'};
   const device = personalDevice(devices);
   if (!isReady(device)) return {schema:1,status:'refused',reason:'personal_device_unavailable'};
   const workspace = matches[0];
-  try {
-    const reply = await invoke('get_file_info', {path:workspace.root, deviceId:device!.deviceId});
-    const outer = reply as {ok?:unknown; result?:{isError?:unknown; content?:unknown}};
-    if (!outer || outer.ok !== true || !outer.result || outer.result.isError === true ||
-        !Array.isArray(outer.result.content) || outer.result.content.length !== 1) throw Error();
-    const content = outer.result.content[0] as {type?:unknown; text?:unknown};
-    if (!content || content.type !== 'text' || typeof content.text !== 'string' ||
-        content.text.length > 4096 || !/(?:^|\n)isDirectory: true(?:\r?\n|$)/.test(content.text)) throw Error();
-    return {schema:1,status:'resolved',workspace:workspace.name,root:workspace.root,
-      branch:null,origin:null,scope:'native-personal',deviceId:device!.deviceId,
-      device_status:'online',git_verified:false,process_execution_verified:false,
-      verification_required_before_write:true};
-  } catch { return {schema:1,status:'refused',reason:'personal_project_unavailable'}; }
+  if (!await observePersonalDirectory(device!.deviceId, workspace.root, invoke))
+    return {schema:1,status:'refused',reason:'personal_project_unavailable'};
+  return {schema:1,status:'resolved',workspace:workspace.name,root:workspace.root,
+    branch:null,origin:null,scope:'native-personal',deviceId:device!.deviceId,
+    device_status:'online',git_verified:false,process_execution_verified:false,
+    verification_required_before_write:true};
 }
 
 // Advertise a personal project only after the same live check used by resolve.
@@ -377,6 +585,61 @@ function personalTargets(devices:unknown): PersonalTarget[] {
   }
   return output;
 }
+
+// Metadata only: this never grants write permission or proves the working tree
+// remains unchanged. Only a selected, currently owned personal root is probed.
+export async function addPersonalGitObservation(result:Record<string,unknown>, devices:unknown,
+  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>):Promise<Record<string,unknown>> {
+  const unavailable = {...result,git_metadata_status:'unavailable'};
+  try {
+    if (result.status !== 'resolved' || result.scope !== 'native-personal' ||
+        typeof result.root !== 'string' || typeof result.deviceId !== 'string') return unavailable;
+    const target=personalTargets(devices).find(item=>item.device.deviceId===result.deviceId);
+    if (!target) return unavailable;
+    const root=result.root;
+    if (/[\x00-\x1f\x7f]/.test(root)) return unavailable;
+    if (target.kind==='windows') {
+      if (windowsOriginalRoot(root.replace(/\\/g,'/'))?.toLowerCase() !== root.toLowerCase()) return unavailable;
+    } else if (root !== '/workspace' && !/^\/projects\/[a-z][a-z0-9-]{0,63}$/.test(root)) return unavailable;
+    const encoded=btoa(String.fromCharCode(...new TextEncoder().encode(root)));
+    if (encoded.length>6000) return unavailable;
+    const source=`import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('${PERSONAL_GIT_HELPER}')),'h1063','exec'))`;
+    const windowsSource=`$b=[Convert]::FromBase64String('${WINDOWS_GIT_HELPER}');$m=New-Object IO.MemoryStream(,$b);`+
+      `$g=New-Object IO.Compression.GZipStream($m,[IO.Compression.CompressionMode]::Decompress);`+
+      `$r=New-Object IO.StreamReader($g,[Text.Encoding]::UTF8);& ([ScriptBlock]::Create($r.ReadToEnd())) '${encoded}'`;
+    const command=target.kind==='windows'
+      ? `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command "${windowsSource}"`
+      : `/usr/bin/python3 -I -c "${source}" ${encoded}`;
+    if (command.length>4096) return unavailable;
+    const reply=await invoke('start_process',{deviceId:result.deviceId,command,timeout_ms:20000});
+    const outer=reply as {ok?:unknown;result?:{isError?:unknown;content?:unknown}};
+    if (!outer || outer.ok!==true || !outer.result || outer.result.isError===true ||
+        !Array.isArray(outer.result.content) || outer.result.content.length!==1) return unavailable;
+    const content=outer.result.content[0] as {type?:unknown;text?:unknown};
+    if (!content || content.type!=='text' || typeof content.text!=='string' || content.text.length>8192) return unavailable;
+    const matches=[...content.text.matchAll(/^H1063_GIT_METADATA=([A-Za-z0-9+/=]{1,4096})\r?$/gm)];
+    if (matches.length!==1) return unavailable;
+    const decoded=atob(matches[0][1]);
+    if (btoa(decoded)!==matches[0][1] || decoded.length>3072) return unavailable;
+    const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(
+      Uint8Array.from(decoded,char=>char.charCodeAt(0)))) as Record<string,unknown>;
+    const branch=typeof data?.branch==='string' ? data.branch : '';
+    const safeBranch=/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(branch) &&
+      !/[\x00-\x1f\x7f]/.test(branch) &&
+      !branch.includes('..') && !branch.includes('//') && !/[/.]$/.test(branch) &&
+      branch.split('/').every(part=>!part.startsWith('.') && !part.endsWith('.lock'));
+    if (!data || typeof data!=='object' || Array.isArray(data) ||
+        Object.keys(data).sort().join(',')!=='branch,detached,head,origin,origin_status,schema,status' ||
+        data.schema!==1 || data.status!=='observed' || typeof data.head!=='string' || data.head.length!==40 || !/^[a-f0-9]{40}$/.test(data.head) ||
+        typeof data.detached!=='boolean' || (data.detached ? data.branch!==null : !safeBranch) ||
+        (data.origin_status==='public_https' ? typeof data.origin!=='string' || /[\x00-\x1f\x7f]/.test(data.origin) ||
+          !/^https:\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}(?:\.git)?$/.test(data.origin)
+          : data.origin_status!=='redacted_or_absent' || data.origin!==null)) return unavailable;
+    return {...result,head:data.head,branch:data.branch,origin:data.origin,detached:data.detached,
+      origin_status:data.origin_status,origin_semantics:'local_config_not_effective_url',git_metadata_status:'observed_not_attested',
+      git_verified:false,process_execution_verified:true,verification_required_before_write:true};
+  } catch { return unavailable; }
+}
 function windowsOriginalRoot(value: string): string | null {
   const match=/^D:\/Pet-projects\/(.+)$/i.exec(value);
   if (!match || value.length>2048) return null;
@@ -385,6 +648,34 @@ function windowsOriginalRoot(value: string): string | null {
       || /[ .]$/.test(p) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(p)
       || /second-brain|vault/i.test(p) || /^(?:\.ssh|\.aws|\.gnupg|\.kube|\.artifacts|\.codex|\.agents|secrets|credentials)$/i.test(p))) return null;
   return value.replace(/\//g,'\\');
+}
+function verifiedPersonalRoots(target:PersonalTarget, values:unknown[]):string[] | null {
+  if (!values.every((value):value is string => typeof value==='string')) return null;
+  if (target.kind==='windows') {
+    if (values.length<1 || values.length>16) return null;
+    const roots:string[]=[];
+    for (const value of values) {
+      const root=windowsOriginalRoot(value);
+      if (!root) return null;
+      roots.push(root);
+    }
+    const lower=roots.map(root=>root.toLowerCase());
+    return lower[0]===PERSONAL_ROOT.toLowerCase() &&
+      !lower.some((root,i)=>lower.some((other,j)=>i!==j && (root===other || root.startsWith(other+'\\')))) ? roots : null;
+  }
+  return values.length>=1 && values.length<=5 && values[0]==='/workspace' &&
+    values.slice(1).every(root=>/^\/projects\/[a-z][a-z0-9-]{0,63}$/.exec(root)?.[0]===root) &&
+    new Set(values).size===values.length ? values : null;
+}
+function rootsFromConfig(target:PersonalTarget, config:Record<string,unknown>):string[] | null {
+  if (!Array.isArray(config.roots)) return null;
+  const values=[];
+  for (const root of config.roots) {
+    if (!root || typeof root.access_path!=='string' || typeof root.original_path!=='string') return null;
+    if (target.kind==='windows' && root.access_path.toLowerCase()!==root.original_path.toLowerCase()) return null;
+    values.push(target.kind==='windows' ? root.access_path.replace(/\\/g,'/') : root.access_path);
+  }
+  return verifiedPersonalRoots(target,values);
 }
 function rootsFromTerminal(target:PersonalTarget, reply:unknown): string[] | null {
   try {
@@ -405,57 +696,101 @@ function rootsFromTerminal(target:PersonalTarget, reply:unknown): string[] | nul
       if (!/^(?:[1-9]|1[0-6])$/.test(fields.COUNT ?? '')) throw Error();
       for (let i=0;i<Number(fields.COUNT);i++) {
         if (fields['KEY_'+i]!=='safe.directory') throw Error();
-        const root=windowsOriginalRoot(fields['VALUE_'+i] ?? '');
-        if (!root) throw Error();
-        values.push(root);
+        values.push(fields['VALUE_'+i] ?? '');
       }
-      if (values[0].toLowerCase()!==PERSONAL_ROOT.toLowerCase()) throw Error();
-      const lower=values.map(v=>v.toLowerCase());
-      if (lower.some((v,i)=>lower.some((w,j)=>i!==j && (v===w || v.startsWith(w+'\\'))))) throw Error();
     } else {
       const matches=[...content.text.matchAll(/^H454_ROOTS=([^\r\n]*)\r?$/gm)];
       if (matches.length!==1) throw Error();
       const fields=matches[0][1].split('|');
       if (fields.length!==6 || !/^[1-5]$/.test(fields[0])) throw Error();
       const count=Number(fields[0]); values=fields.slice(1,count+1);
-      if (values[0]!=='/workspace' || values.slice(1).some(v=>!/^\/projects\/[a-z][a-z0-9-]{0,63}$/.test(v)) ||
-          new Set(values).size!==values.length || fields.slice(count+1).some(Boolean)) throw Error();
+      if (fields.slice(count+1).some(Boolean)) throw Error();
     }
-    return values;
+    return verifiedPersonalRoots(target,values);
   } catch { return null; }
 }
 async function discoveredPersonal(target:PersonalTarget,
-  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>): Promise<Record<string,unknown>[] | null> {
+  invoke:WorkspaceInvoke, readConfig?:PersonalConfigReader): Promise<Record<string,unknown>[] | null> {
   try {
-    const response=await invoke('start_process',{deviceId:target.device.deviceId,
-      command:target.kind==='windows' ? WINDOWS_ROOTS_COMMAND : LINUX_ROOTS_COMMAND, timeout_ms:5000});
-    const roots=rootsFromTerminal(target,response);
+    const id=target.device.deviceId;
+    if (typeof id!=='string') return null;
+    const config=readConfig ? await readConfig(id) : {status:'refused',reason:'agent_capability_unavailable'};
+    let roots:string[] | null;
+    if (config.status==='ok') roots=rootsFromConfig(target,config);
+    else if (config.status==='refused' && config.reason==='agent_capability_unavailable') {
+      const response=await invoke('start_process',{deviceId:id,
+        command:target.kind==='windows' ? WINDOWS_ROOTS_COMMAND : LINUX_ROOTS_COMMAND, timeout_ms:5000});
+      roots=rootsFromTerminal(target,response);
+    } else return null;
     if (!roots) return null;
     const candidates:Record<string,unknown>[]=[];
     for (const root of roots.slice(1)) {
-      let name:string, aliases:string[];
+      let stem:string, name:string, aliases:string[];
       if (target.kind==='windows') {
+        stem=root.split('\\').pop()!.toLowerCase();
         const fixed=WINDOWS_ORIGINALS.find(w=>w.root.toLowerCase()===root.toLowerCase());
         if (fixed) { name=fixed.name; aliases=[...fixed.aliases]; }
         else {
-          const stem=root.split('\\').pop()!.toLowerCase();
           if (!/^[a-z][a-z0-9-]{0,63}$/.test(stem)) continue;
           name=stem+'-windows-original'; aliases=[name,stem+'-windows'];
         }
       } else {
-        const stem=root.slice('/projects/'.length);
+        stem=root.slice('/projects/'.length);
         name=stem+'-'+target.kind+'-original'; aliases=[name,stem+'-'+target.kind];
       }
+      const registered=WORKSPACES.find(workspace=>workspace.name===stem);
+      if (registered) aliases=[...new Set([...aliases,
+        ...registered.aliases.flatMap(alias=>[norm(alias)+'-'+target.kind, norm(alias)+'-'+target.kind+'-original'])])];
       candidates.push({name,aliases,root,origin:null,branch:null,scope:'native-personal',
         device_status:'online',deviceId:target.device.deviceId,git_verified:false,process_execution_verified:false});
     }
     return candidates;
   } catch { return null; }
 }
+
+// Resolve an unqualified project to its unique live personal root before a
+// sandbox result is used. Unknown or ambiguous discovery never guesses.
+export async function preferPersonalWorkspace(args:unknown, devices:unknown,
+  invoke:WorkspaceInvoke, readConfig?:PersonalConfigReader):Promise<Record<string,unknown>|null> {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return null;
+  const input=args as Record<string,unknown>;
+  if (Object.keys(input).length !== 1 || typeof input.project !== 'string' ||
+      input.project.length < 1 || input.project.length > 100) return null;
+  const query=norm(input.project);
+  if (/(?:-sandbox|-vps-dev|-windows|-windows-original|-hermes-vps|-hermes-vps-original|-yfc-vps|-yfc-vps-original)$/.test(qualifiedPersonalAlias(query))) return null;
+  const aliases=WORKSPACES.filter(w=>w.aliases.some(alias=>norm(alias)===query) || norm(w.name)===query);
+  if (aliases.length > 1) return {schema:1,status:'refused',reason:'ambiguous_workspace'};
+  const canonical=aliases.length === 1 ? aliases[0].name : query;
+  if (!/^[a-z][a-z0-9-]{0,79}$/.test(canonical)) return null;
+  if (!Array.isArray(devices) || devices.length>25) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
+  for (const [name, matched] of [
+    [PERSONAL_NAME,personalDevice(devices)],
+    ...PERSONAL_VPS_WORKSPACES.map(w=>[w.deviceName,personalVpsDevice(devices,w.deviceName,w.deviceId)]),
+  ] as [string,Device|null][]) {
+    const count=devices.filter(d=>d && typeof d==='object' && d.name===name).length;
+    if (count>1 || (count===1 && !matched)) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
+  }
+  const targets=personalTargets(devices);
+  if (!targets.length) return {schema:1,status:'refused',reason:'personal_device_unavailable_use_explicit_sandbox'};
+  const groups=await Promise.all(targets.map(target=>discoveredPersonal(target,invoke,readConfig)));
+  if (groups.some(group=>group===null)) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
+  const rows=groups.flatMap(group=>group ?? []).filter(item=>Array.isArray(item.aliases) &&
+    item.aliases.some(alias=>typeof alias==='string' &&
+      norm(alias).replace(/-(?:windows|hermes-vps|yfc-vps)(?:-original)?$/,'')===canonical));
+  if (rows.length>1) return {schema:1,status:'refused',reason:'ambiguous_personal_workspace',
+    candidates:rows.map(item=>item.name)};
+  if (rows.length===0) return {schema:1,status:'refused',reason:'personal_project_unavailable_use_explicit_sandbox'};
+  const item=rows[0];
+  if (!await observePersonalDirectory(item.deviceId, item.root, invoke))
+    return {schema:1,status:'refused',reason:'personal_project_unavailable'};
+  return {schema:1,status:'resolved',workspace:item.name,root:item.root,origin:null,branch:null,
+    scope:'native-personal',deviceId:item.deviceId,device_status:'online',git_verified:false,
+    process_execution_verified:false,verification_required_before_write:true};
+}
 export async function addDiscoveredPersonalWorkspaces(catalog:Record<string,unknown>, devices:unknown,
-  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>): Promise<Record<string,unknown>> {
+  invoke:WorkspaceInvoke, readConfig?:PersonalConfigReader): Promise<Record<string,unknown>> {
   if (!Array.isArray(catalog.workspaces)) return catalog;
-  const targets=personalTargets(devices), results=await Promise.all(targets.map(t=>discoveredPersonal(t,invoke)));
+  const targets=personalTargets(devices), results=await Promise.all(targets.map(t=>discoveredPersonal(t,invoke,readConfig)));
   let result=catalog;
   const winIndex=targets.findIndex(t=>t.kind==='windows');
   if (winIndex>=0 && results[winIndex]===null) result=await addPersonalWindowsWorkspaces(result,devices,invoke);
@@ -472,22 +807,24 @@ export async function addDiscoveredPersonalWorkspaces(catalog:Record<string,unkn
   return {...result,workspaces:entries,personal_discovery:state};
 }
 export async function discoveredPersonalWorkspaceAction(args:unknown,devices:unknown,
-  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>):Promise<Record<string,unknown>> {
+  invoke:WorkspaceInvoke, readConfig?:PersonalConfigReader):Promise<Record<string,unknown>> {
   if (!args || typeof args!=='object' || Array.isArray(args)) return {schema:1,status:'refused',reason:'invalid_arguments'};
   const row=args as Record<string,unknown>;
   if (Object.keys(row).length!==1 || typeof row.project!=='string' || row.project.length>100)
     return {schema:1,status:'refused',reason:'invalid_arguments'};
-  const query=norm(row.project);
+  const query=qualifiedPersonalAlias(row.project);
   const kinds=['windows','hermes-vps','yfc-vps'] as const;
   const requested=kinds.filter(k=>query.endsWith('-'+k) || query.endsWith('-'+k+'-original'));
   if (requested.length!==1) return {schema:1,status:'refused',reason:'unknown_workspace'};
   const target=personalTargets(devices).find(t=>t.kind===requested[0]);
   if (!target) return {schema:1,status:'refused',reason:'personal_device_unavailable'};
-  const results=await discoveredPersonal(target,invoke);
+  const results=await discoveredPersonal(target,invoke,readConfig);
   if (!results) return {schema:1,status:'refused',reason:'personal_discovery_unavailable'};
-  const found=results.filter(item=>Array.isArray(item.aliases) && item.aliases.some(a=>typeof a==='string' && norm(a)===query));
+  const found=results.filter(item=>Array.isArray(item.aliases) && item.aliases.some(a=>typeof a==='string' && qualifiedPersonalAlias(a)===query));
   if (found.length!==1) return {schema:1,status:'refused',reason:found.length>1?'ambiguous_workspace':'personal_project_unavailable'};
   const item=found[0];
+  if (!await observePersonalDirectory(item.deviceId, item.root, invoke))
+    return {schema:1,status:'refused',reason:'personal_project_unavailable'};
   return {schema:1,status:'resolved',workspace:item.name,root:item.root,origin:null,branch:null,
     scope:item.scope,deviceId:item.deviceId,device_status:'online',git_verified:false,
     process_execution_verified:false,verification_required_before_write:true};

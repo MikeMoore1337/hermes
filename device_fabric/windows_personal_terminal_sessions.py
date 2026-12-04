@@ -26,6 +26,16 @@ def _result(text: str, *, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
 
+def _output_result(output: str, status: int | None) -> dict:
+    if status is None:
+        return _result(output or "Process is running")
+    state = f"Exited with code {status}"
+    if not output:
+        return _result(state, error=status != 0)
+    return {"content": [{"type": "text", "text": output},
+                        {"type": "text", "text": state + "; buffered output may remain."}], "isError": status != 0}
+
+
 def _integer(value, minimum: int, maximum: int) -> bool:
     return type(value) is int and minimum <= value <= maximum
 
@@ -62,33 +72,54 @@ class PersonalTerminalSessions:
         self._sid, self._root, self._factory = sid, root, factory
         self._clock, self._pause = clock, pause
         self._sessions: dict[int, _Session] = {}
+        self._max_sessions = MAX_SESSIONS
         self._closed = False
 
-    def _collect(self, session: _Session) -> None:
+    def configure_session_limit(self, value: int) -> None:
+        """Set a local ceiling for new sessions; existing sessions continue."""
+        if self._closed or not _integer(value, 1, MAX_SESSIONS):
+            raise ValueError("personal_terminal_denied")
+        self._max_sessions = value
+
+    def session_limit(self) -> int:
+        if self._closed:
+            raise ValueError("personal_terminal_denied")
+        return self._max_sessions
+
+    def _collect(self, session: _Session) -> bool:
         for _ in range(8):
             chunk = session.terminal.read()
             if not chunk:
-                return
+                return True
             if type(chunk) is not bytes or session.bytes_seen + len(chunk) > MAX_OUTPUT:
                 session.overflow = True
                 session.terminal.close()
                 raise ValueError()
             session.bytes_seen += len(chunk)
             session.data += session.decoder.decode(chunk, final=False)
+        return False
+
+    def _finish_output(self, session: _Session) -> None:
+        """Drain the exited job's pipe before finalizing its text decoder."""
+        if session.finalized:
+            return
+        # A completed job has no remaining writers. Each nonempty read counts
+        # towards MAX_OUTPUT, so even short reads cannot make this unbounded.
+        while not self._collect(session):
+            pass
+        session.data += session.decoder.decode(b"", final=True)
+        session.finalized = True
 
     def _drain(self, session: _Session) -> None:
         """Drain bounded output even when the client is not polling."""
         while not session.stop.is_set():
             try:
                 with session.lock:
-                    if session.stop.is_set() or session.overflow:
+                    if session.stop.is_set() or session.overflow or session.finalized:
                         return
                     self._collect(session)
                     if session.terminal.poll() is not None:
-                        self._collect(session)
-                        if not session.finalized:
-                            session.data += session.decoder.decode(b"", final=True)
-                            session.finalized = True
+                        self._finish_output(session)
                         return
             except Exception:
                 with session.lock:
@@ -106,13 +137,11 @@ class PersonalTerminalSessions:
             with session.lock:
                 if session.failed:
                     raise ValueError()
-                self._collect(session)
+                if not session.finalized:
+                    self._collect(session)
                 status = session.terminal.poll()
                 if status is not None:
-                    self._collect(session)
-                    if not session.finalized:
-                        session.data += session.decoder.decode(b"", final=True)
-                        session.finalized = True
+                    self._finish_output(session)
                     return status
                 now = self._clock()
                 if len(session.data) > previous:
@@ -166,8 +195,8 @@ class PersonalTerminalSessions:
                 for item in self._sessions.values():
                     with item.lock:
                         active_count += int(not item.overflow and not item.failed and item.terminal.poll() is None)
-                if active_count >= MAX_SESSIONS:
-                    raise ValueError()
+                if active_count >= self._max_sessions:
+                    return _result("HERMES_TERMINAL_SESSION_LIMIT_REACHED_BEFORE_START", error=True)
                 if len(self._sessions) >= MAX_RETAINED:
                     for old_pid, old in self._sessions.items():
                         with old.lock:
@@ -201,10 +230,27 @@ class PersonalTerminalSessions:
                 if set(args) != {"pid"}:
                     raise ValueError()
                 session.stop.set()
-                with session.lock:
-                    session.terminal.close()
-                del self._sessions[pid]
-                return _result(f"Terminated session {pid}")
+                confirmed = False
+                already_exited = False
+                exit_status = None
+                try:
+                    with session.lock:
+                        try:
+                            exit_status = session.terminal.poll()
+                            already_exited = exit_status is not None
+                            confirmed = already_exited or session.terminal.terminate_confirmed() is True
+                        finally:
+                            session.terminal.close()
+                except Exception:
+                    confirmed = False
+                finally:
+                    self._sessions.pop(pid, None)
+                if confirmed:
+                    return _result(f"Session {pid} already exited with code {exit_status}" if already_exited else
+                                   f"Terminated session {pid}; job observed empty")
+                return {"content": [{"type": "text", "text": "H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY"},
+                                    {"type": "text", "text": "HERMES_TERMINAL_TERMINATION_UNCONFIRMED"}],
+                        "isError": True}
             if session.overflow or session.failed:
                 raise ValueError()
             if name == "interact_with_process":
@@ -221,8 +267,7 @@ class PersonalTerminalSessions:
                 session.terminal.write(payload)
                 status = self._wait(session, timeout if wait else 0)
                 output = self._output(session, 0, 1000)
-                return _result(output or ("Process is running" if status is None else f"Exited with code {status}"),
-                               error=status is not None and status != 0)
+                return _output_result(output, status)
             if name == "read_process_output":
                 if set(args) - {"pid", "timeout_ms", "offset", "length", "verbose_timing"}:
                     raise ValueError()
@@ -233,8 +278,7 @@ class PersonalTerminalSessions:
                 wait = timeout if offset == 0 and session.cursor >= len(session.data) else 0
                 status = self._wait(session, wait)
                 output = self._output(session, offset, length)
-                return _result(output or ("Process is running" if status is None else f"Exited with code {status}"),
-                               error=status is not None and status != 0)
+                return _output_result(output, status)
             raise ValueError()
         except Exception:
             return _result("H454_PERSONAL_TERMINAL_DENIED", error=True)

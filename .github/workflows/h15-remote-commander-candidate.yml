@@ -8,6 +8,9 @@ on:
     branches: [main]
     paths:
       - scripts/h15_brc_apply_policy_patch.py
+      - scripts/h1063_personal_git_inspect.py
+      - scripts/h1063_personal_git_windows.ps1
+      - tests/test_h1063_personal_git_inspect.py
       - scripts/h454_terminal_supervisor.py
       - scripts/h454_terminal_supervisor.pl
       - tests/test_h454_terminal_supervisor.py
@@ -15,6 +18,18 @@ on:
       - deploy/h15/devtools/Dockerfile.vps
       - tests/test_h15_devtools_contract.py
       - scripts/h15_brc_sandbox_linux_e2e.mjs
+      - scripts/h454_linux_personal_dispatcher.mjs
+      - scripts/h454_linux_personal_service.py
+      - device_fabric/linux_personal_worker.py
+      - device_fabric/personal_session_settings.py
+      - tests/test_personal_session_settings.py
+      - tests/test_h1063_personal_settings_roundtrip.py
+      - device_fabric/linux_personal_runtime.py
+      - tests/test_linux_personal_worker.py
+      - tests/test_linux_personal_runtime.py
+      - tests/h454_personal_limits_linux_e2e.mjs
+      - tests/h454_personal_edit_linux_e2e.mjs
+      - tests/h1063_pinned_range_edit_e2e.mjs
       - tests/test_h15_brc_apply_policy_patch.py
       - scripts/h454_agent_no_auto_pair.py
       - scripts/h454_agent_no_auto_pair_e2e.mjs
@@ -102,6 +117,10 @@ on:
       - tests/test_h15_brc_transactional_upgrade.py
       - tests/test_h15_brc_upgrade_preflight.py
       - deploy/h15/hermes-workspaces.template.ts
+      - deploy/h15/hermes-support.template.ts
+      - deploy/h15/hermes-operations.template.ts
+      - scripts/h1063_operation_id_patch.py
+      - tests/test_h1063_operations.py
       - deploy/h15/workspace-registry.json
       - scripts/h15_brc_two_native_provision.mjs
       - scripts/h15_brc_two_native_oauth_mcp_e2e.mjs
@@ -204,8 +223,15 @@ on:
       - tests/test_h15_brc_transactional_upgrade.py
       - tests/test_h15_brc_upgrade_preflight.py
       - deploy/h15/hermes-workspaces.template.ts
+      - deploy/h15/hermes-support.template.ts
+      - deploy/h15/hermes-operations.template.ts
+      - scripts/h1063_operation_id_patch.py
+      - tests/test_h1063_operations.py
       - deploy/h15/workspace-registry.json
       - tests/test_h15_brc_workspace_gateway.py
+      - scripts/h1063_personal_git_inspect.py
+      - scripts/h1063_personal_git_windows.ps1
+      - tests/test_h1063_personal_git_inspect.py
       - scripts/h15_brc_harden_reconnect.py
       - scripts/h15_brc_reconnect_socket_e2e.mjs
       - scripts/h15_brc_harden_browser_csrf.py
@@ -223,6 +249,18 @@ on:
       - tests/test_h15_brc_owner_deploy.py
       - tests/test_h15_brc_zero_device_oauth_pilot.py
       - scripts/h15_brc_sandbox_linux_e2e.mjs
+      - scripts/h454_linux_personal_dispatcher.mjs
+      - scripts/h454_linux_personal_service.py
+      - device_fabric/linux_personal_worker.py
+      - device_fabric/personal_session_settings.py
+      - tests/test_personal_session_settings.py
+      - tests/test_h1063_personal_settings_roundtrip.py
+      - device_fabric/linux_personal_runtime.py
+      - tests/test_linux_personal_worker.py
+      - tests/test_linux_personal_runtime.py
+      - tests/h454_personal_limits_linux_e2e.mjs
+      - tests/h454_personal_edit_linux_e2e.mjs
+      - tests/h1063_pinned_range_edit_e2e.mjs
       - scripts/h15_brc_oci_relay_smoke.mjs
       - scripts/h15_brc_oci_receipt.py
       - scripts/h15_brc_offline_image_bundle.py
@@ -281,7 +319,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest -v tests.test_h15_workspace_router tests.test_h15_brc_workspace_gateway tests.test_h15_sandbox_projects tests.test_h15_brc_upgrade_preflight tests.test_h15_brc_transactional_upgrade tests.test_h15_brc_owner_artifact_stage tests.test_h15_brc_owner_handoff tests.test_h15_brc_native_read_gateway tests.test_h15_native_windows_relay_contract tests.test_h454_brc_native_three_tool_cutover tests.test_h454_native_brc_enrollment tests.test_windows_personal_commander_enrollment tests.test_h454_native_owner_pair tests.test_h454_native_pair_relay_patch tests.test_h454_native_three_read_route_patch tests.test_h454_native_brc_status tests.test_h454_native_brc_status_patch
+          python3 -m unittest -v tests.test_h15_workspace_router tests.test_h15_brc_workspace_gateway tests.test_personal_session_settings tests.test_h1063_personal_git_inspect tests.test_h15_sandbox_projects tests.test_h15_brc_upgrade_preflight tests.test_h15_brc_transactional_upgrade tests.test_h15_brc_owner_artifact_stage tests.test_h15_brc_owner_handoff tests.test_h15_brc_native_read_gateway tests.test_h15_native_windows_relay_contract tests.test_h454_brc_native_three_tool_cutover tests.test_h454_native_brc_enrollment tests.test_windows_personal_commander_enrollment tests.test_h454_native_owner_pair tests.test_h454_native_pair_relay_patch tests.test_h454_native_three_read_route_patch tests.test_h454_native_brc_status tests.test_h454_native_brc_status_patch
 
       - name: WSS relay watchdog failure and recovery contract
         run: node scripts/h454_wss_relay_watchdog_e2e.mjs
@@ -344,7 +382,7 @@ jobs:
           set -euo pipefail
           export PATH="$RUNNER_TEMP/brc-upstream/node_modules/.bin:$PATH"
           command -v tsc >/dev/null
-          python3 -m unittest -v tests.test_h15_brc_workspace_gateway
+          python3 -m unittest -v tests.test_h15_brc_workspace_gateway tests.test_h1063_operations tests.test_h1063_personal_settings_roundtrip
 
       - name: Test the already-paired Windows agent variant without activating it
         shell: bash
@@ -444,6 +482,12 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/brc-upstream" rev-parse HEAD)" = cbe511702dd0147650353c29ac6ab1decd8afda1
           echo "H15_WORKSPACE_MCP_PATCH=PASS" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Bind durable operation IDs to device calls
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v tests.test_h1063_operations
+          python3 -m scripts.h1063_operation_id_patch --source-dir "$RUNNER_TEMP/brc-upstream"
+
       - name: Add isolated original Windows read-only MCP route to pinned relay (offline candidate only)
         shell: bash
         run: |
@@ -496,6 +540,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m scripts.h15_brc_harden_reconnect \
+            --source-dir "$RUNNER_TEMP/brc-upstream"
+          python3 -m scripts.h1063_operation_id_patch --heartbeat \
             --source-dir "$RUNNER_TEMP/brc-upstream"
 
       - name: Apply exact-pinned owner browser CSRF origin guard
@@ -550,6 +596,11 @@ jobs:
           console.log('H454_COMPILED_NATIVE_TOOLSET_3=PASS');
           JS
           node "$GITHUB_WORKSPACE/scripts/h15_brc_observer_contract.mjs" "$RUNNER_TEMP/brc-upstream/packages/relay/dist/hermes-brc-observer.js"
+          node "$GITHUB_WORKSPACE/tests/h1063_pinned_range_edit_e2e.mjs" \
+            "$RUNNER_TEMP/brc-upstream/packages/agent/dist"
+          node "$GITHUB_WORKSPACE/scripts/h1063_relay_store_compatibility.mjs" \
+            "$RUNNER_TEMP/brc-upstream/packages/relay/dist/store/sqlite.js" \
+            "$RUNNER_TEMP/brc-upstream/packages/relay/dist/mcp/hermes-operations.js"
           node --input-type=module <<'JS'
           import { listApprovedWorkspaces, resolveApprovedWorkspace } from './packages/relay/dist/mcp/hermes-workspaces.js';
           const dev = { name: 'H15 Windows permanent sandbox', deviceId: 'h15-win-05be75515428', online: true, paused: false };
@@ -625,6 +676,24 @@ jobs:
             -v "$GITHUB_WORKSPACE/scripts/h15_brc_sandbox_linux_e2e.mjs:/e2e/run.mjs:ro" \
             -w /workspace \
             node:24-bookworm-slim node /e2e/run.mjs
+          docker run --rm --pull=never --network none --read-only \
+            --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 32 --memory 128m --cpus 1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=16m,mode=1777 \
+            --tmpfs /workspace:rw,nosuid,nodev,size=16m,mode=1777 \
+            --tmpfs /opt/commander:rw,nosuid,nodev,size=16m,mode=1777 \
+            -v "$GITHUB_WORKSPACE/scripts/h454_linux_personal_dispatcher.mjs:/e2e/adapter.mjs:ro" \
+            -v "$GITHUB_WORKSPACE/tests/h454_personal_limits_linux_e2e.mjs:/e2e/limits.mjs:ro" \
+            node:24-bookworm-slim node /e2e/limits.mjs
+          docker run --rm --pull=never --network none --read-only \
+            --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 256m --cpus 1 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=16m,mode=1777 \
+            --tmpfs /workspace:rw,nosuid,nodev,size=16m,mode=1777 \
+            -v "$RUNNER_TEMP/brc-upstream:/opt/commander/bundle:ro" \
+            -v "$GITHUB_WORKSPACE/scripts/h454_linux_personal_dispatcher.mjs:/e2e/adapter.mjs:ro" \
+            -v "$GITHUB_WORKSPACE/tests/h454_personal_edit_linux_e2e.mjs:/e2e/edit.mjs:ro" \
+            node:24-bookworm-slim node /e2e/edit.mjs
           echo "HERMES_BRC_LINUX_OS_SANDBOX=PASS (disposable CI only)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build real hardened BRC relay OCI image and test least-privilege deployment shape
@@ -1330,6 +1399,8 @@ jobs:
           packages/agent/src/core/tools/improved-process-tools.ts
           packages/agent/src/core/types.ts
           packages/agent/src/core/utils/files/binary.ts
+          packages/agent/src/core/utils/files/docx.ts
+          packages/agent/src/core/utils/files/excel.ts
           packages/agent/src/dispatcher.ts
           packages/relay/src/app.ts
           packages/relay/src/device-hub.ts

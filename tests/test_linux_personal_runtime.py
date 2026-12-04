@@ -13,16 +13,23 @@ class PersonalLinuxRuntimeTests(unittest.TestCase):
         self.options = dict(target='yfc-vps', device_id='device-fixture', bearer='bearer-fixture',
             project=str(base / 'project'), bundle=str(base / 'bundle'),
             expected_manifest=b'fixture', bundle_sha256='a' * 64, trust_release_sha='b' * 40,
+            release_sha='c' * 40,
             journal=base / 'state' / 'journal', websocket_connect=lambda *_a, **_k: None)
 
     def test_current_grant_verified_bundle_and_durable_claim_are_connected(self):
         trust, connector, replay = object(), object(), MagicMock()
+        settings=object()
+        factory=MagicMock(return_value=settings)
+        self.options['session_settings_factory']=factory
         replay.claim.return_value = True
         def serve(**kwargs):
             self.assertIs(kwargs['connector'], connector)
             self.assertIs(kwargs['is_active'](), True)
             self.assertIs(kwargs['verify_bundle'](), True)
             self.assertIs(kwargs['claim_call']('fixture-call'), True)
+            self.assertEqual(kwargs['config_release_sha'], 'c' * 40)
+            self.assertEqual(kwargs['config_bundle_sha256'], 'a' * 64)
+            self.assertIs(kwargs['session_settings_factory'](),settings)
             return 'idle_timeout'
         with patch.object(runtime.private, 'load_private_relay', return_value=trust), \
              patch.object(runtime.private, 'private_websocket_connector', return_value=connector), \
@@ -32,10 +39,18 @@ class PersonalLinuxRuntimeTests(unittest.TestCase):
              patch.object(runtime.linux_personal_worker, 'serve_once', side_effect=serve):
             self.assertEqual(runtime.run_once(**self.options), 'idle_timeout')
         replay.claim.assert_called_once_with('fixture-call')
+        factory.assert_called_once_with(replay.contains,replay.claim)
         replay.close.assert_called_once_with()
 
     def test_project_cannot_contain_replay_journal(self):
         self.options['journal'] = Path(self.options['project']) / 'journal'
+        with patch.object(runtime.private, 'load_private_relay') as load:
+            with self.assertRaises(runtime.PersonalLinuxRuntimeDenied):
+                runtime.run_once(**self.options)
+        load.assert_not_called()
+
+    def test_invalid_configured_release_is_rejected_before_runtime_setup(self):
+        self.options['release_sha'] = 'not-a-sha'
         with patch.object(runtime.private, 'load_private_relay') as load:
             with self.assertRaises(runtime.PersonalLinuxRuntimeDenied):
                 runtime.run_once(**self.options)

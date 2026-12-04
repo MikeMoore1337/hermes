@@ -16,6 +16,18 @@ from scripts import h15_native_windows_outbound as outbound
 
 
 class PersonalReplayTests(unittest.TestCase):
+    def test_contains_checks_existing_claim_without_creating_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            ledger=replay.PersonalReplay(root,create=True)
+            before=ledger.path.stat().st_size
+            self.assertFalse(ledger.contains('marker'))
+            self.assertEqual(ledger.path.stat().st_size,before)
+            self.assertTrue(ledger.claim('marker'))
+            reopened=replay.PersonalReplay(root)
+            self.assertTrue(reopened.contains('marker'))
+            self.assertFalse(reopened.claim('marker'))
+
     def test_transport_never_dispatches_a_claimed_or_failed_request(self):
         message = {"type": "call", "id": "request-one", "tool": "native_file_stat",
                    "args": {"project": "hermes", "relative": "README.md"}}
