@@ -31,7 +31,7 @@ AddReg = LabRegistry
 HKR,Parameters,LabVolumeGuid,0x00000000,"@KERNEL_VOLUME_GUID@"
 HKR,"Parameters\Instances",DefaultInstance,0x00000000,"HermesHardlinkLab Instance"
 HKR,"Parameters\Instances\HermesHardlinkLab Instance",Altitude,0x00000000,"@LAB_ALTITUDE@"
-HKR,"Parameters\Instances\HermesHardlinkLab Instance",Flags,0x00010001,1
+HKR,"Parameters\Instances\HermesHardlinkLab Instance",Flags,0x00010001,0
 
 [DriverFiles]
 HermesHardlinkLab.sys

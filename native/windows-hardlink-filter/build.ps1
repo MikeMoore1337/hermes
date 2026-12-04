@@ -26,15 +26,18 @@ foreach ($required in @($compiler, $linker, "$kernelInclude\fltKernel.h", "$kern
 $common = @('/nologo', '/TC', '/std:c11', '/O2', '/W4', '/WX', '/external:W0',
     "/external:I$compilerInclude", "/external:I$kitInclude\shared", "/external:I$kitInclude\ucrt")
 $driverObj = Join-Path $out 'hardlink_filter.obj'
+$guardObj = Join-Path $out 'project_guard.obj'
 $driverImage = Join-Path $out 'HermesHardlinkLab.sys'
 $driverFlags = @('/kernel', '/GS', '/Zl', '/D_AMD64_', '/DNTDDI_VERSION=0x0A000010',
-    '/D_WIN32_WINNT=0x0A00', "/external:I$kernelInclude", '/c', "/Fo$driverObj")
-& $compiler @common @driverFlags (Join-Path $PSScriptRoot 'hardlink_filter.c')
+    '/D_WIN32_WINNT=0x0A00', "/external:I$kernelInclude", '/c')
+& $compiler @common @driverFlags "/Fo$driverObj" (Join-Path $PSScriptRoot 'hardlink_filter.c')
 if ($LASTEXITCODE -ne 0) { throw 'Minifilter compilation failed' }
+& $compiler @common @driverFlags "/Fo$guardObj" (Join-Path $PSScriptRoot 'project_guard.c')
+if ($LASTEXITCODE -ne 0) { throw 'Project guard compilation failed' }
 
 $driverLink = @('/NOLOGO', '/MACHINE:X64', '/DRIVER', '/SUBSYSTEM:NATIVE', '/ENTRY:GsDriverEntry',
     '/NODEFAULTLIB', '/BREPRO', '/DYNAMICBASE', '/NXCOMPAT', '/INTEGRITYCHECK',
-    "/OUT:$driverImage", "/LIBPATH:$kernelLib", $driverObj, 'FltMgr.lib', 'ntoskrnl.lib',
+    "/OUT:$driverImage", "/LIBPATH:$kernelLib", $driverObj, $guardObj, 'FltMgr.lib', 'ntoskrnl.lib',
     'BufferOverflowFastFailK.lib')
 & $linker @driverLink
 if ($LASTEXITCODE -ne 0) { throw 'Minifilter link failed' }

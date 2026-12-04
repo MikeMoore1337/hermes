@@ -35,6 +35,7 @@ on:
       - device_fabric/windows_personal_commander_pipe.py
       - device_fabric/windows_personal_appcontainer_pipe.py
       - device_fabric/windows_personal_psec_terminal.py
+      - device_fabric/windows_personal_project_guard.py
       - device_fabric/windows_personal_project_scan.py
       - device_fabric/windows_personal_yfc_psec.py
       - device_fabric/windows_personal_yfc_runner.py

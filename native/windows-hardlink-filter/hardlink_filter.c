@@ -1,5 +1,6 @@
 #include <fltKernel.h>
 #include "hardlink_policy.h"
+#include "project_guard.h"
 
 C_ASSERT(FileLinkInformation == HERMES_FILE_LINK_INFORMATION);
 C_ASSERT(FileLinkInformationBypassAccessCheck == HERMES_FILE_LINK_INFORMATION_BYPASS_ACCESS_CHECK);
@@ -69,6 +70,9 @@ ReadLabVolume(_In_ PUNICODE_STRING registryPath)
     }
     status = ZwQueryValueKey(key, &valueName,
         KeyValuePartialInformation, &result, sizeof(result), &required);
+    if (NT_SUCCESS(status)) {
+        status = HermesReadProjects(key);
+    }
     ZwClose(key);
     if (!NT_SUCCESS(status)) {
         return status;
@@ -96,9 +100,10 @@ AttachLabVolume(_In_ PCFLT_RELATED_OBJECTS objects, _In_ FLT_INSTANCE_SETUP_FLAG
     UNICODE_STRING volumeName = {0, sizeof(nameBuffer), nameBuffer};
     NTSTATUS status;
 
-    if ((flags & FLTFL_INSTANCE_SETUP_MANUAL_ATTACHMENT) == 0 ||
-        (flags & (FLTFL_INSTANCE_SETUP_AUTOMATIC_ATTACHMENT |
-                  FLTFL_INSTANCE_SETUP_DETACHED_VOLUME)) != 0 ||
+    const BOOLEAN guarded = HermesProjectsConfigured();
+    const FLT_INSTANCE_SETUP_FLAGS required = guarded ?
+        FLTFL_INSTANCE_SETUP_NEWLY_MOUNTED_VOLUME : FLTFL_INSTANCE_SETUP_MANUAL_ATTACHMENT;
+    if ((flags & required) == 0 || (flags & FLTFL_INSTANCE_SETUP_DETACHED_VOLUME) != 0 ||
         deviceType != FILE_DEVICE_DISK_FILE_SYSTEM || fileSystem != FLT_FSTYPE_NTFS) {
         return STATUS_FLT_DO_NOT_ATTACH;
     }
@@ -106,19 +111,12 @@ AttachLabVolume(_In_ PCFLT_RELATED_OBJECTS objects, _In_ FLT_INSTANCE_SETUP_FLAG
     if (!NT_SUCCESS(status) || !RtlEqualUnicodeString(&LabVolume, &volumeName, TRUE)) {
         return STATUS_FLT_DO_NOT_ATTACH;
     }
-    return STATUS_SUCCESS;
+    return (!guarded || HermesStartProjectInstance()) ? STATUS_SUCCESS : STATUS_FLT_DO_NOT_ATTACH;
 }
 
 static FLT_PREOP_CALLBACK_STATUS
-CheckSetInformation(_Inout_ PFLT_CALLBACK_DATA data, _In_ PCFLT_RELATED_OBJECTS objects,
-    _Flt_CompletionContext_Outptr_ PVOID *completionContext)
+Deny(_Inout_ PFLT_CALLBACK_DATA data)
 {
-    UNREFERENCED_PARAMETER(objects);
-    *completionContext = NULL;
-
-    if (!HermesBlocksFileInformation(data->Iopb->Parameters.SetFileInformation.FileInformationClass)) {
-        return FLT_PREOP_SUCCESS_NO_CALLBACK;
-    }
     if (FLT_IS_FASTIO_OPERATION(data)) {
         return FLT_PREOP_DISALLOW_FASTIO;
     }
@@ -127,25 +125,110 @@ CheckSetInformation(_Inout_ PFLT_CALLBACK_DATA data, _In_ PCFLT_RELATED_OBJECTS 
     return FLT_PREOP_COMPLETE;
 }
 
+static FLT_PREOP_CALLBACK_STATUS
+CheckSetInformation(_Inout_ PFLT_CALLBACK_DATA data, _In_ PCFLT_RELATED_OBJECTS objects,
+    _Flt_CompletionContext_Outptr_ PVOID *completionContext)
+{
+    const FILE_INFORMATION_CLASS type = data->Iopb->Parameters.SetFileInformation.FileInformationClass;
+    *completionContext = NULL;
+    if (HermesBlocksFileInformation(type)) {
+        return Deny(data);
+    }
+    if (!HermesProjectsConfigured()) {
+        return FLT_PREOP_SUCCESS_NO_CALLBACK;
+    }
+    switch (type) {
+    case FileRenameInformation:
+    case FileRenameInformationBypassAccessCheck:
+    case FileRenameInformationEx:
+    case FileRenameInformationExBypassAccessCheck:
+        if (FLT_IS_FASTIO_OPERATION(data) || !HermesAllowsRename(data, objects)) {
+            return Deny(data);
+        }
+        break;
+    case FileDispositionInformation:
+    case FileDispositionInformationEx:
+        if (!HermesAllowsBoundaryRemoval(data)) {
+            return Deny(data);
+        }
+        break;
+    case FileShortNameInformation:
+        return Deny(data);
+    default:
+        break;
+    }
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+static FLT_PREOP_CALLBACK_STATUS
+CheckCreate(_Inout_ PFLT_CALLBACK_DATA data, _In_ PCFLT_RELATED_OBJECTS objects,
+    _Flt_CompletionContext_Outptr_ PVOID *completionContext)
+{
+    UNREFERENCED_PARAMETER(objects);
+    *completionContext = NULL;
+    if (HermesProjectsConfigured()) {
+        if (HermesDeniesRevokedOpen(data) ||
+            ((data->Iopb->Parameters.Create.Options & FILE_DELETE_ON_CLOSE) != 0 &&
+             !HermesAllowsBoundaryRemoval(data))) {
+            return Deny(data);
+        }
+    }
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+static FLT_PREOP_CALLBACK_STATUS
+CheckReparse(_Inout_ PFLT_CALLBACK_DATA data, _In_ PCFLT_RELATED_OBJECTS objects,
+    _Flt_CompletionContext_Outptr_ PVOID *completionContext)
+{
+    UNREFERENCED_PARAMETER(objects);
+    *completionContext = NULL;
+    if (HermesProjectsConfigured() && data->Iopb->MinorFunction == IRP_MN_USER_FS_REQUEST) {
+        switch (data->Iopb->Parameters.FileSystemControl.Common.FsControlCode) {
+        case FSCTL_SET_REPARSE_POINT:
+        case FSCTL_SET_REPARSE_POINT_EX:
+        case FSCTL_DELETE_REPARSE_POINT:
+            return Deny(data);
+        default:
+            break;
+        }
+    }
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+static VOID
+InstanceStopping(_In_ PCFLT_RELATED_OBJECTS objects, _In_ FLT_INSTANCE_TEARDOWN_FLAGS flags)
+{
+    UNREFERENCED_PARAMETER(objects);
+    UNREFERENCED_PARAMETER(flags);
+    HermesRevokeProjects();
+}
+
 static NTSTATUS
 UnloadLabFilter(_In_ FLT_FILTER_UNLOAD_FLAGS flags)
 {
-    UNREFERENCED_PARAMETER(flags);
+    if (!HermesBeginUnload((flags & FLTFL_FILTER_UNLOAD_MANDATORY) != 0)) {
+        return STATUS_FLT_DO_NOT_DETACH;
+    }
+    HermesCloseProjectPort();
     FltUnregisterFilter(Filter);
     return STATUS_SUCCESS;
 }
 
 static const FLT_OPERATION_REGISTRATION Operations[] = {
+    { IRP_MJ_CREATE, 0, CheckCreate, NULL },
     { IRP_MJ_SET_INFORMATION, 0, CheckSetInformation, NULL },
+    { IRP_MJ_FILE_SYSTEM_CONTROL, 0, CheckReparse, NULL },
     { IRP_MJ_OPERATION_END }
 };
 
 static const FLT_REGISTRATION Registration = {
     .Size = sizeof(FLT_REGISTRATION),
     .Version = FLT_REGISTRATION_VERSION,
+    .Flags = FLTFL_REGISTRATION_DO_NOT_SUPPORT_SERVICE_STOP,
     .OperationRegistration = Operations,
     .FilterUnloadCallback = UnloadLabFilter,
     .InstanceSetupCallback = AttachLabVolume,
+    .InstanceTeardownStartCallback = InstanceStopping,
 };
 
 NTSTATUS
@@ -168,8 +251,14 @@ DriverEntry(_In_ PDRIVER_OBJECT driver, _In_ PUNICODE_STRING registryPath)
     if (!NT_SUCCESS(status)) {
         return status;
     }
+    status = HermesOpenProjectPort(Filter, &LabVolume);
+    if (!NT_SUCCESS(status)) {
+        FltUnregisterFilter(Filter);
+        return status;
+    }
     status = FltStartFiltering(Filter);
     if (!NT_SUCCESS(status)) {
+        HermesCloseProjectPort();
         FltUnregisterFilter(Filter);
     }
     return status;

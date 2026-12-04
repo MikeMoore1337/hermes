@@ -1,18 +1,39 @@
 # Windows hardlink filter lab
 
-This x64 minifilter prototype is for a disposable Windows VM with two extra
-NTFS volumes. It registers only a pre-operation handler for
-`IRP_MJ_SET_INFORMATION`. The handler rejects the four hardlink-creation
-information classes before NTFS processes them. It handles fast I/O by asking
-Filter Manager to retry as an IRP. Ordinary create, write, rename, and delete
-requests pass through. [Microsoft FILE_INFORMATION_CLASS reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class)
+The x64 minifilter rejects the four hardlink-creation information classes on
+the selected NTFS volume. When project protection is configured it also
+mediates renames, removal of project boundaries, and reparse-point changes.
+Ordinary files can be created, updated, deleted, and moved within an admitted
+project. [Microsoft FILE_INFORMATION_CLASS reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class)
 
-The demand-start driver accepts manual attachment only to one local NTFS
-volume. Its exact kernel volume GUID comes from the service's
-`Parameters\LabVolumeGuid` registry value. An absent or invalid value prevents
-registration. Driver initialization requires Windows build 26100 or later.
-The INF template disables automatic attachment. It has no
-default volume or altitude.
+The configured kernel volume GUID comes from `Parameters\LabVolumeGuid`.
+Driver initialization requires Windows build 26100 or later. A configuration
+with just a volume GUID uses the original manual-attachment lab mode.
+
+## Protected project terminals
+
+The project mode uses `Parameters\GuardedRoots` (REG_MULTI_SZ of exact,
+normalized volume-relative roots) and `Parameters\GuardOwnerSid` (the binary
+SID of the dedicated worker's trusted Windows account). It attaches when the
+selected local NTFS volume is newly mounted. The terminal checks the driver's
+volume and full root list before scanning. The writable scope is the approved
+projects. Each top-level `.artifacts` is excluded by both PSEC and the filter.
+
+The driver freezes project renames before initial admission so an existing
+linked file cannot move between directories during the scan. Admission requires
+a complete scan with single-link files and regular directories. Afterward the
+filter keeps project roots and their ancestors in place, bars renames across
+project boundaries, and blocks new links and reparse-point changes on the
+volume. Paths lacking a resolvable boundary are refused for the relevant
+namespace operation.
+
+The broker holds its lease from before the scan until its Windows Job is empty.
+An unload request revokes readiness and defers the unload while leases exist.
+On revocation or loss of the port, the broker terminates the job and waits for
+its active process count to reach zero. A disconnect without an acknowledged
+empty job keeps the guard closed to admission and prevents a voluntary unload.
+A remount after teardown stays quarantined until the filter is reloaded and a
+fresh scan succeeds. The configured owner and kernel are trusted.
 
 ## Build
 
@@ -48,16 +69,13 @@ binaries outside the checkout. [Microsoft WDK download and NuGet instructions](h
 4. Record the guest build, driver digest, load and attachment results, and
    test output. Unload the test instance before discarding the VM.
 
-## Stage 2B release boundary
+For project mode, seed the fixtures in `verify_projects.py` before mounting the
+guarded volume with the loaded driver. Run it with the lab's guarded project,
+outside fixture path, and lab marker directory. The script exercises admission,
+within-project and cross-boundary moves, a PSEC terminal, and job termination
+when the filter revokes the lease.
 
-This prototype prevents creation of new hardlinks through the intercepted
-requests on the guarded volume. It does not neutralize hardlinks already on a
-volume, prevent importing an existing multiply linked object by rename, or
-enforce that a running Hermes process stops on filter loss. An empty volume
-lets the lab isolate this first kernel enforcement check.
-
-The original Windows project tree has no verified kernel boundary yet.
-Terminal release still requires a design and tests for existing objects,
-namespace changes, attachment lifetime, descendant processes, and positive
-Hermes terminal operations using original project files. Lab package
-compilation and CI cannot satisfy those gates on their own.
+Stage 2B deployment requires the approved original volume to start under the
+guard, the signed driver and worker to use the same normalized scope, and
+ordinary operations to pass on the owner's devices. The lab installs its
+short-lived trust and test-signed package only inside the disposable VM.

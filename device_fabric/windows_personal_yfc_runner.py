@@ -91,10 +91,13 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             unseal_options = {'decrypt': decrypt} if decrypt is not None else {}
             config.unseal(candidate, owner_sid=current_sid(), ca=ca,
                           bundle_sha256=candidate.bundle_sha256, **unseal_options)
-        def terminal(command_value: str | None):
+        def terminal(command_value: str | None, *, guarded: bool = False):
             options = {'project_roots': roots} if candidate.profile == 'owner-projects' else {}
+            if guarded:
+                options['protect_originals'] = True
+            writable = roots[1:] if guarded else (str(state), *roots[1:])
             return YfcDevPsecTerminal(roots[0], command=command_value,
-                writable=(str(state), *roots[1:]), readonly=(str(release), str(GIT_ROOT)), **options)
+                writable=writable, readonly=(str(release), str(GIT_ROOT)), **options)
         probe = terminal("exit /b 0")
         deadline = time.monotonic() + 10
         while probe.poll() is None and time.monotonic() < deadline:
@@ -122,7 +125,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             except Exception:
                 return False
         broker = PersonalTerminalSessions(1, roots[0],
-            factory=lambda _sid, _root, command: terminal(command))
+            factory=lambda _sid, _root, command: terminal(command, guarded=True))
         private = base / 'worker-private'
         def read_config():
             # Lazy import avoids an entry -> runner -> entry import cycle.

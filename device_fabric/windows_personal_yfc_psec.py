@@ -1,8 +1,4 @@
-"""Owner-selected YFC dev PSEC scope; no enrollment or activation.
-
-The scan is a point-in-time preflight. It does not lock the project tree or
-prevent another host process from introducing a hardlink afterward.
-"""
+"""PSEC scope for the owner-selected adapter and guarded original-project terminals."""
 from __future__ import annotations
 
 import os
@@ -12,6 +8,7 @@ import re
 import stat
 
 from device_fabric.windows_personal_project_scan import scan
+from device_fabric.windows_personal_project_guard import ProjectGuard
 from device_fabric.windows_personal_psec_terminal import SyntheticPsecTerminal
 
 YFC_DEV = Path(r"D:\Pet-projects\yfc-dev")
@@ -66,19 +63,20 @@ def _real_directory(path: Path) -> None:
 class YfcDevPsecTerminal(SyntheticPsecTerminal):
     """Limit PSEC paths to YFC dev and dedicated personal runtime folders.
 
-    The caller must independently verify the exact runtime bundle and its owner
-    before launch. A metadata scan alone does not establish ongoing isolation.
+    The caller verifies the exact runtime bundle and its owner before launch.
+    Interactive commands hold a project lease across the scan and process job.
     """
 
     def __init__(self, root: str, *, command: str | None = None,
                  writable: tuple[str, ...] = (), readonly: tuple[str, ...] = (),
-                 project_roots: tuple[str, ...] | None = None):
+                 project_roots: tuple[str, ...] | None = None, protect_originals: bool = False):
+        self._protect_originals = protect_originals
         if project_roots is None:
             self._project_roots = (str(YFC_DEV),)
         else:
             from device_fabric.windows_personal_commander_config import roots_for
             self._project_roots = roots_for('owner-projects', roots=project_roots)
-        self._denied_paths = (() if project_roots is None else
+        self._denied_paths = (() if project_roots is None and not protect_originals else
                               tuple(str(Path(value) / '.artifacts') for value in self._project_roots))
         translated = _single_file_delete(command, root)
         if translated == command:
@@ -87,6 +85,8 @@ class YfcDevPsecTerminal(SyntheticPsecTerminal):
                 if translated != command:
                     break
         options = {'denied': self._denied_paths} if self._denied_paths else {}
+        if protect_originals:
+            options['project_guard'] = ProjectGuard(self._project_roots)
         super().__init__(root, command=translated,
                          writable=writable, readonly=readonly, **options)
 
@@ -116,10 +116,13 @@ class YfcDevPsecTerminal(SyntheticPsecTerminal):
         state = base / "adapter-state"
         release = base / "release"
         roots = getattr(self, '_project_roots', (str(YFC_DEV),))
+        guarded = getattr(self, '_protect_originals', False)
+        expected_writes = roots[1:] if guarded else (str(state), *roots[1:])
         if (os.path.normcase(root) != os.path.normcase(roots[0])
-            or writable != (str(state), *roots[1:]) or readonly != (str(release), str(GIT_ROOT))):
+            or writable != expected_writes or readonly != (str(release), str(GIT_ROOT))):
             raise ValueError()
-        for path in (*(Path(value) for value in roots), state, release, GIT_ROOT):
+        for path in (*(Path(value) for value in roots), *(Path(value) for value in writable),
+                     release, GIT_ROOT):
             _real_directory(path)
         denied = getattr(self, '_denied_paths', ())
         snapshots = tuple(scan(Path(value), excluded=(Path(value) / '.artifacts',)) if denied

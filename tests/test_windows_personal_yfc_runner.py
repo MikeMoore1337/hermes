@@ -58,11 +58,11 @@ if os.name == "nt":
             self.args['claim_exists']=exists
             settings=object()
             class Process:
-                def __init__(self, _root, *, command, writable, readonly):
+                def __init__(self, _root, *, command, writable, readonly, protect_originals=False):
                     self.command = command
                     self._closed = False
                     self._environment = self._job = object()
-                    calls.append((command, writable, readonly))
+                    calls.append((command, writable, readonly, protect_originals))
                 def poll(self): return 0 if self.command == "exit /b 0" else None
                 def close(self): self._closed = True
             def serve(_raw, **kwargs):
@@ -75,6 +75,8 @@ if os.name == "nt":
                 self.assertIsNotNone(kwargs["import_broker"])
                 self.assertIsNone(kwargs["vps_broker"])
                 self.assertIs(kwargs['session_settings_factory'](),settings)
+                session = kwargs["terminal_broker"]._factory(1, str(runner.YFC_DEV), "echo guarded")
+                session.close()
                 kwargs["import_broker"].close()
                 kwargs["terminal_broker"].close()
                 return "synthetic"
@@ -86,9 +88,11 @@ if os.name == "nt":
                 self.assertEqual(runner.run(self.raw, **self.args), "synthetic")
             make_settings.assert_called_once_with(private.resolve(),DEVICE,
                 marker_exists=exists,marker_claim=self.args['claim_call'])
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 3)
             self.assertEqual(calls[0][0], "exit /b 0")
             self.assertIn("--preserve-symlinks", calls[1][0])
+            self.assertEqual(calls[2][1], ())
+            self.assertTrue(calls[2][3])
 
         def test_legacy_profile_is_rejected_before_starting_any_process(self):
             raw = config.prepare_config(self.paired, owner_sid=SID, release_sha="d" * 40,
