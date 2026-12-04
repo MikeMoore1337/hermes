@@ -2,8 +2,8 @@ import React,{useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {Activity,ArrowUpRight,Check,Clipboard,ExternalLink,FolderGit2,
   GitBranch,HardDrive,LockKeyhole,Monitor,RefreshCw,Search,Server,ShieldCheck,
   ShieldAlert,Workflow} from "lucide-react";
-import {commanderDevices,commanderProjects,parseBrcObservation,
-  parseBrcSourceCheck,projectSandboxRoot} from "./commander-model.js";
+import {commanderDevices,commanderProjects,operationLabels,parseBrcObservation,
+  parseBrcSourceCheck,personalSettingLabels,projectSandboxRoot} from "./commander-model.js";
 import "./commander.css";
 
 // This is an Orbit 3.0 module, not a second standalone application.
@@ -69,6 +69,36 @@ function SectionHead({number,title,sub,children}){
    <h2>{title}</h2>{sub&&<p>{sub}</p>}</div>{children}
  </div>;
 }
+function PersonalActivity({devices,now}){
+ return <section className="oc-panel oc-personal-activity" aria-labelledby="brc-personal-title">
+  <div className="oc-section-head"><h2 id="brc-personal-title">Операции и настройки</h2></div>
+  {devices.map(device=>{
+   const stamp=device.worker_settings_observed_at_ms;
+   const fresh=stamp!==null&&now-stamp<=300000;
+   const settings=device.settings.filter(setting=>fresh||!setting.applies_after_reconnect);
+   return <details key={device.name}>
+    <summary>{device.name}</summary>
+    <h3>Лимиты</h3>
+    {fresh&&<p>Настройки агента получены <time dateTime={new Date(stamp).toISOString()}>
+     {new Date(stamp).toLocaleString("ru-RU")}</time></p>}
+    {settings.length>0&&<dl>{settings.map(setting=><div key={setting.key}>
+     <dt>{personalSettingLabels[setting.key]}</dt>
+     <dd>Сохранено {setting.configured_value} · Действует {setting.active_value??"—"}
+      {setting.applies_after_reconnect&&setting.active_value!==null&&setting.active_value!==setting.configured_value
+       ? " · Применится после переподключения" : ""}</dd>
+    </div>)}</dl>}
+    {!fresh&&<p>Свежих настроек агента нет. Получите их через <code>get_config</code>.</p>}
+    <h3>Последние восстановимые операции</h3>
+    {device.operations?.length ? <ul>{device.operations.map((operation,i)=><li key={i}>
+      <code>{operation.tool??"Вызов"}</code>
+      <span>{operationLabels[operation.state]}</span>
+      <time dateTime={new Date(operation.updated_at_ms).toISOString()}>
+       {new Date(operation.updated_at_ms).toLocaleString("ru-RU")}</time>
+     </li>)}</ul> : <p>{device.operations===null?"Журнал недоступен":"За последние сутки операций нет."}</p>}
+   </details>;
+  })}
+ </section>;
+}
 export default function HermesCommander(){
  const [selected,setSelected]=useState("hermes");
  const [query,setQuery]=useState("");
@@ -130,8 +160,10 @@ export default function HermesCommander(){
   return()=>{active=false;clearTimeout(timeout);controller.abort();};
  },[refreshEpoch]);
 
- const state=live?.status;
- const online=live?.devices.filter(d=>d.status==="online").length;
+ const personal=live?.personal_devices??[];
+ const devices=live?[...live.devices,...personal]:[];
+ const online=devices.filter(d=>d.status==="online").length;
+ const state=online&&online===devices.length?"online":online?"partial":"unavailable";
  const reachable=live?.workspaces.filter(w=>w.state==="reachable_not_git_verified").length;
  const deviceState=live?.schema===2?live.devices.find(d=>d.name===current.deviceName)?.status:live?.devices[0]?.status;
  const selectedState=live?deviceState:undefined;
@@ -157,8 +189,9 @@ export default function HermesCommander(){
    const checked=parseBrcSourceCheck(value);
    if(!checked)throw Error("Некорректный ответ источника.");
    const number=checked.devices.filter(d=>d.status==="online").length;
+   const presence=checked.devices.length?". Устройств онлайн "+number+"/"+checked.devices.length:"";
    setSourceResult("Источник: проверенный снимок "+checked.snapshot_age_seconds+
-    " с назад; устройств онлайн "+number+"/"+checked.devices.length+". Relay, OAuth, команды и Git не проверялись.");
+    " с назад"+presence+". Relay, OAuth, команды и Git не проверялись.");
   }catch(error){
    const messages=["Требуется авторизация через GitHub.","Снимок недоступен или устарел.",
     "Некорректный ответ источника."];
@@ -206,7 +239,7 @@ export default function HermesCommander(){
      {state==="online"?"Hermes BRC · подключён":
       state==="partial"?"Hermes BRC · частичное подключение":"Hermes BRC · статус недоступен"}</strong>
      <small id="brc-time">{live?formatTime(live.observed_at):"Нет проверенного снимка"}</small></div>
-   <div><span>УСТРОЙСТВА НА СВЯЗИ</span><strong id="brc-device-count">{live?online+"/"+live.devices.length:"—"}</strong>
+   <div><span>УСТРОЙСТВА НА СВЯЗИ</span><strong id="brc-device-count">{live?online+"/"+devices.length:"—"}</strong>
     <small>Присутствие не подтверждает работу инструментов</small></div>
    <div><span>{forkView?"ПРОЕКТЫ В РЕЕСТРЕ":"ПРОЕКТЫ В SANDBOX"}</span><strong id="brc-project-count">{live?reachable+"/"+live.workspaces.length:"—"}</strong>
     <small>Git и полномочия не проверены</small></div>
@@ -276,11 +309,13 @@ export default function HermesCommander(){
     </SectionHead>
     <ul id="brc-devices" className="oc-devices" aria-label="Статусы устройств">
      {!live?<li className="oc-empty">Свежие данные устройств недоступны</li>:
-      live.devices.map((d,i)=>{
-       const Icon=live.schema===1&&i===0?Monitor:Server;
+      !devices.length?<li className="oc-empty">В снимке нет устройств</li>:
+      devices.map((d,i)=>{
+       const Icon=(live.schema===1&&i===0)||d.name==="H454 Windows personal Commander"?Monitor:Server;
        const age=d.last_seen_age_seconds+Math.max(0,Math.floor((now-Date.parse(live.observed_at))/1000));
        return <li key={d.name}><span className="oc-device-icon"><Icon size={18} aria-hidden="true"/></span>
-        <div><strong>{d.name}</strong><small>Последний сигнал: ~{age} с назад (по снимку)</small></div>
+        <div><strong>{d.name}</strong><small>Последний сигнал: ~{age} с назад (по снимку)</small>
+         {Object.hasOwn(d,"agent_version")&&<small>Версия агента: {d.agent_version??"Нет данных"}</small>}</div>
         <Status status={d.status}/></li>;
       })}
     </ul>
@@ -297,6 +332,7 @@ export default function HermesCommander(){
     <p id="brc-source-result" className="oc-diagnostic" role="status">{sourceResult}</p>
    </section>
   </div>
+  {personal.length>0&&<PersonalActivity devices={personal} now={now}/>}
   <footer className="oc-footer">
    <span>Online не подтверждает выполнение команд или права на файловую систему.</span>
    <div><a href={issue} target="_blank" rel="noopener noreferrer">Контракт BRC <ExternalLink size={14}/></a>

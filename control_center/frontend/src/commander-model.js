@@ -28,6 +28,63 @@ const projectByRepo=new Map(commanderProjects.map(p=>[p.repo,p]));
 const label=/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$/;
 const projectName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const branchName=/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+const personalNames=new Set(["H454 Windows personal Commander","H454 Hermes VPS personal Commander",
+ "H454 YFC VPS personal Commander"]);
+const personalFields=["name","status","last_seen_age_seconds","agent_version","worker_settings_observed_at_ms",
+ "settings","operations"];
+const observationFields=["schema","source","observed_at","status","execution_verified","native_host_access",
+ "onboarding_enabled","devices","workspaces"];
+export const personalSettingLabels=Object.freeze({
+ max_calls_per_connection:"Вызовы за соединение",idle_receive_timeout_seconds:"Ожидание ввода, с",
+ max_tool_result_bytes:"Ответ инструмента, байт",max_tool_request_bytes:"Аргументы инструмента, байт",
+ max_terminal_sessions:"Сеансы терминала",max_running_recoverable_calls:"Одновременные восстановимые вызовы"
+});
+const settingsBounds={max_calls_per_connection:[1,64],idle_receive_timeout_seconds:[5,50],
+ max_tool_result_bytes:[8192,1048576],max_tool_request_bytes:[8192,1048576],max_terminal_sessions:[1,8],
+ max_running_recoverable_calls:[1,4]};
+const relaySetting="max_running_recoverable_calls";
+export const operationLabels=Object.freeze({waiting:"Ожидает",running:"Запуск запрошен",success:"Завершена",
+ error:"Ошибка",unknown:"Результат неизвестен",cancelled:"Отменена",not_started:"Не запущена"});
+const integer=(value,min,max)=>Number.isSafeInteger(value)&&value>=min&&value<=max;
+function personalSettings(device,observed){
+ if(!Array.isArray(device.settings)||device.settings.length>6)return false;
+ const seen=new Set();
+ for(const setting of device.settings){
+  if(!exact(setting,["key","min","max","revision","configured_value","active_value","applies_after_reconnect"])||
+      typeof setting.key!=="string"||!Object.hasOwn(settingsBounds,setting.key)||seen.has(setting.key))return false;
+  const [min,max]=settingsBounds[setting.key];
+  const relay=setting.key===relaySetting;
+  if(setting.min!==min||setting.max!==max||!integer(setting.revision,0,Number.MAX_SAFE_INTEGER)||
+     !integer(setting.configured_value,min,max)||
+     (setting.active_value!==null&&!integer(setting.active_value,min,max))||
+     setting.applies_after_reconnect!==!relay||
+     (relay&&setting.active_value!==setting.configured_value)||
+     (setting.key==="max_terminal_sessions"&&device.name!=="H454 Windows personal Commander"))return false;
+  seen.add(setting.key);
+ }
+ const worker=device.settings.some(setting=>setting.applies_after_reconnect);
+ return worker?integer(device.worker_settings_observed_at_ms,observed-300000,observed):
+  device.worker_settings_observed_at_ms===null;
+}
+function personalDevices(records,observed,age){
+ if(!Array.isArray(records)||!integer(records.length,1,3))return false;
+ const names=new Set();
+ for(const d of records){
+  if(!exact(d,personalFields)||!personalNames.has(d.name)||names.has(d.name)||!states.has(d.status)||
+     !integer(d.last_seen_age_seconds,0,86400)||(d.status==="online"&&d.last_seen_age_seconds+age>300)||
+     (d.agent_version!==null&&(d.status!=="online"||typeof d.agent_version!=="string"||
+      !/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(d.agent_version)))||
+     !personalSettings(d,observed)||(d.status!=="online"&&d.settings.length))return false;
+  names.add(d.name);
+  if(d.operations===null)continue;
+  if(d.status==="paused"||!Array.isArray(d.operations)||d.operations.length>10||d.operations.some(operation=>
+     !exact(operation,["tool","state","updated_at_ms"])||typeof operation.state!=="string"||
+     !Object.hasOwn(operationLabels,operation.state)||
+     !integer(operation.updated_at_ms,observed-86400000,observed)||
+     (operation.tool!==null&&(typeof operation.tool!=="string"||!/^[a-z][a-z0-9_]{0,63}$/.test(operation.tool)))))return false;
+ }
+ return true;
+}
 function forkDevices(records,status){
  if(!Array.isArray(records)||records.length>64)return false;
  const names=new Set();
@@ -41,9 +98,7 @@ function forkDevices(records,status){
  return status===(online&&online===records.length?"online":online?"partial":"unavailable");
 }
 function parseForkObservation(value,now){
- if(!exact(value,["schema","source","observed_at","status","execution_verified",
-     "native_host_access","onboarding_enabled","devices","workspaces"])||
-    value.schema!==2||value.source!=="hermes_brc_fork"||value.execution_verified!==false||
+ if(value.source!=="hermes_brc_fork"||
     value.native_host_access!=="not_verified"||value.onboarding_enabled!==false||
     typeof value.observed_at!=="string"||!forkDevices(value.devices,value.status)||
     !Array.isArray(value.workspaces)||value.workspaces.length>64)return null;
@@ -64,10 +119,14 @@ function parseForkObservation(value,now){
  return value;
 }
 export function parseBrcObservation(value,now=Date.now()){
- if(value?.schema===2)return parseForkObservation(value,now);
- if(!exact(value,["schema","source","observed_at","status","execution_verified",
-     "native_host_access","onboarding_enabled","devices","workspaces"])||
-    value.schema!==1||value.source!=="hermes_brc_mcp"||
+ if(!value||typeof value!=="object")return null;
+ const withPersonal=Object.hasOwn(value,"personal_devices");
+ if(!exact(value,withPersonal?[...observationFields,"personal_devices"]:observationFields)||
+    value.execution_verified!==false||value.onboarding_enabled!==false||typeof value.observed_at!=="string")return null;
+ const observed=Date.parse(value.observed_at),age=Math.max(0,now-observed)/1000;
+ if(withPersonal&&!personalDevices(value.personal_devices,observed,age))return null;
+ if(value.schema===2)return parseForkObservation(value,now);
+ if(value.schema!==1||value.source!=="hermes_brc_mcp"||
     !["online","partial","unavailable"].includes(value.status)||
     value.execution_verified!==false||value.native_host_access!==false||
     value.onboarding_enabled!==false||

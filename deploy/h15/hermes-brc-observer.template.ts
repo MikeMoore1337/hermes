@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import type { DeviceHub } from './device-hub.js';
 import type { SqliteStore } from './store/sqlite.js';
+import { personalDeviceObservation, personalProfile } from './mcp/hermes-operations.js';
 
 export const OBSERVER_FILE = '/state/hermes-brc-observation.json';
 export const OBSERVER_ENABLE_FILE = '/state/.hermes-brc-observer-enable';
@@ -51,17 +52,22 @@ export function sanitizedLiveObservation(
 ) {
   if (!Number.isSafeInteger(now) || now < 1_600_000_000_000) throw Error('invalid_clock');
   const rows = store.listDevices(userId);
-  if (rows.length < 3 || rows.length > 4) throw Error('unexpected_devices');
+  if (!rows.length || rows.length > 7) throw Error('unexpected_devices');
   const live = new Map(hub.list(userId).map(d => [d.deviceId, d]));
   const names = new Set<string>();
   const ids = new Set<string>();
   const byName = new Map<string, typeof rows[number]>();
+  const personalDevices:NonNullable<ReturnType<typeof personalDeviceObservation>>[] = [];
   for (const row of rows) {
     if (!DEVICE_ID.test(row.device_id) || names.has(row.name) || ids.has(row.device_id) ||
         row.user_id !== userId || (row.paused !== 0 && row.paused !== 1)) {
       throw Error('invalid_device_identity');
     }
-    if (row.name === NATIVE_NAME) {
+    if (personalProfile(row.device_id)) {
+      const observed=personalDeviceObservation(row.device_id,hub,store,userId,now);
+      if (!observed || observed.name!==row.name) throw Error('invalid_personal_identity');
+      personalDevices.push(observed);
+    } else if (row.name === NATIVE_NAME) {
       if (row.device_id !== NATIVE_ID || row.platform !== 'win32') throw Error('invalid_native_identity');
     } else if (!SANDBOXES.includes(row.name as typeof SANDBOXES[number]) ||
                row.platform !== 'linux/docker') {
@@ -69,10 +75,10 @@ export function sanitizedLiveObservation(
     }
     names.add(row.name); ids.add(row.device_id); byName.set(row.name, row);
   }
-  if (SANDBOXES.some(name => !byName.has(name)) ||
-      (rows.length === 4 && !byName.has(NATIVE_NAME))) throw Error('missing_sandbox');
+  const legacy=SANDBOXES.every(name=>byName.has(name));
+  if (!legacy && !personalDevices.length) throw Error('missing_sandbox');
 
-  const devices = SANDBOXES.map(name => {
+  const devices = SANDBOXES.filter(name=>byName.has(name)).map(name => {
     const row = byName.get(name)!;
     const connected = live.get(row.device_id);
     // The owner registry uses a trusted deployment classification
@@ -90,17 +96,18 @@ export function sanitizedLiveObservation(
       command_execution: 'not_verified' };
   });
   const healthy = devices.filter(d => d.status === 'online').length;
-  const state = healthy === 3 ? 'online' : healthy > 0 ? 'partial' : 'unavailable';
-  const ready = devices[0].status === 'online';
-  const workspaces = WORKSPACES.map(([name, branch]) => ({
+  const state = healthy && healthy === devices.length ? 'online' : healthy ? 'partial' : 'unavailable';
+  const ready = devices.find(device=>device.name===SANDBOXES[0]);
+  const workspaces = !ready ? [] : WORKSPACES.map(([name, branch]) => ({
     name, root: '/workspace/projects/' + name, branch,
     git_verified: false,
-    state: ready ? 'reachable_not_git_verified' : 'not_ready',
+    state: ready.status==='online' ? 'reachable_not_git_verified' : 'not_ready',
+    ...(!legacy ? {device_name:ready.name} : {}),
   }));
-  return { schema: 1, source: 'hermes_brc_mcp',
+  return { schema: legacy ? 1 : 2, source: legacy ? 'hermes_brc_mcp' : 'hermes_brc_fork',
     observed_at: new Date(now).toISOString(), status: state,
-    execution_verified: false, native_host_access: false, onboarding_enabled: false,
-    devices, workspaces };
+    execution_verified: false, native_host_access: legacy ? false : 'not_verified', onboarding_enabled: false,
+    devices, workspaces, ...(personalDevices.length ? {personal_devices:personalDevices} : {}) };
 }
 
 /** Atomic replacement in the already present, relay-owned /state bind mount. */

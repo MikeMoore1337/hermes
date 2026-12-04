@@ -50,6 +50,33 @@ class ForkSnapshotTests(unittest.TestCase):
         self.assertEqual(checked["verification"]["onboarding"], "disabled")
         self.assertEqual(checked["verification"]["native_host"], "not_probed")
 
+    def test_personal_snapshot_serves_only_bounded_display_fields(self):
+        value = snapshot()
+        stamp = int(NOW.timestamp() * 1000)
+        device = {
+            "name": "H454 Windows personal Commander", "status": "online", "last_seen_age_seconds": 1,
+            "agent_version": "2.1.0", "worker_settings_observed_at_ms": stamp - 1000,
+            "settings": [{"key": "max_terminal_sessions", "min": 1, "max": 8, "revision": 1,
+                          "configured_value": 4, "active_value": 8, "applies_after_reconnect": True}],
+            "operations": [{"tool": "read_file", "state": "unknown", "updated_at_ms": stamp - 1000}],
+        }
+        value["personal_devices"] = [device]
+        self.assertEqual(self.read(value), value)
+        self.assertNotIn("personal_devices", source_check(self.path, now=NOW))
+        for mutate in (
+            lambda d: d.update(deviceId="SYNTHETIC_PRIVATE_ID"),
+            lambda d: d.update(agent_version="brc_dev_synthetic_secret"),
+            lambda d: d.update(status="offline"),
+            lambda d: d.update(worker_settings_observed_at_ms=stamp - 300001),
+            lambda d: d["settings"][0].update(configured_value=9),
+            lambda d: d["operations"][0].update(arguments={"private": "text"}),
+        ):
+            with self.subTest(mutation=mutate):
+                rejected = copy.deepcopy(value)
+                mutate(rejected["personal_devices"][0])
+                with self.assertRaises(SnapshotRejected):
+                    self.read(rejected)
+
     def test_forged_permissions_unknown_devices_and_secrets_are_rejected(self):
         changes = [
             lambda v: v.update(execution_verified=True),

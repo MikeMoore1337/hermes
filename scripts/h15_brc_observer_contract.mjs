@@ -1,6 +1,8 @@
 // #455: exercise REAL pinned TypeScript observer module after upstream pnpm build.
 // No /state mount, no production access, no tokens, no network listeners.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 if (process.argv.length !== 3 || !process.argv[2].endsWith('/packages/relay/dist/hermes-brc-observer.js')) {
   throw Error('BRC_OBSERVER_COMPILED_SOURCE_REQUIRED');
@@ -78,4 +80,36 @@ rows = names.map(mkRow);
 rows[0] = {...rows[0],platform:'linux'};
 assert.throws(()=>sanitizedLiveObservation(hub,store,'owner',now), /unapproved_device/);
 assert.equal(observerEnabled('/tmp/untrusted-marker'),false);
+const personalId='h454-win-personal-'+'e'.repeat(32);
+const personalGrant={device_id:personalId,user_id:'owner',name:'H454 Windows personal Commander',
+  platform:'win32',paused:0,last_seen:now-1000,token_hash:'SYNTHETIC_PERSONAL_TOKEN'};
+rows=[personalGrant];
+connected=[];
+const db=new DatabaseSync(':memory:');
+db.exec(`CREATE TABLE hermes_remote_calls (id TEXT PRIMARY KEY, owner_id TEXT, device_id TEXT,
+  grant_hash TEXT, state TEXT, tool TEXT, created_at INTEGER, updated_at INTEGER)`);
+const hash=createHash('sha256').update(personalGrant.token_hash).digest('hex');
+const insert=db.prepare('INSERT INTO hermes_remote_calls VALUES (?,?,?,?,?,?,?,?)');
+insert.run('private-operation-id','owner',personalId,hash,'unknown','read_file',now-2000,now-1000);
+insert.run('foreign-owner','another-user',personalId,hash,'success','write_file',now-2000,now-1000);
+insert.run('revoked-grant','owner',personalId,'outdated-hash','success','write_file',now-2000,now-1000);
+const viewStore={...store,db,getDevice:id=>id===personalId?personalGrant:undefined};
+const viewHub={...hub,get:id=>id===personalId?{ownerId:'owner',lastSeen:now-1000,
+  info:{deviceId:personalId,name:personalGrant.name,platform:'win32',arch:'x64',agentVersion:'2.1.0'},
+  socket:{hermesAuthTokenHash:personalGrant.token_hash}}:undefined};
+const observation=sanitizedLiveObservation(viewHub,viewStore,'owner',now);
+assert.equal(observation.schema,2);
+assert.deepEqual(observation.workspaces,[]);
+assert.deepEqual(observation.personal_devices,[{name:personalGrant.name,status:'online',last_seen_age_seconds:1,
+  agent_version:'2.1.0',worker_settings_observed_at_ms:null,
+  settings:[{key:'max_running_recoverable_calls',min:1,max:4,revision:0,configured_value:4,active_value:4,applies_after_reconnect:false}],
+  operations:[{tool:'read_file',state:'unknown',updated_at_ms:now-1000}]}]);
+assert(!JSON.stringify(observation).includes(personalId));
+assert(!JSON.stringify(observation).includes('SYNTHETIC_PERSONAL_TOKEN'));
+assert(!JSON.stringify(observation).includes('private-operation-id'));
+assert.equal(sanitizedLiveObservation(viewHub,viewStore,'owner',now+86_400_000).personal_devices[0].operations.length,0);
+personalGrant.paused=1;
+assert.equal(sanitizedLiveObservation(viewHub,viewStore,'owner',now).personal_devices[0].agent_version,null);
+assert.equal(sanitizedLiveObservation(viewHub,viewStore,'owner',now).personal_devices[0].operations,null);
+db.close();
 console.log('H455_PINNED_LIVE_OBSERVER_PROJECTION=PASS');

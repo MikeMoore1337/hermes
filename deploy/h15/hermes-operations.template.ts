@@ -50,6 +50,7 @@ const initialized = new WeakSet<SqliteStore>();
 const resultStores = new WeakMap<SqliteStore, Map<string,Cached>>();
 const recoveryStores = new WeakMap<SqliteStore, Map<string,number>>();
 const configRequests = new WeakMap<SqliteStore, Map<string,string>>();
+const observedWorkerSettings = new WeakMap<object, {observedAt:number; settings:SettingObservation[]}>();
 function resultStore(store:SqliteStore):Map<string,Cached> {
   let cache = resultStores.get(store);
   if (!cache) { cache = new Map(); resultStores.set(store,cache); }
@@ -267,13 +268,54 @@ export function recentOperationMetadata(store:SqliteStore, owner:string, deviceI
     operations:rows.filter(row => (!deviceId || row.device_id === deviceId) && visible(store,row,owner))
       .slice(0,limit).map(view)};
 }
-function personalProfile(id:string):{name:string;platform:string}|null {
+export function personalProfile(id:string):{name:string;platform:string}|null {
   return /^h454-win-personal-[0-9a-f]{32}$/.test(id)
     ? {name:'H454 Windows personal Commander',platform:'win32'}
     : /^h454-linux-personal-hermes-[0-9a-f]{32}$/.test(id)
       ? {name:'H454 Hermes VPS personal Commander',platform:'linux'}
       : /^h454-linux-personal-yfc-[0-9a-f]{32}$/.test(id)
         ? {name:'H454 YFC VPS personal Commander',platform:'linux'} : null;
+}
+function agentVersion(value:unknown):string|null {
+  return typeof value === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(value) ? value : null;
+}
+
+/** Read the owner-scoped journal and already observed settings. Never call a worker. */
+export function personalDeviceObservation(id:string, hub:DeviceHub, store:SqliteStore, owner:string, now:number) {
+  const profile=personalProfile(id), grant=store.getDevice(id);
+  if (!profile || !grant || grant.device_id!==id || grant.user_id!==owner ||
+      grant.name!==profile.name || grant.platform!==profile.platform || ![0,1].includes(grant.paused)) return null;
+  const target=configTarget(id,hub,store,owner);
+  const seen=target?.dev.lastSeen ?? grant.last_seen ?? 0;
+  const age=Math.min(86400,Math.max(0,Math.floor((now-seen)/1000)));
+  const status=grant.paused ? 'paused' : !target ? 'offline' : age>300 ? 'stale' : 'online';
+  const current=status==='online' ? target : null;
+  const observation=current ? observedWorkerSettings.get(current.dev.socket) : undefined;
+  const settings=observation && now>=observation.observedAt && now-observation.observedAt<=300_000
+    ? [...observation.settings] : [];
+  const workerSettingsTime=settings.length ? observation?.observedAt ?? null : null;
+  if (current) {
+    try {
+      const state=settingObservation({relay_operation_settings:relayLimit(store,owner,id,grant.token_hash)},
+        'max_running_recoverable_calls');
+      if (state) settings.push(state);
+    } catch { /* No inferred limit when the journal cannot be read. */ }
+  }
+  let operations=null;
+  try {
+    const journal=grant.paused ? null : recentOperationMetadata(store,owner,id,10);
+    if (journal?.status==='ok' && Array.isArray(journal.operations)) {
+      operations=journal.operations.filter(row => Number.isSafeInteger(row.updated_at_ms) &&
+        row.updated_at_ms<=now && now-row.updated_at_ms<=RETENTION_MS &&
+        ['waiting','running','success','error','unknown','cancelled','not_started'].includes(row.state) &&
+        (row.tool===null || (typeof row.tool==='string' && /^[a-z][a-z0-9_]{0,63}$/.test(row.tool) &&
+          isPermittedRemoteTool(row.tool,{deviceId:id}))))
+        .map(row=>({tool:row.tool,state:row.state,updated_at_ms:row.updated_at_ms}));
+    }
+  } catch { /* The journal is independently unavailable. */ }
+  return {name:profile.name,status,last_seen_age_seconds:age,agent_version:agentVersion(current?.dev.info.agentVersion),
+    worker_settings_observed_at_ms:workerSettingsTime,
+    settings,operations};
 }
 function configTarget(id:string, hub:DeviceHub, store:SqliteStore, owner:string) {
   const profile = personalProfile(id), grant = store.getDevice(id), dev = hub.get(id);
@@ -425,9 +467,7 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
     store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'get_config',
       args_hash:null,ok:1,ms:Date.now()-started,error:null});
     const observed = live ?? dev;
-    const reportedVersion = typeof observed.info.agentVersion === 'string' &&
-      /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(observed.info.agentVersion)
-      ? observed.info.agentVersion : null;
+    const reportedVersion = agentVersion(observed.info.agentVersion);
     let relaySettings:RelayLimit|'NO_DATA'='NO_DATA';
     try { if (store.db) relaySettings=relayLimit(store,ctx.userId,id,tokenHash); } catch { /* No inferred limit on error. */ }
     const snapshot = {status:'ok',deviceId:id,reported_agent_version:reportedVersion,
@@ -457,6 +497,8 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
       const observedSetting = settingObservation(snapshot,key);
       if (observedSetting) editableSettings.push(observedSetting);
     }
+    if (live) observedWorkerSettings.set(socket,{observedAt:Date.now(),
+      settings:editableSettings.filter(item=>item.applies_after_reconnect)});
     return {...snapshot,editable_settings:editableSettings};
   } catch { return {status:'refused',reason:'config_unavailable'}; }
   finally { pending.delete(id); }
@@ -495,6 +537,7 @@ function settingObservation(snapshot:Record<string,unknown>, key:SettingKey) {
     active_value:typeof active === 'number' && active>=min && active<=max ? active : null,
     applies_after_reconnect:tool !== null};
 }
+type SettingObservation=NonNullable<ReturnType<typeof settingObservation>>;
 export async function reviewPersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
     ctx:InvokeContext):Promise<Record<string,unknown>> {
   const input=configChangeInput(raw,true), id=input?.deviceId;
@@ -539,6 +582,7 @@ export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:Sql
   if (pending.has(id) || pending.size >= 128 || [...pending.values()].filter(owner=>owner === ctx.userId).length >= 4)
     return {status:'refused',reason:'config_busy'};
   pending.set(id,ctx.userId);
+  observedWorkerSettings.delete(dev.socket);
   const started=Date.now(), socket=dev.socket, tokenHash=grant.token_hash;
   const unknown=(reportedReason?:string):Record<string,unknown> => {
     try { store.audit({ts:Date.now(),user_id:ctx.userId,device_id:id,client:null,tool:'set_config_value',

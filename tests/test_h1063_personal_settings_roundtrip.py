@@ -74,7 +74,7 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
  const name=windows?'H454 Windows personal Commander':'H454 YFC VPS personal Commander';
  const platform=windows?'win32':'linux';
  const grant={device_id:id,user_id:'owner',token_hash:'synthetic-hash',name,platform,paused:0};
- const dev={ownerId:'owner',info:{deviceId:id,name,platform,arch:'x64'},
+ const dev={ownerId:'owner',lastSeen:Date.now(),info:{deviceId:id,name,platform,arch:'x64',agentVersion:'2.1.0'},
   socket:{hermesAuthTokenHash:'synthetic-hash'},tools:[{name:'hermes_inspect_personal_config'},
    {name:'hermes_configure_personal_session'},{name:'hermes_configure_personal_idle_timeout'},
    {name:'hermes_configure_personal_result_limit'},{name:'hermes_configure_personal_request_limit'},
@@ -114,6 +114,15 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
   key:'max_calls_per_connection',min:1,max:64,revision:0,configured_value:64,active_value:64,
   applies_after_reconnect:true,
  });
+ const display=()=>api.personalDeviceObservation(id,hub,store,'owner',Date.now());
+ const view=display();
+ assert.equal(view.agent_version,'2.1.0');
+ assert.ok(view.worker_settings_observed_at_ms);
+ assert.equal(view.settings.find(item=>item.key==='max_calls_per_connection').active_value,64);
+ assert.equal(Object.hasOwn(view,'roots'),false);
+ assert.equal(api.personalDeviceObservation(id,hub,store,'other',Date.now()),null);
+ dev.socket={hermesAuthTokenHash:'synthetic-hash'};
+ assert.equal(display().worker_settings_observed_at_ms,null);
  const beforeReview=calls;
  const proposal=await review('max_calls_per_connection',0,3);
  assert.equal(proposal.deviceName,name);
@@ -135,6 +144,7 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
  assert.equal(logs.filter(event=>event.tool==='set_config_value').length,0);
  lose=true;const before=calls;const lost=await change(0,3);
  assert.equal(lost.status,'unknown');assert.equal(lost.do_not_retry,true);assert.equal(calls,before+1);
+ assert.deepEqual(display().settings,[]);
  const observed=await review('max_calls_per_connection',0,3);
  assert.equal(observed.review,'requested_value_observed');
  assert.equal(observed.active_value,3);
