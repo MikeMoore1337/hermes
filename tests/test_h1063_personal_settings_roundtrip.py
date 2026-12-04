@@ -110,10 +110,15 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
   expected_revision:version,value},hub,store,ctx);
  let state=await read();assert.equal(state.worker_session_settings.revision,0);
  assert.equal(state.worker_transport_limits.max_calls_per_connection,64);
+ assert.deepEqual(state.editable_settings.find(entry=>entry.key==='max_calls_per_connection'),{
+  key:'max_calls_per_connection',min:1,max:64,revision:0,configured_value:64,active_value:64,
+  applies_after_reconnect:true,
+ });
  const beforeReview=calls;
  const proposal=await review('max_calls_per_connection',0,3);
  assert.equal(proposal.deviceName,name);
  assert.equal(proposal.current_value,64);
+ assert.equal(proposal.active_value,64);
  assert.equal(proposal.requested_value,3);
  assert.equal(proposal.current_revision,0);
  assert.equal(proposal.review,'revision_matches');
@@ -132,6 +137,7 @@ const {randomUUID}=require('node:crypto'),{pathToFileURL}=require('node:url');
  assert.equal(lost.status,'unknown');assert.equal(lost.do_not_retry,true);assert.equal(calls,before+1);
  const observed=await review('max_calls_per_connection',0,3);
  assert.equal(observed.review,'requested_value_observed');
+ assert.equal(observed.active_value,3);
  assert.equal(observed.approval,'not_observed');
  assert.equal((await review('max_calls_per_connection',0,4)).review,'revision_changed');
  state=await read();assert.equal(state.worker_session_settings.revision,1);

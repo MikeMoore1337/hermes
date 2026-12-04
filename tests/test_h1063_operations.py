@@ -249,9 +249,11 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   assert.equal(verified.startup_verified_manifest_sha256,'b'.repeat(64));
   assert.deepEqual(verified.worker_transport_limits,goodTransport);
   assert.deepEqual(verified.worker_session_settings,{revision:1,max_calls_per_connection:2,previous_max_calls_per_connection:64});
+  assert.deepEqual(verified.editable_settings,[]);
   assert.equal(verified.manifest_scope,'worker_self_reported_startup_only_not_current_code_attestation');
   assert.equal(logs.length,2);
   assert.ok(!JSON.stringify(logs).includes('b'.repeat(64)));
+  dev.tools.push({name:'hermes_configure_personal_result_limit'});
   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],
     result_session_settings:{revision:1,max_tool_result_bytes:8192,previous_max_tool_result_bytes:1048576},
@@ -259,6 +261,14 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   const resultLimit=await api.readPersonalConfig({deviceId:id},hub,store,ctx);
   assert.equal(resultLimit.worker_result_session_settings.max_tool_result_bytes,8192);
   assert.equal(resultLimit.active_max_tool_result_bytes,1048576);
+  assert.deepEqual(resultLimit.editable_settings,[{
+    key:'max_tool_result_bytes',min:8192,max:1048576,revision:1,
+    configured_value:8192,active_value:1048576,applies_after_reconnect:true,
+  }]);
+  const pendingResultLimit=await api.reviewPersonalConfig({operation:'set_config_value',deviceId:id,
+    key:'max_tool_result_bytes',value:8192,expected_revision:0},hub,store,ctx);
+  assert.equal(pendingResultLimit.review,'requested_value_observed');
+  assert.equal(pendingResultLimit.active_value,1048576);
   hub.call=async()=>({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file'],
     result_session_settings:{revision:1,max_tool_result_bytes:1,previous_max_tool_result_bytes:1048576},

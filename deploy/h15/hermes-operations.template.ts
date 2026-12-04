@@ -84,7 +84,7 @@ export const OPERATION_TOOLS = [
         {properties:{operation:{enum:['set_config_value']},deviceId:reviewDeviceId,...settingFields},
           required:['key','value','expected_revision'],additionalProperties:false},
       ]},annotations:{readOnlyHint:true}},
-  {name:'get_config',description:'Read the selected personal device worker’s declared roots and advertised operations. Effective OS permissions and other settings are not inferred.',
+  {name:'get_config',description:'Read the selected personal device’s declared roots, advertised operations and editable settings with revisions, bounds and current connection values.',
     inputSchema:properties({deviceId:{type:'string',maxLength:128}}),annotations:{readOnlyHint:true}},
   {name:'set_config_value',description:'Change calls per connection (1–64), receive idle timeout (5–50 seconds), tool result frame or request argument limit (8192–1048576 bytes), Windows terminal sessions (1–8), or concurrent recoverable operations (1–4). Read the matching setting and revision from get_config. Worker settings apply after reconnect; the relay limit applies immediately. Never retry an unknown outcome automatically.',
     inputSchema:{...properties({deviceId:{type:'string',maxLength:128},...settingFields}),
@@ -430,7 +430,7 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
       ? observed.info.agentVersion : null;
     let relaySettings:RelayLimit|'NO_DATA'='NO_DATA';
     try { if (store.db) relaySettings=relayLimit(store,ctx.userId,id,tokenHash); } catch { /* No inferred limit on error. */ }
-    return {status:'ok',deviceId:id,reported_agent_version:reportedVersion,
+    const snapshot = {status:'ok',deviceId:id,reported_agent_version:reportedVersion,
       version_scope:'self_reported_not_release_sha',configured_release_sha:body.configured_release_sha ?? null,
       release_scope:'configured_not_installed_code_attestation',roots:body.roots,advertised_operations:body.operations,
       startup_verified_manifest_sha256:body.startup_verified_manifest_sha256 ?? null,
@@ -451,6 +451,13 @@ export async function readPersonalConfig(raw:unknown, hub:DeviceHub, store:Sqlit
       dispatcher_limits:body.limits ?? 'NO_DATA',
       limits_scope:'dispatcher_configuration_not_os_or_hard_cap',
       scope:'worker_declared_not_effective_os_permissions',other_settings:'NO_DATA'};
+    const editableSettings = [];
+    for (const key of Object.keys(SETTINGS) as SettingKey[]) {
+      if (!supportsSetting(target,key)) continue;
+      const observedSetting = settingObservation(snapshot,key);
+      if (observedSetting) editableSettings.push(observedSetting);
+    }
+    return {...snapshot,editable_settings:editableSettings};
   } catch { return {status:'refused',reason:'config_unavailable'}; }
   finally { pending.delete(id); }
 }
@@ -472,6 +479,22 @@ function supportsSetting(target:NonNullable<ReturnType<typeof configTarget>>, ke
   return (key !== 'max_terminal_sessions' || target.profile.platform === 'win32') &&
     (tool === null || target.dev.tools.some(item => item.name === tool));
 }
+function settingObservation(snapshot:Record<string,unknown>, key:SettingKey) {
+  const {min,max,snapshot:section,tool}=SETTINGS[key];
+  const state=snapshot[section] as Record<string,unknown>|undefined;
+  if (!state || typeof state !== 'object') return null;
+  const revision=state.revision, configured=state[key];
+  if (typeof revision !== 'number' || typeof configured !== 'number') return null;
+  let active=snapshot[`active_${key}`];
+  if (tool === null) active=configured;
+  if (key === 'max_calls_per_connection' || key === 'idle_receive_timeout_seconds') {
+    const transport=snapshot.worker_transport_limits;
+    active=transport && typeof transport === 'object' ? (transport as Record<string,unknown>)[key] : null;
+  }
+  return {key,min,max,revision,configured_value:configured,
+    active_value:typeof active === 'number' && active>=min && active<=max ? active : null,
+    applies_after_reconnect:tool !== null};
+}
 export async function reviewPersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,
     ctx:InvokeContext):Promise<Record<string,unknown>> {
   const input=configChangeInput(raw,true), id=input?.deviceId;
@@ -480,24 +503,23 @@ export async function reviewPersonalConfig(raw:unknown, hub:DeviceHub, store:Sql
   if (!target) return {status:'refused',reason:'device_unavailable'};
   const {key,setting,value,revision}=input;
   if (!supportsSetting(target,key)) return {status:'refused',reason:'agent_capability_unavailable'};
-  let state:Record<string,unknown>;
+  let snapshot:Record<string,unknown>;
   if (setting.tool === null) {
-    try { state=relayLimit(store,ctx.userId,id,target.grant.token_hash); }
+    try { snapshot={relay_operation_settings:relayLimit(store,ctx.userId,id,target.grant.token_hash)}; }
     catch { return {status:'refused',reason:'setting_unavailable'}; }
   } else {
-    const snapshot=await readPersonalConfig({deviceId:id},hub,store,ctx);
+    snapshot=await readPersonalConfig({deviceId:id},hub,store,ctx);
     if (snapshot.status !== 'ok') return snapshot;
-    const section=snapshot[setting.snapshot];
-    if (!section || typeof section !== 'object') return {status:'refused',reason:'setting_unavailable'};
-    state=section as Record<string,unknown>;
   }
-  const observed=state.revision, current=state[key];
+  const state=settingObservation(snapshot,key);
+  if (!state) return {status:'refused',reason:'setting_unavailable'};
+  const {revision:observed,configured_value:current,active_value:active}=state;
   // Matching read-back describes the configured state. It cannot identify who changed it.
   const review=observed === revision ? 'revision_matches' :
     observed === revision+1 && current === value ? 'requested_value_observed' : 'revision_changed';
   return {status:'ok',operation:'set_config_value',deviceId:id,deviceName:target.profile.name,
-    key,current_value:current,requested_value:value,current_revision:observed,expected_revision:revision,
-    review,scope:setting.scope,applies_after_reconnect:setting.tool !== null,changed_by_tool:false,
+    key,current_value:current,active_value:active,requested_value:value,current_revision:observed,expected_revision:revision,
+    review,scope:setting.scope,applies_after_reconnect:state.applies_after_reconnect,changed_by_tool:false,
     approval:'not_observed',observation:'configured_snapshot_may_change'};
 }
 export async function updatePersonalConfig(raw:unknown, hub:DeviceHub, store:SqliteStore,

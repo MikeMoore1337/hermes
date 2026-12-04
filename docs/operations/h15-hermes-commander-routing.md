@@ -122,11 +122,19 @@ corresponding `worker_session_settings.revision`,
 `worker_request_session_settings.revision`, `worker_terminal_session_settings.revision`
 or `relay_operation_settings.revision`
 with `get_config`, then provide it as `expected_revision` with the desired value.
+`editable_settings` lists the settings supported by the device connection that
+returned the snapshot. Each entry includes `key`, `min`, `max`, `revision`,
+`configured_value`, `active_value`, and `applies_after_reconnect`. A setting
+is listed when its configured value and revision are available. An active
+value of `null` means the current connection did not report it. Roots, operation
+permissions, the shell, command restrictions, and dispatcher diagnostics
+remain owner-managed or read-only in this interface.
 Each setting has its own revision; the snapshots are not an atomic combined observation.
 To preview a change, call `review_device_call` with `operation: "set_config_value"`,
 an explicit `deviceId`, and the same `key`, `value`, and `expected_revision`.
-The reply shows the configured value, proposed value, revision, scope, and
-whether a reconnect is needed. A matching revision describes a preview.
+The reply shows the configured value, proposed value, active value on the
+observed connection, revision, scope, and whether a reconnect is needed.
+A matching revision describes a preview.
 `requested_value_observed` means the next revision now has the proposed
 configured value. It does not identify who changed it or prove the worker
 has reconnected. A different revision without a matching value requires a
