@@ -264,6 +264,11 @@ DriverEntry(_In_ PDRIVER_OBJECT driver, _In_ PUNICODE_STRING registryPath)
     if (!NT_SUCCESS(status)) {
         return status;
     }
+#ifdef HERMES_REQUIRE_PROJECT_GUARD
+    if (!HermesProjectsConfigured()) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+#endif
     status = FltRegisterFilter(driver, &Registration, &Filter);
     if (!NT_SUCCESS(status)) {
         return status;

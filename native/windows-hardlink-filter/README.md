@@ -49,6 +49,35 @@ The lab build uses Microsoft WDK 10.0.26100.6584. The build directory contains
 the compiled image and test program. Keep the WDK package and generated
 binaries outside the checkout. [Microsoft WDK download and NuGet instructions](https://learn.microsoft.com/en-us/windows-hardware/drivers/install-the-wdk-using-nuget)
 
+## Prepare a signing package
+
+Run `build.ps1 -PackageSymbols` for the package build. This requires complete
+project settings before the driver registers with Filter Manager. It produces
+`HermesProjectGuard.sys`, its public PDB, a private PDB for local troubleshooting,
+and the build receipt. Run `stage-project-guard.ps1` with those build outputs,
+the WDK's `InfVerif.exe` and `Inf2Cat.exe`, and a fresh output directory. Set
+`SourceCommit` to the verified source SHA used for the build. Supply the
+release date, four-part version, and selected Activity Monitor altitude.
+The verification uses the Windows 11 24H2 x64 catalog target.
+
+The staging script checks the build receipt against the current sources and
+the copied SYS and public PDB. It validates `project-guard.inf.in` after
+rendering and generates the catalog and unsigned signing-input CAB. The
+package uses Driver Store paths and a demand-start `HermesProjectGuard`
+service. Retain the package receipt and the private PDB locally. Choose the
+appropriate Microsoft signing route for the intended distribution and target
+Windows policy. [Minifilter INF requirements](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/creating-an-inf-file-for-a-minifilter-driver)
+· [Driver signing options](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings)
+
+For an approved installation, provision all three device-specific values in
+`Services\HermesProjectGuard\Parameters` while this service is stopped.
+Use the approved volume's kernel GUID as `LabVolumeGuid`, the exact normalized
+volume-relative paths as `GuardedRoots`, and the worker account's binary SID
+as `GuardOwnerSid`. Verify the values together before loading and newly
+mounting the protected volume. Keep terminal admission closed until the worker
+confirms the ready project guard and its full scope. Verify the signed package
+in the target Windows configuration before applying it to original projects.
+
 ## Isolated VM verification
 
 1. Use a disposable x64 Windows VM, build 26100 or later, with host folder
