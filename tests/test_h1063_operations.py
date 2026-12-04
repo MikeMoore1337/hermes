@@ -153,13 +153,19 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   ['h454-linux-personal-hermes-','H454 Hermes VPS personal Commander','linux'],
   ['h454-linux-personal-yfc-','H454 YFC VPS personal Commander','linux']];
  for(const [prefix,name,platform] of cases){
-  const id=prefix+'a'.repeat(32), logs=[]; let release, calls=0;
+  const id=prefix+'a'.repeat(32), logs=[], configTimeouts=[]; let release, calls=0;
   let grant={device_id:id,user_id:'owner',token_hash:'token-hash',name,platform,paused:0};
   let dev={ownerId:'owner',info:{deviceId:id,name,platform,arch:'x64'},socket:{hermesAuthTokenHash:'token-hash'},
    tools:[{name:'hermes_inspect_personal_config'}]};
   const store={getDevice:key=>key===id?grant:undefined,audit:value=>logs.push(value)};
-  const hub={resolveDefault:()=>id,get:key=>key===id?dev:undefined,call:()=>{calls++;return new Promise(resolve=>{
-   release=()=>resolve({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file']})}]})})}};
+  const hub={resolveDefault:()=>id,get:key=>key===id?dev:undefined,call:(_id,_tool,_args,{timeoutMs})=>{
+   calls++;
+   configTimeouts.push(timeoutMs);
+   return new Promise(resolve=>{
+    release=()=>resolve({content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',
+     roots:[{access_path:'/workspace',original_path:'/fixture'}],operations:['read_file']})}]});
+   });
+  }};
   assert.equal((await api.readPersonalConfig({deviceId:id},hub,store,{...ctx,userId:'other'})).reason,'device_unavailable');
   assert.equal((await api.readPersonalConfig({deviceId:id,extra:'secret'},hub,store,ctx)).reason,'invalid_arguments');
   assert.equal(calls,0);
@@ -169,6 +175,8 @@ const assert=require('node:assert/strict'),{pathToFileURL}=require('node:url');
   assert.equal((await pending).reason,'device_unavailable'); assert.equal(logs.length,0);
   grant={...grant,paused:0}; pending=api.readPersonalConfig({deviceId:id},hub,store,ctx); release();
   const result=await pending; assert.deepEqual(result.roots,[{access_path:'/workspace',original_path:'/fixture'}]);
+  const expectedConfigTimeout=platform==='win32'?30000:8000;
+  assert.deepEqual(configTimeouts,[expectedConfigTimeout,expectedConfigTimeout]);
   assert.equal(result.scope,'worker_declared_not_effective_os_permissions');
   assert.equal(result.startup_verified_manifest_sha256,null);
   assert.equal(result.manifest_scope,'worker_self_reported_startup_only_not_current_code_attestation');
