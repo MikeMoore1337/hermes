@@ -238,3 +238,30 @@ class WrapperFailureTests(TestCase):
             with self.assertRaisesRegex(h01.GCBlocked,"paired_gc_rollout_pending"):
                 h01.run_gc(apply=True)
             child.assert_not_called()
+
+
+class DockerInventoryTests(TestCase):
+    def test_inventory_accepts_healthless_and_healthchecked_containers(self):
+        import json
+        items,pins=fixture()
+        names=(gc.RELAY,gc.PROXY)
+        rows=[]
+        for name in names:
+            c=items[name]
+            health="healthy" if name==gc.RELAY else None
+            rows.append(json.dumps([c["id"],"/"+name,c["image"],c["status"],
+                c["running"],c["restarting"],c["finished"],c["restart"],
+                c["network"],c["pid"],c["ipc"],c["volumes"],c["links"],
+                [{"Type":"bind","Destination":p} for p in c["mount_targets"]],
+                c["labels"],c["readonly"],health]))
+        ids=[items[name]["id"] for name in names]
+        with patch.object(gc,"docker",side_effect=["\n".join(ids),"\n".join(rows)]) as command:
+            actual=gc.inventory()
+        self.assertIn('{{with index .State "Health"}}',command.call_args.args[3])
+        self.assertNotIn(".State.Health",command.call_args.args[3])
+        self.assertIsNone(actual[gc.PROXY]["health"])
+        self.assertEqual(actual[gc.RELAY]["health"],"healthy")
+        self.assertEqual(gc.live_pair(actual,pins),tuple(ids))
+        actual[gc.RELAY]["health"]="unhealthy"
+        with self.assertRaisesRegex(gc.Blocked,"LIVE_PAIR_NOT_VERIFIED"):
+            gc.live_pair(actual,pins)

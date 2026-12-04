@@ -48,6 +48,8 @@ TAG = re.compile(r"(?:hermes-brc-relay-eval:[a-f0-9]{12}|"
                  r"hermes-brc-relay:h454-[a-z0-9-]+|"
                  r"hermes-h454-wss-proxy:[a-z0-9-]+)\Z")
 # Inspect only the operational fields; never read or emit container Env.
+# Docker CLI uses missingkey=error for inspect templates. Containers without
+# a HEALTHCHECK omit State.Health entirely; index returns nil for that key.
 CONTAINER_FORMAT = ('[{{json .Id}},{{json .Name}},{{json .Image}},'
                     '{{json .State.Status}},{{json .State.Running}},'
                     '{{json .State.Restarting}},{{json .State.FinishedAt}},'
@@ -56,7 +58,7 @@ CONTAINER_FORMAT = ('[{{json .Id}},{{json .Name}},{{json .Image}},'
                     '{{json .HostConfig.IpcMode}},{{json .HostConfig.VolumesFrom}},'
                     '{{json .HostConfig.Links}},{{json .Mounts}},'
                     '{{json .Config.Labels}},{{json .HostConfig.ReadonlyRootfs}},'
-                    '{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}]')
+                    '{{with index .State "Health"}}{{json .Status}}{{else}}null{{end}}]')
 IMAGE_FORMAT = '[{{json .Id}},{{json .RepoTags}},{{json .Config.Labels}}]'
 
 
