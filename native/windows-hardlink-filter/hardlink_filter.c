@@ -184,6 +184,9 @@ CheckReparse(_Inout_ PFLT_CALLBACK_DATA data, _In_ PCFLT_RELATED_OBJECTS objects
     *completionContext = NULL;
     if (HermesProjectsConfigured() && data->Iopb->MinorFunction == IRP_MN_USER_FS_REQUEST) {
         switch (data->Iopb->Parameters.FileSystemControl.Common.FsControlCode) {
+        case FSCTL_DISMOUNT_VOLUME:
+            HermesRevokeProjects();
+            break;
         case FSCTL_SET_REPARSE_POINT:
         case FSCTL_SET_REPARSE_POINT_EX:
         case FSCTL_DELETE_REPARSE_POINT:
@@ -191,6 +194,19 @@ CheckReparse(_Inout_ PFLT_CALLBACK_DATA data, _In_ PCFLT_RELATED_OBJECTS objects
         default:
             break;
         }
+    }
+    return FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+static FLT_PREOP_CALLBACK_STATUS
+CheckRemoval(_Inout_ PFLT_CALLBACK_DATA data, _In_ PCFLT_RELATED_OBJECTS objects,
+    _Flt_CompletionContext_Outptr_ PVOID *completionContext)
+{
+    UNREFERENCED_PARAMETER(objects);
+    *completionContext = NULL;
+    if (data->Iopb->MinorFunction == IRP_MN_SURPRISE_REMOVAL ||
+        data->Iopb->MinorFunction == IRP_MN_REMOVE_DEVICE) {
+        HermesRevokeProjects();
     }
     return FLT_PREOP_SUCCESS_NO_CALLBACK;
 }
@@ -218,6 +234,7 @@ static const FLT_OPERATION_REGISTRATION Operations[] = {
     { IRP_MJ_CREATE, 0, CheckCreate, NULL },
     { IRP_MJ_SET_INFORMATION, 0, CheckSetInformation, NULL },
     { IRP_MJ_FILE_SYSTEM_CONTROL, 0, CheckReparse, NULL },
+    { IRP_MJ_PNP, 0, CheckRemoval, NULL },
     { IRP_MJ_OPERATION_END }
 };
 

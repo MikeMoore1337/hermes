@@ -93,7 +93,8 @@ def set_lab_disk_offline(disk: int, offline: bool):
         f"if ({state} -and ((Get-Volume -DriveLetter R).FileSystemLabel -ne 'HermesLab-R' "
         f"-or (Get-Partition -DriveLetter R).DiskNumber -ne {disk})) "
         "{ throw 'Expected the guarded lab volume' }; "
-        f"Set-Disk -Number {disk} -IsOffline {state}"
+        f"Set-Disk -Number {disk} -IsOffline {state}; "
+        f"if ((Get-Disk -Number {disk}).IsOffline -ne {state}) {{ throw 'Disk state did not change' }}"
     )
     subprocess.run([str(windows), "-NoProfile", "-NonInteractive", "-Command", script],
                    check=True, timeout=30)

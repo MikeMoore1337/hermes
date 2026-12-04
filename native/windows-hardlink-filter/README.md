@@ -29,8 +29,9 @@ namespace operation.
 
 The broker holds its lease from before the scan until its Windows Job is empty.
 An unload request revokes readiness and defers the unload while leases exist.
-On revocation or loss of the port, the broker terminates the job and waits for
-its active process count to reach zero. A disconnect without an acknowledged
+The broker checks both the port and the mounted NTFS volume. On revocation,
+loss of the port, or loss of its mount, the broker terminates the job and
+waits for its active process count to reach zero. A disconnect without an acknowledged
 empty job keeps the guard closed to admission and prevents a voluntary unload.
 A remount after teardown stays quarantined until the filter is reloaded and a
 fresh scan succeeds. The configured owner and kernel are trusted.
@@ -72,8 +73,8 @@ binaries outside the checkout. [Microsoft WDK download and NuGet instructions](h
 For project mode, seed the fixtures in `verify_projects.py` before mounting the
 guarded volume with the loaded driver. Run it with the lab's guarded project,
 outside fixture path, and lab marker directory. The script exercises admission,
-within-project and cross-boundary moves, a PSEC terminal, and job termination
-when the filter revokes the lease.
+within-project and cross-boundary moves, a PSEC terminal where the API is
+available, and job termination on both unload and disk dismount.
 
 Stage 2B deployment requires the approved original volume to start under the
 guard, the signed driver and worker to use the same normalized scope, and

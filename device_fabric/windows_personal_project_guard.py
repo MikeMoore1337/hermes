@@ -37,9 +37,13 @@ class ProjectGuard:
             kernel = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
             kernel.CloseHandle.argtypes = [wintypes.HANDLE]
             kernel.CloseHandle.restype = wintypes.BOOL
-            volume_name = kernel.GetVolumeNameForVolumeMountPointW
-            volume_name.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
-            volume_name.restype = wintypes.BOOL
+            self._volume_name = kernel.GetVolumeNameForVolumeMountPointW
+            self._volume_name.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+            self._volume_name.restype = wintypes.BOOL
+            self._volume_info = kernel.GetVolumeInformationW
+            self._volume_info.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wintypes.LPWSTR, wintypes.DWORD]
+            self._volume_info.restype = wintypes.BOOL
             flt = ctypes.WinDLL("fltlib", winmode=0x800)
             connect = flt.FilterConnectCommunicationPort
             connect.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
@@ -63,23 +67,21 @@ class ProjectGuard:
             if not paths.endswith("\0\0") or len(configured) != len(roots):
                 raise ValueError()
             normalized = []
+            mounts = set()
             for root in roots:
                 phase = "resolve_root"
                 # Windows normalizes aliases and casing in the actual namespace.
                 drive, relative = ntpath.splitdrive(str(Path(root).resolve(strict=True)))
                 if len(drive) != 2 or not relative.startswith("\\"):
                     raise ValueError()
-                phase = "verify_volume"
-                name = ctypes.create_unicode_buffer(_VOLUME_CHARS + 2)
-                if not volume_name(drive + "\\", name, len(name)):
-                    raise ValueError()
-                if not name.value.startswith("\\\\?\\Volume{") or name.value[-1:] != "\\":
-                    raise ValueError()
-                if volume.casefold() != ("\\??\\" + name.value[4:-1]).casefold():
-                    raise ValueError()
+                mounts.add(drive + "\\")
                 normalized.append(relative)
             phase = "verify_roots"
             if sorted(configured) != sorted(normalized):
+                raise ValueError()
+            phase = "verify_volume"
+            self._mounts, self._volume = tuple(sorted(mounts)), volume.casefold()
+            if not self._volumes_online():
                 raise ValueError()
         except Exception:
             self.close()
@@ -94,8 +96,24 @@ class ProjectGuard:
             raise TerminalDenied("personal_project_guard_unavailable")
         return result.raw[:actual.value] if result is not None else b""
 
+    def _volumes_online(self) -> bool:
+        for mount in self._mounts:
+            name = ctypes.create_unicode_buffer(_VOLUME_CHARS + 2)
+            if not self._volume_name(mount, name, len(name)):
+                return False
+            if (not name.value.startswith("\\\\?\\Volume{") or not name.value.endswith("\\")
+                    or ("\\??\\" + name.value[4:-1]).casefold() != self._volume):
+                return False
+            filesystem = ctypes.create_unicode_buffer(16)
+            if (not self._volume_info(mount, None, 0, None, None, None, filesystem, len(filesystem))
+                    or filesystem.value != "NTFS"):
+                return False
+        return True
+
     def arm(self, kernel, job) -> None:
         # The launcher has completed its scan under the initial rename freeze.
+        if not self._volumes_online():
+            raise TerminalDenied("personal_project_guard_unavailable")
         self._request(4)
         self._job = job
         self._job_kernel = kernel
@@ -132,6 +150,9 @@ class ProjectGuard:
         while not self._stop.wait(0.1):
             try:
                 self._request(3)
+                if not self._volumes_online():
+                    self._request(5)
+                    raise TerminalDenied("personal_project_guard_unavailable")
             except Exception:
                 self._disconnect(self._terminate())
                 return

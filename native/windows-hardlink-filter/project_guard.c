@@ -184,7 +184,8 @@ DisconnectProject(PVOID cookie)
 
 /* Message 1 returns the protected volume and exact namespace list.
    Message 2 releases an empty job. Message 3 checks ongoing protection.
-   The trusted worker sends message 4 only after a complete initial scan. */
+   The trusted worker sends message 4 after a complete initial scan and
+   message 5 if its mount disappears while the port remains open. */
 static NTSTATUS
 ProjectMessage(PVOID cookie, PVOID input, ULONG inputBytes, PVOID output,
     ULONG outputBytes, PULONG returnedBytes)
@@ -205,6 +206,13 @@ ProjectMessage(PVOID cookie, PVOID input, ULONG inputBytes, PVOID output,
     ExAcquireFastMutex(&GuardLock);
     if (command == 2 && !client->Released) {
         client->Released = TRUE;
+        ExReleaseFastMutex(&GuardLock);
+        return STATUS_SUCCESS;
+    }
+    if (command == 5 && !client->Released) {
+        InterlockedExchange(&Quarantine, 1);
+        Ready = FALSE;
+        Draining = TRUE;
         ExReleaseFastMutex(&GuardLock);
         return STATUS_SUCCESS;
     }
