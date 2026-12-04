@@ -242,6 +242,30 @@ class PersonalWorkerTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertTrue(self.bridge.closed)
 
+    def test_failed_config_pipe_restarts_without_polling_the_closed_process(self):
+        from device_fabric.windows_appcontainer_terminal import TerminalDenied
+        from device_fabric.windows_personal_commander_transport import LOCAL_LIMITS_TOOL
+
+        process = MagicMock()
+        process.poll.side_effect = TerminalDenied('synthetic closed process')
+        self.args['start_dispatcher'] = lambda: process
+        self.bridge.dispatch = MagicMock(side_effect=PersonalPipeDenied('synthetic closed pipe'))
+
+        def session(**kwargs):
+            try:
+                kwargs['config_limits']()
+            except PersonalPipeDenied:
+                raise PersonalTransportDenied('synthetic limits failure') from None
+
+        with patch.object(worker, 'PersonalCommanderPipe', return_value=self.bridge), \
+             patch.object(worker, 'run_session', side_effect=session) as run:
+            self.assertEqual(worker.serve(self.raw, **self.args), 'dispatcher_failed')
+
+        run.assert_called_once()
+        self.bridge.dispatch.assert_called_once_with(LOCAL_LIMITS_TOOL, {})
+        process.poll.assert_not_called()
+        self.assertTrue(self.bridge.closed)
+
     def test_isolation_failure_during_session_closes_brokers_even_if_next_scan_would_pass(self):
         isolation = MagicMock(side_effect=(True, False, True))
         terminal = MagicMock()
