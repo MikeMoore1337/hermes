@@ -788,9 +788,9 @@ export async function preferPersonalWorkspace(args:unknown, devices:unknown,
     process_execution_verified:false,verification_required_before_write:true};
 }
 export async function addDiscoveredPersonalWorkspaces(catalog:Record<string,unknown>, devices:unknown,
-  invoke:(tool:string,input:Record<string,unknown>)=>Promise<unknown>): Promise<Record<string,unknown>> {
+  invoke:WorkspaceInvoke, readConfig?:PersonalConfigReader): Promise<Record<string,unknown>> {
   if (!Array.isArray(catalog.workspaces)) return catalog;
-  const targets=personalTargets(devices), results=await Promise.all(targets.map(t=>discoveredPersonal(t,invoke)));
+  const targets=personalTargets(devices), results=await Promise.all(targets.map(t=>discoveredPersonal(t,invoke,readConfig)));
   let result=catalog;
   const winIndex=targets.findIndex(t=>t.kind==='windows');
   if (winIndex>=0 && results[winIndex]===null) result=await addPersonalWindowsWorkspaces(result,devices,invoke);

@@ -35,7 +35,7 @@ NEWCALL = """    if (name === 'list_workspaces' || name === 'resolve_workspace' 
           : resolveApprovedWorkspace(args, devices);
       if (name === 'list_workspaces') {
         result = await addDiscoveredWorkspaces(result, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
-        result = await addDiscoveredPersonalWorkspaces(result, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input));
+        result = await addDiscoveredPersonalWorkspaces(result, devices, (tool, input) => invokeTool(hub, store, ctx, tool, input), readWorkspaceConfig);
       }
       if (name === 'resolve_workspace' && ((result.status === 'resolved' && result.scope === 'sandbox') ||
           (result.status === 'refused' && ['unknown_workspace','owner_device_unavailable'].includes(String(result.reason))))) {

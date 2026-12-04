@@ -371,6 +371,14 @@ when output is returned after the process has exited. The first block remains
 the unmodified output page; buffered output can still require further reads.
 An exit code describes the observed terminal process, not unrelated processes.
 
+This release excludes starting a terminal and sending terminal input on the
+Windows personal device. The relay checks both explicitly selected and default
+devices before dispatch and rejects recoverable terminal starts for the same
+device. Existing grants still govern reading output, stopping existing sessions,
+and using structured file tools. Windows workspace discovery uses the worker's
+structured configuration when present. Git observations that require a Windows
+shell report unavailable.
+
 **Current state (2026-10-24):** the owner-authorized Hermes BRC Docker relay
 is deployed with authenticated native MCP tools `list_workspaces` and
 `resolve_workspace`. Their presence was verified via exact pinned OCI CI,

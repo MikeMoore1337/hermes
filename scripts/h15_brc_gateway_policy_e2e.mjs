@@ -166,11 +166,22 @@ const personalInfo = { deviceId: personalId, name: personalName, platform: 'win3
 hub.get = (id) => id === personalId ? device : undefined;
 grant = { ...personalGrant };
 device.info = { ...personalInfo };
-for (const tool of ['write_file', 'start_process']) {
+for (const tool of ['write_file', 'get_file_info', 'force_terminate']) {
   const before = forwarded;
   const result = await invokeTool(hub, store, ctx, tool, {deviceId:personalId});
   if (!result.ok || forwarded !== before + 1) throw Error('PERSONAL_WINDOWS_REFUSED:' + tool);
 }
+const previousDefault = hub.resolveDefault;
+hub.resolveDefault = () => personalId;
+for (const tool of ['start_process', 'interact_with_process']) {
+  for (const target of [{deviceId:personalId}, {}]) {
+    const before = forwarded;
+    const result = await invokeTool(hub, store, ctx, tool, target);
+    if (result.ok || result.status !== 403 || result.message !== 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED'
+        || forwarded !== before) throw Error('PERSONAL_WINDOWS_TERMINAL_FORWARDED:' + tool);
+  }
+}
+hub.resolveDefault = previousDefault;
 for (const [label, changeGrant, changeInfo] of [
   ['wrong-stored-name', {name:'other'}, {}],
   ['wrong-stored-platform', {platform:'linux/docker'}, {}],
@@ -186,12 +197,12 @@ for (const [label, changeGrant, changeInfo] of [
   grant = { ...personalGrant, ...changeGrant };
   device.info = { ...personalInfo, ...changeInfo };
   const before = forwarded;
-  const result = await invokeTool(hub, store, ctx, 'start_process', {deviceId:personalId});
-  if (result.ok || forwarded !== before) throw Error('PERSONAL_WINDOWS_BOUNDARY_BYPASS:' + label);
+  const result = await invokeTool(hub, store, ctx, 'get_file_info', {deviceId:personalId});
+  if (result.ok || forwarded !== before) throw Error('PERSONAL_WINDOWS_IDENTITY_OR_GRANT_ACCEPTED:' + label);
 }
 grant = {...personalGrant, platform:'linux/docker'};
 device.info = {...personalInfo, platform:'linux'};
-if ((await invokeTool(hub, store, ctx, 'start_process', {deviceId:personalId})).ok)
+if ((await invokeTool(hub, store, ctx, 'write_file', {deviceId:personalId})).ok)
   throw Error('PERSONAL_ID_CANNOT_IMPERSONATE_SANDBOX');
 const readOnlyId = 'h454-win-native-' + 'b'.repeat(32);
 hub.get = id => id === readOnlyId ? device : undefined;
@@ -544,12 +555,14 @@ try {
       tools:['write_file','hermes_get_cached_result','hermes_inspect_personal_config','hermes_configure_personal_session','hermes_configure_personal_idle_timeout','hermes_configure_personal_result_limit','hermes_configure_personal_request_limit','hermes_configure_personal_terminal_limit'].map(name=>({name}))};
     hub.get=id=>id === personalId ? personalDevice : id === 'd-test' ? device : undefined;
     store.getDevice=id=>id === personalId ? personalGrant : id === 'd-test' ? grant : {user_id:'another-owner'};
-    let writes=0, lookups=0, settingsCalls=0, idleCalls=0, sessionSettings={revision:0,max_calls_per_connection:64,previous_max_calls_per_connection:null};
+    let writes=0, lookups=0, excludedTerminalCalls=0, settingsCalls=0, idleCalls=0;
+    let sessionSettings={revision:0,max_calls_per_connection:64,previous_max_calls_per_connection:null};
     let idleSettings={revision:0,idle_receive_timeout_seconds:50,previous_idle_receive_timeout_seconds:null};
     let resultCalls=0, resultSettings={revision:0,max_tool_result_bytes:1048576,previous_max_tool_result_bytes:null};
     let requestCalls=0, requestSettings={revision:0,max_tool_request_bytes:1048576,previous_max_tool_request_bytes:null};
     let terminalCalls=0, terminalSettings={revision:0,max_terminal_sessions:8,previous_max_terminal_sessions:null};
     hub.call=async (_id,name,args)=>{
+      if (['start_process','interact_with_process'].includes(name)) excludedTerminalCalls++;
       if (name === 'write_file') { writes++; throw Error('DEVICE_DISCONNECTED'); }
       if (name === 'hermes_get_cached_result') {
         lookups++;
@@ -602,6 +615,18 @@ try {
       }
       throw Error('UNEXPECTED_DEVICE_CALL');
     };
+    const excluded=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',
+      arguments:{deviceId:personalId}})).content[0].text);
+    for (const tool of ['start_process','interact_with_process']) {
+      const refused=await nextClient.callTool({name:'start_remote_tool_call',
+        arguments:{operationId:excluded.operationId,tool,arguments:{}}});
+      if (!refused.isError) throw Error('RECOVERABLE_WINDOWS_TERMINAL_ACCEPTED:' + tool);
+    }
+    const stillWaiting=JSON.parse((await nextClient.callTool({name:'get_tool_result',
+      arguments:{operationId:excluded.operationId}})).content[0].text);
+    if (stillWaiting.state!=='waiting' || excludedTerminalCalls!==0)
+      throw Error('RECOVERABLE_WINDOWS_TERMINAL_DISPATCHED');
+    await nextClient.callTool({name:'cancel_remote_tool_call',arguments:{operationId:excluded.operationId}});
     const lost=JSON.parse((await nextClient.callTool({name:'prepare_remote_tool_call',arguments:{deviceId:personalId}})).content[0].text);
     const launched=await nextClient.callTool({name:'start_remote_tool_call',arguments:{operationId:lost.operationId,
       tool:'write_file',arguments:{path:'fixture',content:'fixture'}}});
@@ -762,31 +787,35 @@ try {
       if (name==='hermes_inspect_personal_config') {
         if (opts.timeoutMs!==30_000 || Object.keys(args).length!==0) throw Error('WORKSPACE_CONFIG_QUERY_DRIFT');
         if (!personalConfigAvailable) return {content:[],isError:true};
-        const roots=['D:/Pet-projects/yfc-dev','D:/Pet-projects/financial-horizon']
+        const roots=['D:/Pet-projects/yfc-dev','D:/Pet-projects/financial-horizon','D:/Pet-projects/relay-scope-fixture']
           .map(path=>({access_path:path,original_path:path}));
         return {content:[{type:'text',text:JSON.stringify({schema:'hermes-personal-config-v1',roots,operations:['get_file_info']})}]};
       }
-      if (name==='start_process' && args.command.startsWith('"C:\\Windows\\System32\\WindowsPowerShell'))
-        return {content:[{type:'text',text:'Process 42 exited with code 0\nH1063_GIT_METADATA='+
-          Buffer.from(JSON.stringify(syntheticGit)).toString('base64')+'\n'}]};
       if (name==='get_file_info') return {content:[{type:'text',text:personalDirectoryAvailable
         ? 'isDirectory: true' : 'Directory unavailable'}],isError:!personalDirectoryAvailable};
       throw Error('UNEXPECTED_PROJECT_CALL');
     };
     hub.call=invokePersonalProject;
+    const listedPersonal=await nextClient.callTool({name:'list_workspaces',arguments:{}});
+    const listedValue=JSON.parse(listedPersonal.content[0].text);
+    if (listedPersonal.isError || listedValue.personal_discovery!=='complete' ||
+        !listedValue.workspaces.some(item=>item.name==='relay-scope-fixture-windows-original') ||
+        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config')
+      throw Error('PERSONAL_WINDOWS_STRUCTURED_WORKSPACE_LIST_FAILED');
+    projectCalls.length=0;
     const resolved=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'fh'}});
     const project=JSON.parse(resolved.content[0].text);
     if (resolved.isError || project.scope!=='native-personal' ||
         project.root!=='D:\\Pet-projects\\financial-horizon' || project.git_verified!==false ||
-        project.git_metadata_status!=='observed_not_attested' || project.head!==syntheticGit.head ||
+        project.git_metadata_status!=='unavailable' || Object.hasOwn(project,'head') ||
         project.verification_required_before_write!==true ||
-        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config,get_file_info,start_process')
+        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config,get_file_info')
       throw Error('PERSONAL_FIRST_PROJECT_ROUTING_FAILED');
     projectCalls.length=0;
     const qualified=await nextClient.callTool({name:'resolve_workspace',arguments:{project:'FH Windows'}});
     const qualifiedProject=JSON.parse(qualified.content[0].text);
     if (qualified.isError || qualifiedProject.root!==project.root || qualifiedProject.deviceId!==personalId ||
-        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config,get_file_info,start_process')
+        projectCalls.map(call=>call.name).join(',')!=='hermes_inspect_personal_config,get_file_info')
       throw Error('PERSONAL_QUALIFIED_ALIAS_ROUTING_FAILED');
     personalDirectoryAvailable=false;
     projectCalls.length=0;

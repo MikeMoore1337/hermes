@@ -41,6 +41,11 @@ GRANT_PATCH = (
     "  if (grant.paused) return { ok: false, status: 423, "
     "message: `Device ${dev.info.name} is paused by its owner.` };"
 )
+WINDOWS_ORIGINAL_TERMINAL_GATE = (
+    "\n  if (isWindowsPersonalTerminalExcluded(tool, deviceId)) {\n"
+    "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED' };\n"
+    "  }"
+)
 
 # Errors from an agent are untrusted. Persist/return only stable codes, not
 # arbitrary remote exception text that might contain a credential.
@@ -91,7 +96,7 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
       annotations:{...t.annotations,title:'Read local file',readOnlyHint:true,openWorldHint:false}};
   }
   if (t.name === 'start_process')
-    return {...t,description:'Start a terminal process on the selected device within its configured permissions and resource limits. Inspect the result and exit status; a disconnected or uncertain operation must not be repeated automatically.'};
+    return {...t,description:'Start a terminal process on the selected device within its configured permissions and resource limits. Windows personal terminals are unavailable in this release. Inspect the result and exit status; a disconnected or uncertain operation must not be repeated automatically.'};
   if (t.name === 'read_multiple_files') {
     const schema = t.inputSchema as {properties?:Record<string,unknown>};
     const paths = schema.properties?.paths as Record<string,unknown>|undefined;
@@ -113,7 +118,7 @@ CATALOG_SOURCE = CATALOG_SOURCE.replace(
   if (t.name === 'list_searches')
     return {...t,description:'List retained search sessions on the selected device, including running and completed sessions that have not yet been cleaned up. A listed session is not proof that its process is still running.'};
   if (t.name === 'interact_with_process')
-    return {...t,description:'Send input to an existing permitted terminal session and read its response. Session availability and permissions depend on the selected device.'};
+    return {...t,description:'Send input to an existing permitted terminal session and read its response. Windows personal terminals are unavailable in this release. Session availability and permissions depend on the selected device.'};
   if (t.name === 'kill_process') {
     const schema = t.inputSchema as {properties?:Record<string,unknown>};
     if (!schema.properties || !schema.properties.pid) throw Error('HERMES_PINNED_PID_SCHEMA_CHANGED');
@@ -146,8 +151,13 @@ const ALLOWED = new Set([
   'stop_search', 'list_searches', 'import_public_project', 'connect_original_vps_project', 'connect_original_windows_project',
 ]);
 
+export function isWindowsPersonalTerminalExcluded(name: string, deviceId: unknown): boolean {
+  return (name === 'start_process' || name === 'interact_with_process') &&
+    typeof deviceId === 'string' && /^h454-win-personal-[a-f0-9]{32}$/.test(deviceId);
+}
+
 export function isPermittedRemoteTool(name: string, args: Record<string, unknown>): boolean {
-  if (!ALLOWED.has(name)) return false;
+  if (!ALLOWED.has(name) || isWindowsPersonalTerminalExcluded(name, args.deviceId)) return false;
   if (name === 'read_file' && args.isUrl === true) return false;
   if (name === 'get_more_search_results' &&
       ((args.offset !== undefined && !Number.isSafeInteger(args.offset)) ||
@@ -198,14 +208,17 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     server = server.replace(STATIC_LIST_MARKER, STATIC_LIST_REPLACEMENT)
     invoke = invoke.replace(
         "import { createHash } from 'node:crypto';",
-        "import { createHash } from 'node:crypto';\nimport { isPermittedRemoteTool } from './hermes-policy.js';",
+        "import { createHash } from 'node:crypto';\nimport { isPermittedRemoteTool } from './hermes-policy.js';"
+        "\nimport { isWindowsPersonalTerminalExcluded } from './hermes-policy.js';",
     )
     invoke = invoke.replace(
         INVOKE_MARKER,
-        INVOKE_MARKER + "\n  if (!isPermittedRemoteTool(tool, args)) {\n"
+        INVOKE_MARKER + "\n  if (isWindowsPersonalTerminalExcluded(tool, args.deviceId)) {\n"
+        "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED' };\n  }"
+        "\n  if (!isPermittedRemoteTool(tool, args)) {\n"
         "    return { ok: false, status: 403, message: 'HERMES_REMOTE_TOOL_DENIED' };\n  }",
     )
-    invoke = invoke.replace(GRANT_MARKER, GRANT_PATCH, 1)
+    invoke = invoke.replace(GRANT_MARKER, GRANT_PATCH + WINDOWS_ORIGINAL_TERMINAL_GATE, 1)
     invoke = invoke.replace(ERROR_MARKER, ERROR_PATCH, 1)
     invoke = invoke.replace(AUDIT_SUCCESS_MARKER, AUDIT_SUCCESS_PATCH, 1)
     invoke = invoke.replace('error: message });', 'error: safeCode });', 1)

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from scripts.h15_brc_harden_gateway import (
     apply, SERVER, INVOKE, POLICY, CATALOG, SERVER_IMPORT, SERVER_LIST, INVOKE_MARKER,
     STATIC_LIST_MARKER, GRANT_MARKER, GRANT_PATCH, ERROR_MARKER, ERROR_PATCH, AUDIT_SUCCESS_MARKER,
+    WINDOWS_ORIGINAL_TERMINAL_GATE,
 )
 from scripts.h15_remote_commander_candidate_audit import AuditError
 
@@ -57,6 +58,7 @@ class GatewayPolicyTests(unittest.TestCase):
         self.assertIn("isPermittedRemoteTool(tool, args)", invoke)
         self.assertIn("HERMES_REMOTE_TOOL_DENIED", invoke)
         self.assertIn(GRANT_PATCH, invoke)
+        self.assertIn(GRANT_PATCH + WINDOWS_ORIGINAL_TERMINAL_GATE, invoke)
         self.assertNotIn(GRANT_MARKER, invoke)
         self.assertIn("HERMES_DEVICE_GRANT_REVOKED", invoke)
         self.assertIn("grant.user_id !== ctx.userId", invoke)
@@ -125,6 +127,15 @@ assert.equal(p.isPermittedRemoteTool('connect_original_windows_project',{deviceI
 for(const args of [{},{deviceId:'h15-win-'+'a'.repeat(12)},{deviceId:'h454-win-native-'+'a'.repeat(32)}])
   for(const name of ['import_public_project','connect_original_vps_project','connect_original_windows_project'])
     assert.equal(p.isPermittedRemoteTool(name,args),false);
+const windows={deviceId:'h454-win-personal-'+'a'.repeat(32)};
+const linux={deviceId:'h454-linux-personal-hermes-'+'a'.repeat(32)};
+for (const tool of ['start_process','interact_with_process']) {
+  assert.equal(p.isPermittedRemoteTool(tool,windows),false);
+  assert.equal(p.isPermittedRemoteTool(tool,linux),true);
+  assert.equal(p.isPermittedRemoteTool(tool,{}),true);
+}
+for (const tool of ['get_file_info','read_file','force_terminate'])
+  assert.equal(p.isPermittedRemoteTool(tool,windows),true);
 """
         result = subprocess.run([node, '-e', code, str(module)], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
