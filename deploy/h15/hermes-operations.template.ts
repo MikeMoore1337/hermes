@@ -276,48 +276,26 @@ export function personalProfile(id:string):{name:string;platform:string}|null {
       : /^h454-linux-personal-yfc-[0-9a-f]{32}$/.test(id)
         ? {name:'H454 YFC VPS personal Commander',platform:'linux'} : null;
 }
-function agentVersion(value:unknown):string|null {
+export function agentVersion(value:unknown):string|null {
   return typeof value === 'string' && /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(value) ? value : null;
 }
 
-/** Read the owner-scoped journal and already observed settings. Never call a worker. */
-export function personalDeviceObservation(id:string, hub:DeviceHub, store:SqliteStore, owner:string, now:number) {
-  const profile=personalProfile(id), grant=store.getDevice(id);
-  if (!profile || !grant || grant.device_id!==id || grant.user_id!==owner ||
-      grant.name!==profile.name || grant.platform!==profile.platform || ![0,1].includes(grant.paused)) return null;
+/** Read already observed settings for the current authenticated socket. */
+export function observedPersonalSettings(id:string, hub:DeviceHub, store:SqliteStore, owner:string, now:number) {
   const target=configTarget(id,hub,store,owner);
-  const seen=target?.dev.lastSeen ?? grant.last_seen ?? 0;
-  const age=Math.min(86400,Math.max(0,Math.floor((now-seen)/1000)));
-  const status=grant.paused ? 'paused' : !target ? 'offline' : age>300 ? 'stale' : 'online';
-  const current=status==='online' ? target : null;
-  const observation=current ? observedWorkerSettings.get(current.dev.socket) : undefined;
+  if (!target || now-target.dev.lastSeen>=301_000) return {worker_settings_observed_at_ms:null,settings:[]};
+  const observation=observedWorkerSettings.get(target.dev.socket);
   const settings=observation && now>=observation.observedAt && now-observation.observedAt<=300_000
     ? [...observation.settings] : [];
   const workerSettingsTime=settings.length ? observation?.observedAt ?? null : null;
-  if (current) {
-    try {
-      const state=settingObservation({relay_operation_settings:relayLimit(store,owner,id,grant.token_hash)},
-        'max_running_recoverable_calls');
-      if (state) settings.push(state);
-    } catch { /* No inferred limit when the journal cannot be read. */ }
-  }
-  let operations=null;
   try {
-    const journal=grant.paused ? null : recentOperationMetadata(store,owner,id,10);
-    if (journal?.status==='ok' && Array.isArray(journal.operations)) {
-      operations=journal.operations.filter(row => Number.isSafeInteger(row.updated_at_ms) &&
-        row.updated_at_ms<=now && now-row.updated_at_ms<=RETENTION_MS &&
-        ['waiting','running','success','error','unknown','cancelled','not_started'].includes(row.state) &&
-        (row.tool===null || (typeof row.tool==='string' && /^[a-z][a-z0-9_]{0,63}$/.test(row.tool) &&
-          isPermittedRemoteTool(row.tool,{deviceId:id}))))
-        .map(row=>({tool:row.tool,state:row.state,updated_at_ms:row.updated_at_ms}));
-    }
-  } catch { /* The journal is independently unavailable. */ }
-  return {name:profile.name,status,last_seen_age_seconds:age,agent_version:agentVersion(current?.dev.info.agentVersion),
-    worker_settings_observed_at_ms:workerSettingsTime,
-    settings,operations};
+    const state=settingObservation({relay_operation_settings:relayLimit(store,owner,id,target.grant.token_hash)},
+      'max_running_recoverable_calls');
+    if (state) settings.push(state);
+  } catch { /* No inferred limit when the journal cannot be read. */ }
+  return {worker_settings_observed_at_ms:workerSettingsTime,settings};
 }
-function configTarget(id:string, hub:DeviceHub, store:SqliteStore, owner:string) {
+export function configTarget(id:string, hub:DeviceHub, store:SqliteStore, owner:string) {
   const profile = personalProfile(id), grant = store.getDevice(id), dev = hub.get(id);
   if (!profile || !grant || grant.device_id !== id || grant.user_id !== owner || grant.paused || !dev ||
       dev.ownerId !== owner || grant.name !== profile.name || grant.platform !== profile.platform ||

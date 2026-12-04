@@ -6,7 +6,9 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import type { DeviceHub } from './device-hub.js';
 import type { SqliteStore } from './store/sqlite.js';
-import { personalDeviceObservation, personalProfile } from './mcp/hermes-operations.js';
+import { agentVersion, configTarget, observedPersonalSettings, personalProfile,
+  recentOperationMetadata } from './mcp/hermes-operations.js';
+import { isPermittedRemoteTool } from './mcp/hermes-policy.js';
 
 export const OBSERVER_FILE = '/state/hermes-brc-observation.json';
 export const OBSERVER_ENABLE_FILE = '/state/.hermes-brc-observer-enable';
@@ -25,6 +27,32 @@ const WORKSPACES = [
   ['financial-horizon', 'main'],
 ] as const;
 const DEVICE_ID = /^[A-Za-z0-9_-]{8,128}$/;
+
+/** Read the owner-scoped journal and already observed settings without contacting a worker. */
+function personalDeviceObservation(id:string, hub:DeviceHub, store:SqliteStore, owner:string, now:number) {
+  const profile=personalProfile(id), grant=store.getDevice(id);
+  if (!profile || !grant || grant.device_id!==id || grant.user_id!==owner ||
+      grant.name!==profile.name || grant.platform!==profile.platform || ![0,1].includes(grant.paused)) return null;
+  const target=configTarget(id,hub,store,owner);
+  const seen=target?.dev.lastSeen ?? grant.last_seen ?? 0;
+  const age=Math.min(86400,Math.max(0,Math.floor((now-seen)/1000)));
+  const status=grant.paused ? 'paused' : !target ? 'offline' : age>300 ? 'stale' : 'online';
+  let operations=null;
+  try {
+    const journal=grant.paused ? null : recentOperationMetadata(store,owner,id,10);
+    if (journal?.status==='ok' && Array.isArray(journal.operations)) {
+      operations=journal.operations.filter(row => Number.isSafeInteger(row.updated_at_ms) &&
+        row.updated_at_ms<=now && now-row.updated_at_ms<=86_400_000 &&
+        ['waiting','running','success','error','unknown','cancelled','not_started'].includes(row.state) &&
+        (row.tool===null || (typeof row.tool==='string' && /^[a-z][a-z0-9_]{0,63}$/.test(row.tool) &&
+          isPermittedRemoteTool(row.tool,{deviceId:id}))))
+        .map(row=>({tool:row.tool,state:row.state,updated_at_ms:row.updated_at_ms}));
+    }
+  } catch { /* The journal is independently unavailable. */ }
+  return {name:profile.name,status,last_seen_age_seconds:age,
+    agent_version:status==='online' ? agentVersion(target?.dev.info.agentVersion) : null,
+    ...observedPersonalSettings(id,hub,store,owner,now),operations};
+}
 
 function strictParent(directory: string): void {
   const info = fs.lstatSync(directory);
