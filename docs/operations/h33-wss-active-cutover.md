@@ -14,6 +14,8 @@ Read-only provenance observed on 2026-12-05: the installed #1031 switch script h
 
 The `h33_marker_files.py` and `h33_marker_journal.py` modules are isolated, no-CLI primitives for sealing a plan, acquiring guards, and retaining exact marker inodes. They are not a marker-resolution operator: host admission, exclusive maintenance, verified off-host backup, production guard lifecycle, and host-level interruption recovery remain unimplemented. Never invoke them directly on production or treat their unit tests as an execution permit.
 
+The experimental `h33_socket_fence.py` is a no-CLI pathname and recovery primitive, not a production exclusion mechanism. Existing socket connections survive the fence, and alternate listeners, active clients, service impact and host admission are not yet verified by an operator. Its transient local watchdog uses a bounded pidfd deadline and never controls remote services. Creating a new POSIX session does not leave the SSH control group: the live session uses KillMode=control-group, so termination of that group can kill both owner and watchdog. An isolated local fixture showed that a separate temporary systemd scope survives termination of an outer scope, but that arrangement has not been validated on the VPS. Do not apply this primitive to a live Docker socket without a complete reviewed admission and recovery path.
+
 ## Read-only plan and approved cutover
 
 On the intended host, after installing the separately approved release, assign `H33_RELEASE_SHA` to that exact 40-character SHA and `H33_REQUIRED_FREE_BYTES` to the independently reviewed positive reserve. Do not select a value merely to pass the check. The following uses the installed root-owned code with Python isolated mode and no bytecode cache:
