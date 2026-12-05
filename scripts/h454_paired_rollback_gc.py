@@ -91,15 +91,19 @@ def require_no_host_cutover_pending():
         fd = os.open(HOST_STATE_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             opened, named = os.fstat(fd), HOST_STATE_ROOT.lstat()
+            def identity(info):
+                return (info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode,
+                        info.st_mtime_ns, info.st_ctime_ns)
             require(stat.S_ISDIR(opened.st_mode) and opened.st_uid == opened.st_gid == 0
                     and not opened.st_mode & 0o022
-                    and (opened.st_dev, opened.st_ino) == (named.st_dev, named.st_ino),
+                    and identity(opened) == identity(named),
                     "HOST_PENDING_ROOT_UNSAFE")
             names = os.listdir(fd)
+            repeated = os.listdir(fd)
             after, named_after = os.fstat(fd), HOST_STATE_ROOT.lstat()
-            require(len(names) <= 10000 and
-                    (opened.st_dev, opened.st_ino) == (after.st_dev, after.st_ino)
-                    == (named_after.st_dev, named_after.st_ino), "HOST_PENDING_ROOT_CHANGED")
+            require(len(names) <= 10000 and sorted(names) == sorted(repeated)
+                    and identity(opened) == identity(after) == identity(named_after),
+                    "HOST_PENDING_ROOT_CHANGED")
         finally:
             os.close(fd)
     except OSError:

@@ -68,6 +68,16 @@ class ActivePinsSelectionTests(unittest.TestCase):
         (self.root / "hermes-other-service.pending").write_bytes(b"synthetic")
         self.assertEqual(gc.protected_refs()[0], self.old)
 
+    def test_marker_created_during_directory_scan_fails_closed(self):
+        listdir = os.listdir
+        def create_after_snapshot(fd):
+            names = listdir(fd)
+            (self.root / "hermes-h454-new-cutover.pending").write_bytes(b"synthetic")
+            return names
+        with mock.patch.object(gc.os, "listdir", side_effect=create_after_snapshot):
+            with self.assertRaisesRegex(gc.Blocked, "HOST_PENDING_ROOT_CHANGED"):
+                gc.protected_refs()
+
     def test_unreadable_or_symlinked_host_pending_root_fails_closed(self):
         with mock.patch.object(gc.os, "listdir", side_effect=PermissionError("synthetic")):
             with self.assertRaisesRegex(gc.Blocked, "HOST_PENDING_UNREADABLE"):
