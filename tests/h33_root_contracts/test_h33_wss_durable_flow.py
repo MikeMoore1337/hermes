@@ -165,5 +165,43 @@ class DurableFlowTests(unittest.TestCase):
         self.assertEqual(host.relay, "running")
 
 
+    def test_sigkill_after_first_guard_is_recoverable_from_durable_files(self):
+        import signal
+        from unittest.mock import patch
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                host = self.new_host()
+                create = journal.files.create
+
+                def kill_after_task_guard(directory, name, value, **kwargs):
+                    result = create(directory, name, value, **kwargs)
+                    if name == journal.TASK_MARKER:
+                        os.kill(os.getpid(), signal.SIGKILL)
+                    return result
+
+                with patch.object(journal.files, "create", side_effect=kill_after_task_guard):
+                    cutover(host, self.baseline)
+            finally:
+                os._exit(3)
+
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFSIGNALED(status))
+        self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
+        saved = journal.Journal(self.fd).read_record()
+        self.assertEqual(saved.phase, "PREPARED")
+        self.assertTrue((Path(self.tmp.name) / journal.TASK_MARKER).exists())
+        self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
+        host = self.new_host()
+        host.evidence = True
+        result = recover(host, saved)
+        self.assertEqual(result.phase, "RECOVERED")
+        self.assertEqual((host.old, host.source, host.pins, host.relay),
+                         ("running", "old", "old", "running"))
+        self.assertFalse((Path(self.tmp.name) / journal.TASK_MARKER).exists())
+        self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
+
+
 if __name__ == "__main__":
     unittest.main()
