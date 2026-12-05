@@ -98,5 +98,72 @@ class DurableFlowTests(unittest.TestCase):
         self.assertNotIn("restore_old", host.history)
 
 
+    def test_interruption_after_complete_record_can_restore_the_exact_old_sidecar(self):
+        host = self.new_host()
+
+        def interrupted_complete(record):
+            raise OSError("synthetic interruption before task guard removal")
+
+        host.complete = interrupted_complete
+        with self.assertRaises(OSError):
+            cutover(host, self.baseline)
+        saved = journal.Journal(self.fd).read_record()
+        self.assertEqual(saved.phase, "COMPLETE")
+        self.assertTrue((Path(self.tmp.name) / journal.TASK_MARKER).exists())
+        self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
+        host.store = journal.Journal(self.fd)
+        result = recover(host, saved)
+        self.assertEqual(result.phase, "RECOVERED")
+        self.assertEqual((host.old, host.source, host.pins, host.relay),
+                         ("running", "old", "old", "running"))
+        self.assertFalse((Path(self.tmp.name) / journal.TASK_MARKER).exists())
+        self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
+
+    def test_interruption_between_guards_restores_without_touching_relay(self):
+        from unittest.mock import patch
+
+        host = self.new_host()
+        create = journal.files.create
+
+        def interrupt(directory, name, value, **kwargs):
+            if name == journal.RECONCILER_MARKER:
+                raise OSError("synthetic interruption between guards")
+            return create(directory, name, value, **kwargs)
+
+        with patch.object(journal.files, "create", side_effect=interrupt):
+            with self.assertRaises(OSError):
+                cutover(host, self.baseline)
+        saved = journal.Journal(self.fd).read_record()
+        self.assertEqual(saved.phase, "PREPARED")
+        self.assertTrue((Path(self.tmp.name) / journal.TASK_MARKER).exists())
+        self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
+        result = recover(host, saved)
+        self.assertEqual(result.phase, "RECOVERED")
+        self.assertEqual((host.old, host.source, host.pins, host.relay),
+                         ("running", "old", "old", "running"))
+        self.assertFalse((Path(self.tmp.name) / journal.TASK_MARKER).exists())
+        self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
+
+    def test_lost_journal_acknowledgement_never_retries_docker_stop(self):
+        host = self.new_host()
+        write = host.write_record
+
+        def interrupted_write(record):
+            write(record)
+            if record.phase == "STOPPING_OLD":
+                raise OSError("synthetic lost journal acknowledgement")
+
+        host.write_record = interrupted_write
+        with self.assertRaises(OSError):
+            cutover(host, self.baseline)
+        saved = journal.Journal(self.fd).read_record()
+        self.assertEqual(saved.phase, "STOPPING_OLD")
+        with self.assertRaisesRegex(Hold, "DOCKER_OUTCOME_AMBIGUOUS"):
+            recover(host, saved)
+        self.assertTrue((Path(self.tmp.name) / journal.TASK_MARKER).exists())
+        self.assertNotIn("stop", host.history)
+        self.assertEqual(host.relay, "running")
+
+
 if __name__ == "__main__":
     unittest.main()
