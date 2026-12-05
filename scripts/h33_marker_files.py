@@ -119,3 +119,71 @@ def move_marker(host: int, archive: int, pins: int, name: str, digest: str,
     final = _read(target, name, digest, expected)
     if final is None or final.st_nlink != 1 or (final.st_dev, final.st_ino) != (saved.st_dev, saved.st_ino):
         raise Hold("MARKER_FINAL_DRIFT")
+
+
+def _marker_names(directory: int, *, skip_guard: bool) -> set[str]:
+    before = os.fstat(directory)
+    first = sorted(os.listdir(directory))
+    second = sorted(os.listdir(directory))
+    after = os.fstat(directory)
+    if (first != second or len(first) > 10000
+            or (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_ctime_ns) !=
+               (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_ctime_ns)):
+        raise Hold("MARKER_DIRECTORY_DRIFT")
+    return {name for name in first if name.startswith("hermes-h454-")
+            and name.endswith("-cutover.pending") and not (skip_guard and name == HOST_GUARD)}
+
+
+def _validate_set(host: int, archive: int, pins: int, plan: dict,
+                  guard: bytes) -> None:
+    """Validate the entire set before changing any marker and after each move."""
+    if type(plan) is not dict or not 1 <= len(plan) <= 64:
+        raise Hold("MARKER_PLAN_INVALID")
+    _guards(host, pins, guard)
+    if files.read(pins, "capacity-1031-cutover.pending", mode=0o600, maximum=128) != b"CAPACITY_1031\n":
+        raise Hold("CAPACITY_GUARD_DRIFT")
+    host_names = _marker_names(host, skip_guard=True)
+    archive_names = _marker_names(archive, skip_guard=False)
+    if host_names | archive_names != set(plan):
+        raise Hold("MARKER_SET_DRIFT")
+    for name in sorted(plan):
+        item = plan[name]
+        if (not isinstance(name, str) or not _NAME.fullmatch(name) or name == HOST_GUARD
+                or type(item) is not tuple or len(item) != 2
+                or not isinstance(item[0], str) or re.fullmatch(r"[a-f0-9]{64}", item[0]) is None
+                or type(item[1]) is not tuple or len(item[1]) != 4
+                or any(type(v) is not int or v < 0 for v in item[1])):
+            raise Hold("MARKER_PLAN_INVALID")
+        left = _read(host, name, item[0], item[1])
+        right = _read(archive, name, item[0], item[1])
+        if left is None and right is None:
+            raise Hold("MARKER_MISSING")
+        if left is not None and right is not None:
+            if (left.st_nlink != 2 or right.st_nlink != 2
+                    or (left.st_dev, left.st_ino) != (right.st_dev, right.st_ino)):
+                raise Hold("MARKER_COLLISION")
+        elif (left or right).st_nlink != 1:
+            raise Hold("MARKER_LINK_UNSAFE")
+    _guards(host, pins, guard)
+
+
+def move_marker_set(host: int, archive: int, pins: int, plan: dict,
+                    guard: bytes, *, to_archive: bool) -> None:
+    """Move a reviewed set without releasing guards or auto-retrying failures.
+
+    This is only a file primitive. It has no production host admission, backup
+    verification, operator exclusion, guard lifecycle, CLI, or release path.
+    """
+    if type(to_archive) is not bool:
+        raise Hold("MARKER_ARGUMENT_INVALID")
+    _validate_set(host, archive, pins, plan, guard)
+    for name in sorted(plan):
+        digest, expected = plan[name]
+        move_marker(host, archive, pins, name, digest, guard, expected, to_archive=to_archive)
+        _validate_set(host, archive, pins, plan, guard)
+    desired = archive if to_archive else host
+    other = host if to_archive else archive
+    if (_marker_names(desired, skip_guard=desired == host) != set(plan)
+            or _marker_names(other, skip_guard=other == host)):
+        raise Hold("MARKER_SET_INCOMPLETE")
+    _guards(host, pins, guard)

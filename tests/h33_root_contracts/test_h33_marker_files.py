@@ -30,6 +30,7 @@ class MarkerFileTests(unittest.TestCase):
         self.guard = b"reviewed guard\n"
         files.create(self.h, marker.HOST_GUARD, self.guard)
         files.create(self.p, marker.PIN_GUARD, self.guard)
+        files.create(self.p, "capacity-1031-cutover.pending", b"CAPACITY_1031\n")
         self.name = "hermes-h454-personal-1023-cutover.pending"
         self.value = b"historical marker\n"
         files.create(self.h, self.name, self.value)
@@ -170,6 +171,71 @@ class MarkerFileTests(unittest.TestCase):
                                self.guard, self.expected, to_archive=True)
         self.assertEqual((self.host / self.name).read_bytes(), self.value)
         self.assertFalse((self.archive / self.name).exists())
+
+
+    def set_plan(self):
+        second = "hermes-h454-personal-1035-cutover.pending"
+        files.create(self.h, second, b"second marker\n")
+        info = os.stat(second, dir_fd=self.h, follow_symlinks=False)
+        return {self.name: (self.digest, self.expected),
+                second: (hashlib.sha256(b"second marker\n").hexdigest(),
+                         (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))}
+
+    def transfer_set(self, plan, to_archive):
+        marker.move_marker_set(self.h, self.a, self.p, plan, self.guard, to_archive=to_archive)
+
+    def test_complete_set_round_trip_keeps_guards_and_exact_markers(self):
+        plan = self.set_plan()
+        self.transfer_set(plan, True)
+        self.assertTrue(all(not (self.host / n).exists() and (self.archive / n).exists() for n in plan))
+        self.assertTrue((self.host / marker.HOST_GUARD).exists())
+        self.assertTrue((self.pins / marker.PIN_GUARD).exists())
+        self.transfer_set(plan, False)
+        self.assertTrue(all((self.host / n).exists() and not (self.archive / n).exists() for n in plan))
+        self.assertTrue((self.pins / "capacity-1031-cutover.pending").exists())
+
+    def test_interrupted_set_keeps_guards_and_explicit_restore_recovers_all(self):
+        plan = self.set_plan()
+        original = marker.move_marker
+        calls = []
+        def stop_after_one(*args, **kwargs):
+            if calls:
+                raise OSError("synthetic interruption between markers")
+            result = original(*args, **kwargs)
+            calls.append(args[3])
+            return result
+        with patch.object(marker, "move_marker", side_effect=stop_after_one), self.assertRaises(OSError):
+            self.transfer_set(plan, True)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue((self.host / marker.HOST_GUARD).exists())
+        self.assertTrue((self.pins / marker.PIN_GUARD).exists())
+        self.transfer_set(plan, False)
+        self.assertTrue(all((self.host / n).exists() and not (self.archive / n).exists() for n in plan))
+
+    def test_foreign_pending_file_blocks_before_any_marker_move(self):
+        plan = self.set_plan()
+        foreign = self.host / "hermes-h454-foreign_UNEXPECTED-cutover.pending"
+        foreign.write_bytes(b"foreign")
+        with self.assertRaisesRegex(Hold, "MARKER_SET_DRIFT"):
+            self.transfer_set(plan, True)
+        self.assertTrue(all((self.host / n).exists() for n in plan))
+        self.assertEqual(foreign.read_bytes(), b"foreign")
+
+    def test_changed_later_member_blocks_whole_set_before_any_move(self):
+        plan = self.set_plan()
+        second = next(n for n in plan if n != self.name)
+        (self.host / second).write_bytes(b"tampered")
+        with self.assertRaises(Hold):
+            self.transfer_set(plan, True)
+        self.assertTrue((self.host / self.name).exists())
+        self.assertFalse((self.archive / self.name).exists())
+
+    def test_capacity_marker_is_required_even_with_other_guards(self):
+        plan = self.set_plan()
+        (self.pins / "capacity-1031-cutover.pending").unlink()
+        with self.assertRaises((Hold, FileNotFoundError)):
+            self.transfer_set(plan, True)
+        self.assertTrue(all((self.host / n).exists() for n in plan))
 
 
 if __name__ == "__main__":
