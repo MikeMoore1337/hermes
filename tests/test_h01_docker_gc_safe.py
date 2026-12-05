@@ -23,6 +23,35 @@ class H01GCProtectionTests(unittest.TestCase):
                               Path(directory.name).resolve() / "h454-rollback-gc.json")
         policy.start()
         self.addCleanup(policy.stop)
+        active = patch.object(gc.paired, "ACTIVE_POLICY",
+                              Path(directory.name).resolve() / "h33-wss-active.json")
+        active.start()
+        self.addCleanup(active.stop)
+        host_guard = patch.object(gc.paired, "require_no_host_cutover_pending")
+        host_guard.start()
+        self.addCleanup(host_guard.stop)
+
+    def test_unresolved_host_cutover_blocks_legacy_and_paired_before_image_or_pruning(self):
+        root, hostname = self.host()
+        with root, hostname, patch.object(gc.paired, "require_no_host_cutover_pending",
+                                           side_effect=gc.paired.Blocked("HOST_CUTOVER_PENDING")), \
+                patch.object(gc, "protected_identity") as pin, \
+                patch.object(gc.paired, "load_policy") as policy, \
+                patch.object(gc.subprocess, "run") as child:
+            with self.assertRaisesRegex(gc.GCBlocked, "paired_gc_host_cutover_pending"):
+                gc.run_gc(apply=True)
+        pin.assert_not_called()
+        policy.assert_not_called()
+        child.assert_not_called()
+
+    def test_active_pin_opt_in_never_uses_legacy_gc_without_paired_policy(self):
+        root, hostname = self.host()
+        with root, hostname, patch.object(gc, "safe_image", return_value="sha256:" + "a" * 64), \
+                patch.object(gc.paired, "active_pins_path", return_value=Path("/synthetic/active/pins.json")), \
+                patch.object(gc.subprocess, "run") as child:
+            with self.assertRaisesRegex(gc.GCBlocked, "paired_policy_required_for_active_pins"):
+                gc.run_gc(apply=True)
+            child.assert_not_called()
 
     def test_unreadable_policy_never_falls_back_to_legacy_gc(self):
         root, hostname = self.host()

@@ -156,6 +156,12 @@ def protected_identity() -> tuple[str, str]:
 def run_gc(*, apply: bool = False) -> dict[str, object]:
     if os.geteuid() != 0 or socket.gethostname() != TARGET_HOST:
         raise GCBlocked("wrong_host_or_privilege")
+    try:
+        # This must precede both legacy and paired GC, even when the pinned
+        # H-01 image has subsequently been restored.
+        paired.require_no_host_cutover_pending()
+    except paired.Blocked as exc:
+        raise GCBlocked("paired_gc_" + str(exc).lower()) from None
     before = protected_identity()
     try:
         policy = paired.load_policy()
@@ -164,14 +170,20 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
             if not apply:
                 return {"status": "DRY_RUN", "pin": before[0], "mutated": False,
                         "paired_gc": report}
-            # Scoped policy replaces old generic rollback and image pruning.
-            # Builder cache is still cleaned with the existing seven-day filter.
-            jobs = (GC_JOBS[1],)
+            # Paired mode must not prune a daemon-wide build cache: age alone
+            # cannot establish that its entries belong to this project.
+            jobs = ()
         else:
+            # An active alternate WSS pin root must never fall back to the
+            # legacy broad GC path if the paired retention policy is absent.
+            if paired.active_pins_path() is not None:
+                raise GCBlocked("paired_policy_required_for_active_pins")
             report = None
             if not apply:
                 return {"status": "DRY_RUN", "pin": before[0], "mutated": False}
             jobs = GC_JOBS
+    except GCBlocked:
+        raise
     except paired.Blocked as exc:
         raise GCBlocked("paired_gc_" + str(exc).lower()) from None
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
