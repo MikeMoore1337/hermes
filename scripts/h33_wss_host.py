@@ -44,6 +44,7 @@ CURRENT_SOURCE = "proxy-personal-capacity-3b306dc9.mjs"
 OLD_CHECKPOINT = "hermes-h454-wss-proxy-h33-original-rollback"
 NEW_CHECKPOINT = "hermes-h454-wss-proxy-h33-candidate-hold"
 DEPLOY_LOCK = Path("/run/lock/hermes-main-deploy.lock")
+DOCKER_ROOT = Path("/var/lib/docker")
 FIXED = Baseline(RELAY, SIDECAR, PINS_SHA256, PROFILE_SHA256, OLD_SOURCE_SHA256, CURRENT_SOURCE_SHA256, 0)
 
 
@@ -59,6 +60,50 @@ def require(value: object, reason: str) -> None:
 
 def digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
+
+
+def _storage_target(path: Path) -> dict:
+    """Read available blocks from a verified directory without creating files."""
+    for parent in (path, *path.parents):
+        release._directory(parent)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        before, named = os.fstat(fd), path.lstat()
+        require(stat.S_ISDIR(before.st_mode) and before.st_uid == before.st_gid == 0
+                and not before.st_mode & 0o022
+                and (before.st_dev, before.st_ino) == (named.st_dev, named.st_ino),
+                "STORAGE_DIRECTORY_UNSAFE")
+        fs = os.fstatvfs(fd)
+        require(type(fs.f_bavail) is int and type(fs.f_frsize) is int
+                and fs.f_bavail >= 0 and fs.f_frsize > 0, "STORAGE_MEASUREMENT_INVALID")
+        available = fs.f_bavail * fs.f_frsize
+        after, named_after = os.fstat(fd), path.lstat()
+        require((before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+                == (named_after.st_dev, named_after.st_ino), "STORAGE_DIRECTORY_CHANGED")
+        return {"device": before.st_dev, "inode": before.st_ino, "available_bytes": available}
+    finally:
+        os.close(fd)
+
+
+def storage_observation(required_free_bytes: int, *, expected_devices: dict | None = None) -> dict:
+    """Enforce an externally reviewed reserve; the number is not proof of adequacy."""
+    require(type(required_free_bytes) is int and 0 < required_free_bytes <= 2**60,
+            "STORAGE_RESERVE_REQUIRED")
+    require(gc.docker("info", "--format", "{{.DockerRootDir}}") == str(DOCKER_ROOT), "DOCKER_ROOT_CHANGED")
+    targets = {"pins": _storage_target(gc.PIN_ROOT), "config": _storage_target(gc.ACTIVE_POLICY.parent),
+               "docker": _storage_target(DOCKER_ROOT)}
+    devices = {key: {"device": value["device"], "inode": value["inode"]} for key, value in targets.items()}
+    if expected_devices is not None:
+        require(type(expected_devices) is dict and devices == expected_devices, "STORAGE_TOPOLOGY_CHANGED")
+    require(all(value["available_bytes"] >= required_free_bytes for value in targets.values()),
+            "STORAGE_RESERVE_UNAVAILABLE")
+    return {"required_free_bytes": required_free_bytes, "targets": targets}
+
+
+def storage_policy(observation: dict) -> dict:
+    return {"required_free_bytes": observation["required_free_bytes"],
+            "devices": {key: {"device": value["device"], "inode": value["inode"]}
+                        for key, value in observation["targets"].items()}}
 
 
 def profile_digest(sidecar: dict) -> str:
@@ -371,8 +416,9 @@ def _candidate(record: Record, *, allow_names: tuple[str, ...]) -> dict:
 class HostBackend:
     """Identity-guarded host adapter for the journalled transaction."""
 
-    def __init__(self, approved_sha: str | None = None):
+    def __init__(self, approved_sha: str | None = None, *, reviewed_storage: dict | None = None):
         self.approved_sha = approved_sha
+        self.reviewed_storage = reviewed_storage
         self.active_fd: int | None = None
 
     @contextmanager
@@ -449,7 +495,14 @@ class HostBackend:
         self.active_fd = fd
 
     def checked_baseline(self) -> Baseline:
+        self.check_storage()
         return read_current_baseline()
+
+    def check_storage(self) -> None:
+        policy = self.reviewed_storage
+        require(type(policy) is dict and set(policy) == {"required_free_bytes", "devices"},
+                "STORAGE_RESERVE_REQUIRED")
+        storage_observation(policy["required_free_bytes"], expected_devices=policy["devices"])
 
     def assert_no_transaction(self) -> None:
         _assert_gc_remains_closed()
@@ -532,6 +585,7 @@ class HostBackend:
 
     def stop_old(self, record: Record) -> None:
         require(read_current_baseline(owned_guards=True, expected=record.baseline) == record.baseline, "BASELINE_DRIFT")
+        self.check_storage()
         stage1.docker("stop", "--time", "12", SIDECAR)
         old = _old_container(allow_names=(gc.PROXY,))
         require(old["State"]["Running"] is False and old["State"]["Status"] == "exited", "OLD_STOP_UNVERIFIED")

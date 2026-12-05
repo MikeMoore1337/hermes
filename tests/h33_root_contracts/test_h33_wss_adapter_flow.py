@@ -153,6 +153,7 @@ class AdapterFlowTests(unittest.TestCase):
                     mock.patch.object(host.stage1, "PIN_ROOT", self.pin_root), mock.patch.object(host.stage1, "PINS", self.pin_path),
                     mock.patch.object(host.HostBackend, "outer_locks", outer_locks),
                     mock.patch.object(host, "read_current_baseline", return_value=self.baseline),
+                    mock.patch.object(host, "storage_observation", return_value={}),
                     mock.patch.object(host.wss, "_inspect", side_effect=inspect),
                     mock.patch.object(gc, "docker", side_effect=list_docker), mock.patch.object(host.stage1, "docker", side_effect=docker),
                     mock.patch.object(host.wss, "_snapshot", side_effect=snapshot), mock.patch.object(host.wss, "_namespace"),
@@ -165,7 +166,7 @@ class AdapterFlowTests(unittest.TestCase):
             patcher.start(); self.addCleanup(patcher.stop)
 
     def test_complete_cutover_and_rollback_preserve_original_anchor(self):
-        adapter = host.HostBackend("f" * 40)
+        adapter = host.HostBackend("f" * 40, reviewed_storage={"required_free_bytes": 1024, "devices": {}})
         result = transaction.cutover(adapter, self.baseline)
         self.assertEqual(result.phase, "COMPLETE")
         self.assertEqual((self.pin_root / "pins.json").read_bytes(), self.raw_pins)

@@ -45,12 +45,19 @@ def fingerprint(scope: str, approved_sha: str, payload: dict) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _read_only_plan(approved_sha: str) -> transaction.Baseline:
+def _read_only_plan(approved_sha: str, required_free_bytes: int) -> tuple[transaction.Baseline, dict]:
     release.verify(approved_sha)
     with gc.locked(apply=False):
         baseline = host.read_current_baseline()
+        storage = host.storage_observation(required_free_bytes)
     release.verify(approved_sha)
-    return baseline
+    return baseline, storage
+
+
+def _plan_payload(baseline: transaction.Baseline, storage: dict) -> dict:
+    # Free bytes fluctuate. The agreed reserve and filesystem identities,
+    # rather than a stale measurement, are bound to the reviewed plan.
+    return {"baseline": asdict(baseline), "reviewed_storage": host.storage_policy(storage)}
 
 
 def run(argv: list[str] | None = None) -> dict:
@@ -59,6 +66,7 @@ def run(argv: list[str] | None = None) -> dict:
     parser.add_argument("--release-sha", required=True)
     parser.add_argument("--plan-hash")
     parser.add_argument("--record-hash")
+    parser.add_argument("--required-free-bytes", type=int)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args(argv)
     if args.mode in ("plan", "status"):
@@ -66,20 +74,27 @@ def run(argv: list[str] | None = None) -> dict:
             raise transaction.Hold("READ_ONLY_MODE_ARGUMENTS")
     elif not args.execute:
         raise transaction.Hold("EXPLICIT_EXECUTE_REQUIRED")
+    if args.mode in ("plan", "cutover"):
+        if type(args.required_free_bytes) is not int or not 0 < args.required_free_bytes <= 2**60:
+            raise transaction.Hold("STORAGE_RESERVE_REQUIRED")
+    elif args.required_free_bytes is not None:
+        raise transaction.Hold("RECOVERY_STORAGE_ARGUMENT_REFUSED")
     if args.mode == "plan":
-        baseline = _read_only_plan(args.release_sha)
-        return {"status": "READ_ONLY_PLAN", "baseline": asdict(baseline),
-                "plan_sha256": fingerprint("H33_WSS_PLAN_V1", args.release_sha, asdict(baseline))}
-    backend = host.HostBackend(args.release_sha)
+        baseline, storage = _read_only_plan(args.release_sha, args.required_free_bytes)
+        return {"status": "READ_ONLY_PLAN", "baseline": asdict(baseline), "storage": storage,
+                "reserve_adequacy_proven": False,
+                "plan_sha256": fingerprint("H33_WSS_PLAN_V2", args.release_sha, _plan_payload(baseline, storage))}
     if args.mode == "cutover":
         if args.record_hash is not None or re.fullmatch(r"[a-f0-9]{64}", args.plan_hash or "") is None:
             raise transaction.Hold("FRESH_PLAN_REQUIRED")
-        baseline = _read_only_plan(args.release_sha)
-        if fingerprint("H33_WSS_PLAN_V1", args.release_sha, asdict(baseline)) != args.plan_hash:
+        baseline, storage = _read_only_plan(args.release_sha, args.required_free_bytes)
+        if fingerprint("H33_WSS_PLAN_V2", args.release_sha, _plan_payload(baseline, storage)) != args.plan_hash:
             raise transaction.Hold("PLAN_CHANGED")
+        backend = host.HostBackend(args.release_sha, reviewed_storage=host.storage_policy(storage))
         result = transaction.cutover(backend, baseline)
         return {"status": "WSS_SWITCHED_GC_STILL_BLOCKED", "phase": result.phase,
                 "candidate_id": result.candidate_id}
+    backend = host.HostBackend(args.release_sha)
     release.verify(args.release_sha)
     record = backend.read_record()
     record_hash = fingerprint("H33_WSS_RECORD_V1", args.release_sha, asdict(record))

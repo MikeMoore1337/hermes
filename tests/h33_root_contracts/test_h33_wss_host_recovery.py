@@ -17,6 +17,29 @@ from scripts import h33_wss_journal as journal
 from scripts.h33_wss_transaction import Baseline, Hold, Record
 
 
+@unittest.skipUnless(os.name == "posix" and os.geteuid() == 0, "root-only file contract")
+class StorageFilesystemTests(unittest.TestCase):
+    def test_real_directory_facts_and_symlink_are_checked(self):
+        with tempfile.TemporaryDirectory(prefix="h33-storage-fixture-") as temporary:
+            path = Path(temporary)
+            # /tmp is intentionally shared; production also verifies every parent.
+            with mock.patch.object(host.release, "_directory"):
+                result = host._storage_target(path)
+                self.assertEqual(result["device"], path.stat().st_dev)
+                self.assertEqual(result["inode"], path.stat().st_ino)
+                self.assertGreater(result["available_bytes"], 0)
+                link = path / "link"
+                link.symlink_to(path, target_is_directory=True)
+                with self.assertRaises(OSError):
+                    host._storage_target(link)
+                path.chmod(0o777)
+                try:
+                    with self.assertRaisesRegex(Hold, "STORAGE_DIRECTORY_UNSAFE"):
+                        host._storage_target(path)
+                finally:
+                    path.chmod(0o700)
+
+
 class CandidateTests(unittest.TestCase):
     def setUp(self):
         self.root = Path("/synthetic-h33")

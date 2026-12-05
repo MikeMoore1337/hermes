@@ -4,7 +4,7 @@ Status: **draft; no production execution authorization**. The intended target is
 
 ## Before proposing execution
 
-- Review the final change and complete the remaining interruption and host-admission evidence. Establish and document an adequate free-space budget for the release, sidecar transaction, possible rollback and other running services. **The current operator preflight does not establish a disk budget.** At the last observation approximately 227 MiB was available; H-01 independently requires 5120 MiB and space for its exact image restore.
+- Review the final change and complete the remaining interruption and host-admission evidence. Establish and document an adequate free-space budget for the release, sidecar transaction, possible rollback and other running services. The operator requires a positive reviewed reserve and checks it against the pins, configuration and Docker filesystems, but **does not prove the reserve is adequate**. No production reserve has been established. At the last observation approximately 227 MiB was available; H-01 independently requires 5120 MiB and space for its exact image restore.
 - The earlier candidate preflight did not inspect top-level `/var/lib/hermes-h454-*-cutover.pending` markers. A later read-only inventory found 29 such markers. Their existence is not proof of an active operation or of completion. The corrected candidate refuses WSS admission and paired GC while any remains unresolved; preserve them and investigate their identities and recovery evidence before execution.
 - Obtain approval for the exact cumulative `main` SHA and use the separately gated release workflow. Verify the resulting deployed SHA, receipt and source parity. Do not execute a branch SHA as a production release.
 - Obtain a separate maintenance window covering a brief WSS interruption and, if necessary, restoration of the previous WSS. Verify the relay, dependent services, connected-device health, existing timers and the original rollback anchor immediately before the window. Stop if anything differs.
@@ -14,21 +14,22 @@ Read-only provenance observed on 2026-12-05: the installed #1031 switch script h
 
 ## Read-only plan and approved cutover
 
-On the intended host, after installing the separately approved release, assign `H33_RELEASE_SHA` to that exact 40-character SHA. The following uses the installed root-owned code with Python isolated mode and no bytecode cache:
+On the intended host, after installing the separately approved release, assign `H33_RELEASE_SHA` to that exact 40-character SHA and `H33_REQUIRED_FREE_BYTES` to the independently reviewed positive reserve. Do not select a value merely to pass the check. The following uses the installed root-owned code with Python isolated mode and no bytecode cache:
 
 ```sh
 /usr/bin/python3 -I -B /opt/hermes-agent-owner/scripts/h33_wss_operator.py plan \
-  --release-sha "$H33_RELEASE_SHA"
+  --release-sha "$H33_RELEASE_SHA" --required-free-bytes "$H33_REQUIRED_FREE_BYTES"
 ```
 
 Review the returned baseline and `plan_sha256`. Re-run the plan immediately before the approved window; a changed plan, any HOLD or missing headroom cancels execution. Assign the returned hash to `H33_PLAN_SHA256`. Only after the separate SHA and window approvals, and while all admission facts still hold:
 
 ```sh
 /usr/bin/python3 -I -B /opt/hermes-agent-owner/scripts/h33_wss_operator.py cutover \
-  --release-sha "$H33_RELEASE_SHA" --plan-hash "$H33_PLAN_SHA256" --execute
+  --release-sha "$H33_RELEASE_SHA" --required-free-bytes "$H33_REQUIRED_FREE_BYTES" \
+  --plan-hash "$H33_PLAN_SHA256" --execute
 ```
 
-The command rechecks the baseline under locks. It stops only the exact old WSS, retains it as a checkpoint and verifies the candidate, TLS, device health and unchanged reconciler. Its successful result is `WSS_SWITCHED_GC_STILL_BLOCKED`: the capacity marker remains, and neither GC nor H-01 is accepted by that result.
+The command binds the reserve and filesystem identities to the plan and rechecks available blocks under locks immediately before stopping WSS. It stops only the exact old WSS, retains it as a checkpoint and verifies the candidate, TLS, device health and unchanged reconciler. The comparison is not a guarantee against concurrent disk consumption, and a passing comparison does not establish that the chosen reserve was adequate. Its successful result is `WSS_SWITCHED_GC_STILL_BLOCKED`: the capacity marker remains, and neither GC nor H-01 is accepted by that result.
 
 ## Failure and rollback
 
