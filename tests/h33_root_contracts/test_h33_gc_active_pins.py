@@ -32,6 +32,7 @@ class ActivePinsSelectionTests(unittest.TestCase):
         self.write(self.pin_root / "pins.json", self.old)
         for patcher in (mock.patch.object(gc, "PIN_ROOT", self.pin_root),
                         mock.patch.object(gc, "APPROVAL_ROOT", self.approvals),
+                        mock.patch.object(gc, "HOST_STATE_ROOT", self.root),
                         mock.patch.object(gc, "ACTIVE_POLICY", self.policy)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -52,6 +53,30 @@ class ActivePinsSelectionTests(unittest.TestCase):
         current, refs = gc.protected_refs()
         self.assertEqual(current, self.old)
         self.assertIn(self.old["relay_id"], refs)
+
+    def test_host_cutover_marker_or_symlink_blocks_before_selecting_refs(self):
+        marker = self.root / "hermes-h454-personal-1035-cutover.pending"
+        marker.write_bytes(b"synthetic")
+        with self.assertRaisesRegex(gc.Blocked, "HOST_CUTOVER_PENDING"):
+            gc.protected_refs()
+        marker.unlink()
+        marker.symlink_to(self.root / "missing")
+        with self.assertRaisesRegex(gc.Blocked, "HOST_CUTOVER_PENDING"):
+            gc.protected_refs()
+
+    def test_unrelated_host_marker_does_not_expand_scope(self):
+        (self.root / "hermes-other-service.pending").write_bytes(b"synthetic")
+        self.assertEqual(gc.protected_refs()[0], self.old)
+
+    def test_unreadable_or_symlinked_host_pending_root_fails_closed(self):
+        with mock.patch.object(gc.os, "listdir", side_effect=PermissionError("synthetic")):
+            with self.assertRaisesRegex(gc.Blocked, "HOST_PENDING_UNREADABLE"):
+                gc.protected_refs()
+        link = self.root / "linked-root"
+        link.symlink_to(self.root, target_is_directory=True)
+        with mock.patch.object(gc, "HOST_STATE_ROOT", link):
+            with self.assertRaises(gc.Blocked):
+                gc.protected_refs()
 
     def test_opt_in_selects_verified_active_and_preserves_old_references(self):
         active_dir = self.opt_in()

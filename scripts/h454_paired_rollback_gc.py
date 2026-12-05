@@ -29,6 +29,7 @@ PIN_ROOT = Path("/var/lib/hermes-h454-wss-sidecar")
 APPROVAL_ROOT = Path("/etc/hermes-brc-relay")
 LOCK = Path("/run/lock/hermes-brc-relay-upgrade.lock")
 STATE = Path("/var/lib/hermes-rollback-gc")
+HOST_STATE_ROOT = Path("/var/lib")
 RELAY = "hermes-brc-relay"
 PROXY = "hermes-h454-wss-proxy"
 KEEP = 3
@@ -81,6 +82,30 @@ def private_dir(path, *, mode=None):
     require(path.resolve(strict=True) == path and stat.S_ISDIR(info.st_mode)
             and info.st_uid == 0 and not info.st_mode & 0o022
             and (mode is None or stat.S_IMODE(info.st_mode) == mode), "UNSAFE_DIRECTORY")
+
+
+def require_no_host_cutover_pending():
+    """Do not retire pairs while any H-454 host cutover remains unresolved."""
+    try:
+        private_dir(HOST_STATE_ROOT)
+        fd = os.open(HOST_STATE_ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            opened, named = os.fstat(fd), HOST_STATE_ROOT.lstat()
+            require(stat.S_ISDIR(opened.st_mode) and opened.st_uid == opened.st_gid == 0
+                    and not opened.st_mode & 0o022
+                    and (opened.st_dev, opened.st_ino) == (named.st_dev, named.st_ino),
+                    "HOST_PENDING_ROOT_UNSAFE")
+            names = os.listdir(fd)
+            after, named_after = os.fstat(fd), HOST_STATE_ROOT.lstat()
+            require(len(names) <= 10000 and
+                    (opened.st_dev, opened.st_ino) == (after.st_dev, after.st_ino)
+                    == (named_after.st_dev, named_after.st_ino), "HOST_PENDING_ROOT_CHANGED")
+        finally:
+            os.close(fd)
+    except OSError:
+        raise Blocked("HOST_PENDING_UNREADABLE") from None
+    require(not any(name.startswith("hermes-h454-") and name.endswith("-cutover.pending")
+                    for name in names), "HOST_CUTOVER_PENDING")
 
 
 def private_json(path, *, mode=None):
@@ -234,6 +259,7 @@ def validate_active_pins(path):
 
 
 def protected_refs():
+    require_no_host_cutover_pending()
     private_dir(PIN_ROOT)
     private_dir(APPROVAL_ROOT)
     require(not any(PIN_ROOT.glob("*.pending")) and not any(APPROVAL_ROOT.glob("*.pending")),

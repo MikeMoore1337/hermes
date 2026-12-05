@@ -78,6 +78,19 @@ class HostIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(Hold, "NETWORK"):
             self.check()
 
+    def test_host_cutover_pending_blocks_baseline_before_source_or_docker(self):
+        with mock.patch.object(host.os, "geteuid", return_value=0), \
+                mock.patch.object(host.socket, "gethostname", return_value=host.HOST), \
+                mock.patch.object(host, "_assert_gc_remains_closed"), \
+                mock.patch.object(host.gc, "require_no_host_cutover_pending",
+                                  side_effect=host.gc.Blocked("HOST_CUTOVER_PENDING")), \
+                mock.patch.object(host.stage1, "load_existing_wss") as load, \
+                mock.patch.object(host.wss, "_inspect") as inspect:
+            with self.assertRaisesRegex(Hold, "HOST_CUTOVER_PENDING"):
+                host.read_current_baseline()
+        load.assert_not_called()
+        inspect.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

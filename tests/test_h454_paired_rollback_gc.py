@@ -117,7 +117,7 @@ class ImageTests(TestCase):
                 self.assertFalse(gc.maybe_remove_image(image,{},set()))
                 command.assert_called_once()
 
-    def test_opt_in_gc_uses_no_global_image_prune(self):
+    def test_opt_in_gc_uses_no_global_image_or_builder_prune(self):
         with patch.object(h01.os,"geteuid",return_value=0), \
                 patch.object(h01.socket,"gethostname",return_value=h01.TARGET_HOST), \
                 patch.object(h01,"protected_identity",return_value=("ARCHIVED_VERIFIED","sha256:"+"c"*64)), \
@@ -126,8 +126,7 @@ class ImageTests(TestCase):
                 patch.object(h01.subprocess,"run",return_value=Mock(returncode=0)) as command:
             self.assertEqual(h01.run_gc(apply=True)["paired_gc"]["removed_pairs"],1)
             pairs.assert_called_once_with(apply=True)
-            command.assert_called_once()
-            self.assertEqual(command.call_args.args[0],h01.GC_JOBS[1][1])
+            command.assert_not_called()
 
 
     def test_pinned_tag_blocks_removal_even_without_a_container(self):
@@ -228,6 +227,21 @@ class ApplyTests(TestCase):
 
 
 class WrapperFailureTests(TestCase):
+    def test_paired_apply_does_not_prune_shared_builder_or_images(self):
+        report = {"status": "APPLIED", "removed_pairs": 1}
+        with patch.object(h01.os, "geteuid", return_value=0), \
+                patch.object(h01.socket, "gethostname", return_value=h01.TARGET_HOST), \
+                patch.object(h01, "protected_identity", return_value=("ARCHIVED_VERIFIED", "sha256:" + "c" * 64)) as pin, \
+                patch.object(gc, "load_policy", return_value=gc.EXPECTED_POLICY), \
+                patch.object(gc, "run", return_value=report) as paired, \
+                patch.object(h01.subprocess, "run") as child:
+            result = h01.run_gc(apply=True)
+        self.assertEqual(result["paired_gc"], report)
+        self.assertEqual(result["status"], "GC_PASS")
+        self.assertEqual(pin.call_count, 2)
+        paired.assert_called_once_with(apply=True)
+        child.assert_not_called()
+
     def test_pair_refusal_is_reported_without_builder_or_image_prune(self):
         with patch.object(h01.os,"geteuid",return_value=0), \
                 patch.object(h01.socket,"gethostname",return_value=h01.TARGET_HOST), \

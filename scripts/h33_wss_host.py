@@ -159,6 +159,10 @@ def read_current_baseline(*, owned_guards: bool = False, expected: Baseline | No
     """Inspect the exact old WSS under externally held relay and pins locks."""
     require(os.geteuid() == 0 and socket.gethostname() == HOST, "HOST")
     _assert_gc_remains_closed()
+    try:
+        gc.require_no_host_cutover_pending()
+    except gc.Blocked as exc:
+        raise Hold(str(exc)) from None
     # Fail before any mutation if either reconciler differs from the already
     # reviewed, independently pinned upstream script.
     require(stage1.source_blob(release._read(Path(wss.__file__))) == stage1.WSS_SOURCE_BLOB,
