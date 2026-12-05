@@ -11,12 +11,11 @@ permissions:
 jobs:
   static-and-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Checkout exact head
+      - name: Checkout PR merge or push commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Use Node 24 for Commander SQLite contracts
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -32,8 +31,6 @@ jobs:
         run: sudo -n env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/h33_root_contracts -p 'test_*.py' -v
       - name: Unit tests and exact VPS success banner
         shell: bash
-        env:
-          HERMES_CI_EXACT_PR_HEAD: '1'
         run: |
           set -euo pipefail
           python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/hermes-unittest.log"
@@ -98,6 +95,24 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m hermes_metadata_fts.benchmark >> "$GITHUB_STEP_SUMMARY"
+      - name: Checkout exact pull request head
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify root file contracts and full suite on exact head
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          HERMES_CI_EXACT_PR_HEAD: '1'
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo -n env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/h33_root_contracts -p 'test_*.py' -v
+          python3 -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/hermes-head-unittest.log"
+          grep -Fxq 'OK' "$RUNNER_TEMP/hermes-head-unittest.log"
       - name: Preserve sanitized benchmark reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
