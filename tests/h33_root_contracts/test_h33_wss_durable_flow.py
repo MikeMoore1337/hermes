@@ -203,5 +203,56 @@ class DurableFlowTests(unittest.TestCase):
         self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
 
 
+    def test_marker_quarantine_wss_rollback_and_marker_restore_share_guards(self):
+        import hashlib
+        from scripts import h33_marker_files as marker_files
+        from scripts import h33_marker_journal as marker_journal
+        from scripts import h33_wss_files as files
+
+        root = Path(self.tmp.name)
+        host_dir = root / "host-markers"
+        archive_dir = root / "marker-archive"
+        host_dir.mkdir(mode=0o700)
+        archive_dir.mkdir(mode=0o700)
+        host_fd = os.open(host_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        archive_fd = os.open(archive_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.addCleanup(os.close, host_fd)
+        self.addCleanup(os.close, archive_fd)
+        files.create(self.fd, "capacity-1031-cutover.pending", journal.CAPACITY)
+        plan = {}
+        for number in range(29):
+            name = f"hermes-h454-fixture-{number:02d}-cutover.pending"
+            data = f"marker-{number:02d}\n".encode("ascii")
+            files.create(host_fd, name, data)
+            info = os.stat(name, dir_fd=host_fd, follow_symlinks=False)
+            plan[name] = (hashlib.sha256(data).hexdigest(),
+                          (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+
+        marker_journal.seal_plan(archive_fd, plan)
+        marker_journal.acquire_guards(host_fd, archive_fd, self.fd, plan, resume=False)
+        marker_journal.transfer(host_fd, archive_fd, self.fd, plan, to_archive=True)
+        marker_journal.release_guards(host_fd, archive_fd, self.fd, plan, to_archive=True, resume=False)
+        self.assertTrue((root / "capacity-1031-cutover.pending").exists())
+        self.assertFalse((host_dir / marker_files.HOST_GUARD).exists())
+
+        host = self.new_host()
+        completed = cutover(host, self.baseline)
+        self.assertEqual(completed.phase, "COMPLETE")
+        restored = recover(host, completed)
+        self.assertEqual(restored.phase, "RECOVERED")
+        self.assertEqual((host.old, host.source, host.pins, host.relay),
+                         ("running", "old", "old", "running"))
+        self.assertTrue((root / "capacity-1031-cutover.pending").exists())
+
+        marker_journal.acquire_guards(host_fd, archive_fd, self.fd, plan, resume=False)
+        marker_journal.transfer(host_fd, archive_fd, self.fd, plan, to_archive=False)
+        marker_journal.release_guards(host_fd, archive_fd, self.fd, plan, to_archive=False, resume=True)
+        for name, (_, expected) in plan.items():
+            self.assertEqual((host_dir / name).stat().st_ino, expected[1])
+            self.assertFalse((archive_dir / name).exists())
+        self.assertTrue((root / "capacity-1031-cutover.pending").exists())
+        self.assertFalse((root / marker_journal.marker.PIN_GUARD).exists())
+
+
 if __name__ == "__main__":
     unittest.main()
