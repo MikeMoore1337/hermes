@@ -245,5 +245,45 @@ class MarkerJournalTests(unittest.TestCase):
         self.assertFalse((self.archive / journal.PLAN).exists())
 
 
+    def test_sigkill_halfway_through_29_markers_allows_explicit_full_restore(self):
+        for number in range(27):
+            name = f"hermes-h454-fixture-{number:02d}-cutover.pending"
+            value = f"fixture-{number:02d}\n".encode("ascii")
+            files.create(self.h, name, value)
+            info = os.stat(name, dir_fd=self.h, follow_symlinks=False)
+            self.plan[name] = (hashlib.sha256(value).hexdigest(),
+                               (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+        self.assertEqual(len(self.plan), 29)
+        self.seal()
+        self.guards()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                move = marker.move_marker
+                counter = [0]
+
+                def die_halfway(*args, **kwargs):
+                    result = move(*args, **kwargs)
+                    counter[0] += 1
+                    if counter[0] == 15:
+                        os.kill(os.getpid(), signal.SIGKILL)
+                    return result
+
+                with patch.object(marker, "move_marker", side_effect=die_halfway):
+                    self.transfer(True)
+            finally:
+                os._exit(3)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFSIGNALED(status))
+        self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
+        self.assertEqual(sum((self.archive / name).exists() for name in self.plan), 15)
+        self.assertTrue((self.host / marker.HOST_GUARD).exists())
+        self.assertTrue((self.pins / marker.PIN_GUARD).exists())
+        self.transfer(False)
+        for name, (_, expected) in self.plan.items():
+            self.assertEqual((self.host / name).stat().st_ino, expected[1])
+            self.assertFalse((self.archive / name).exists())
+
+
 if __name__ == "__main__":
     unittest.main()
