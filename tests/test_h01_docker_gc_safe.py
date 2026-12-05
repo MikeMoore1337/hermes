@@ -23,6 +23,19 @@ class H01GCProtectionTests(unittest.TestCase):
                               Path(directory.name).resolve() / "h454-rollback-gc.json")
         policy.start()
         self.addCleanup(policy.stop)
+        active = patch.object(gc.paired, "ACTIVE_POLICY",
+                              Path(directory.name).resolve() / "h33-wss-active.json")
+        active.start()
+        self.addCleanup(active.stop)
+
+    def test_active_pin_opt_in_never_uses_legacy_gc_without_paired_policy(self):
+        root, hostname = self.host()
+        with root, hostname, patch.object(gc, "safe_image", return_value="sha256:" + "a" * 64), \
+                patch.object(gc.paired, "active_pins_path", return_value=Path("/synthetic/active/pins.json")), \
+                patch.object(gc.subprocess, "run") as child:
+            with self.assertRaisesRegex(gc.GCBlocked, "paired_policy_required_for_active_pins"):
+                gc.run_gc(apply=True)
+            child.assert_not_called()
 
     def test_unreadable_policy_never_falls_back_to_legacy_gc(self):
         root, hostname = self.host()

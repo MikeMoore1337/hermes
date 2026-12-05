@@ -10,6 +10,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,8 +20,11 @@ import stat
 import subprocess
 import sys
 
+from scripts import h454_wss_relay_reconcile as wss
+
 HOST = "vps1777112993"
 POLICY = Path("/etc/hermes-agent/h454-rollback-gc.json")
+ACTIVE_POLICY = Path("/etc/hermes-agent/h33-wss-active.json")
 PIN_ROOT = Path("/var/lib/hermes-h454-wss-sidecar")
 APPROVAL_ROOT = Path("/etc/hermes-brc-relay")
 LOCK = Path("/run/lock/hermes-brc-relay-upgrade.lock")
@@ -44,6 +48,7 @@ LEGACY = frozenset(stem + "-rollback" for stem in (
 # rotating history; stage1/native3/native-status and other names are excluded.
 EXPECTED_POLICY = {"schema": 1, "scope": "h454-paired-history-v1",
                    "keep_latest_pairs": KEEP, "minimum_age_hours": 72}
+EXPECTED_ACTIVE_POLICY = {"schema": 1, "scope": "h33-wss-active-v1"}
 TAG = re.compile(r"(?:hermes-brc-relay-eval:[a-f0-9]{12}|"
                  r"hermes-brc-relay:h454-[a-z0-9-]+|"
                  r"hermes-h454-wss-proxy:[a-z0-9-]+)\Z")
@@ -171,6 +176,63 @@ def strings(value):
         yield value
 
 
+def active_pins_path():
+    """Opt in to one fixed alternate pin root; never silently fall back."""
+    try:
+        ACTIVE_POLICY.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Blocked("ACTIVE_POLICY_UNREADABLE") from None
+    policy = private_json(ACTIVE_POLICY, mode=0o600)
+    require(policy == EXPECTED_ACTIVE_POLICY and type(policy.get("schema")) is int,
+            "ACTIVE_POLICY_INVALID")
+    directory = PIN_ROOT / "h33-active"
+    private_dir(directory, mode=0o700)
+    require(not any(directory.glob("*.pending")), "ACTIVE_ROLLOUT_PENDING")
+    return directory / "pins.json"
+
+
+def validate_active_pins(path):
+    """Apply the unchanged running WSS checks without invoking its start path."""
+    directory = wss._directory(path.parent)
+    tls = None
+    try:
+        raw = wss._read_file(directory, "pins.json", 0o600, maximum=16384)
+        pins = wss._pins(raw)
+        tlsdir = Path(pins["tls_directory"])
+        tls = wss._directory(tlsdir)
+        for name, descriptor, mode, gid, key in (
+            ("proxy.mjs", directory, 0o444, 0, "proxy_sha256"),
+            ("ca.crt", tls, 0o444, 0, "ca_sha256"),
+            ("relay.crt", tls, 0o444, 0, "certificate_sha256"),
+            ("relay.key", tls, 0o440, 65534, "key_sha256"),
+        ):
+            data = wss._read_file(descriptor, name, mode, gid)
+            require(hashlib.sha256(data).hexdigest() == pins[key], "ACTIVE_FILE_DRIFT")
+            if name == "ca.crt":
+                ca = data
+        relay, sidecar = wss._snapshot(pins, path.parent, tlsdir)
+        require(sidecar["State"]["Running"] is True and not sidecar["State"]["Restarting"],
+                "ACTIVE_WSS_NOT_RUNNING")
+        for mount in sidecar["Mounts"]:
+            source = os.stat(mount["Source"])
+            inside = os.stat("/proc/" + str(sidecar["State"]["Pid"]) + "/root" + mount["Destination"])
+            require((source.st_dev, source.st_ino) == (inside.st_dev, inside.st_ino), "ACTIVE_MOUNT_DRIFT")
+        wss._namespace(relay, sidecar)
+        wss._tls(pins, ca)
+        require(not any(path.parent.glob("*.pending"))
+                and wss._read_file(directory, "pins.json", 0o600, maximum=16384) == raw
+                and hashlib.sha256(wss._read_file(directory, "proxy.mjs", 0o444)).hexdigest()
+                    == pins["proxy_sha256"],
+                "ACTIVE_PINS_CHANGED")
+        return pins
+    finally:
+        if tls is not None:
+            os.close(tls)
+        os.close(directory)
+
+
 def protected_refs():
     private_dir(PIN_ROOT)
     private_dir(APPROVAL_ROOT)
@@ -178,12 +240,16 @@ def protected_refs():
             "ROLLOUT_PENDING")
     # Canonical current pins, retained original-pin snapshots and top-level
     # owner approvals. Historical evidence directories are not modified.
+    active = active_pins_path()
     paths = sorted(set(PIN_ROOT.glob("*.json")) | set(APPROVAL_ROOT.glob("*.json")) |
-                   set(PIN_ROOT.glob("*/old-pins.json")) | set(PIN_ROOT.glob("*/*-pins.json")))
+                   set(PIN_ROOT.glob("*/old-pins.json")) | set(PIN_ROOT.glob("*/*-pins.json")) |
+                   ({active} if active is not None else set()))
     require(PIN_ROOT / "pins.json" in paths and len(paths) <= 80, "PIN_INVENTORY_INVALID")
     documents = {p: private_json(p) for p in paths}
-    current = documents[PIN_ROOT / "pins.json"]
+    current = documents[PIN_ROOT / "pins.json"] if active is None else validate_active_pins(active)
     require(isinstance(current, dict), "LIVE_PINS_INVALID")
+    if active is not None:
+        require(documents[active] == current, "ACTIVE_PINS_CHANGED")
     refs = set()
     for doc in documents.values():
         for value in strings(doc):
@@ -295,6 +361,7 @@ def locked(*, apply):
         # A dry-run never creates a lock or state file.
         fd = os.open(LOCK, os.O_RDONLY | os.O_NOFOLLOW) if LOCK.exists() else None
     pinfd = None
+    activefd = None
     try:
         if fd is not None:
             st = os.fstat(fd)
@@ -305,8 +372,16 @@ def locked(*, apply):
         fcntl.flock(pinfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         st, named = os.fstat(pinfd), (PIN_ROOT / "pins.json").lstat()
         require((st.st_ino, st.st_dev) == (named.st_ino, named.st_dev), "PIN_LOCK_RACE")
+        active = active_pins_path()
+        if active is not None:
+            activefd = os.open(active, os.O_RDONLY | os.O_NOFOLLOW)
+            fcntl.flock(activefd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            st, named = os.fstat(activefd), active.lstat()
+            require((st.st_ino, st.st_dev) == (named.st_ino, named.st_dev), "ACTIVE_PIN_LOCK_RACE")
         yield
     finally:
+        if activefd is not None:
+            os.close(activefd)
         if pinfd is not None:
             os.close(pinfd)
         if fd is not None:

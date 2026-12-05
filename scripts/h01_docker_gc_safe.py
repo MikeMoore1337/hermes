@@ -168,10 +168,16 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
             # Builder cache is still cleaned with the existing seven-day filter.
             jobs = (GC_JOBS[1],)
         else:
+            # An active alternate WSS pin root must never fall back to the
+            # legacy broad GC path if the paired retention policy is absent.
+            if paired.active_pins_path() is not None:
+                raise GCBlocked("paired_policy_required_for_active_pins")
             report = None
             if not apply:
                 return {"status": "DRY_RUN", "pin": before[0], "mutated": False}
             jobs = GC_JOBS
+    except GCBlocked:
+        raise
     except paired.Blocked as exc:
         raise GCBlocked("paired_gc_" + str(exc).lower()) from None
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
