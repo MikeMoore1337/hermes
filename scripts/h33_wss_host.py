@@ -790,6 +790,7 @@ class HostBackend:
                     _assert_candidate_pin_evidence(root, active_directory, self.active_fd, record)
                 finally:
                     os.close(active_directory)
+                require(store.read_record() == record, "COMPLETION_DRIFT")
                 store.remove_guard(record.baseline, journal.TASK_MARKER)
         finally:
             if self.active_fd is not None:

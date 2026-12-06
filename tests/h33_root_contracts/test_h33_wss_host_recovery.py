@@ -293,6 +293,38 @@ class FileRecoveryTests(unittest.TestCase):
         finally:
             os.close(locked)
 
+    def test_capacity_replacement_during_completion_retains_task_guard(self):
+        record = Record(self.baseline, "COMPLETE", self.new_sidecar)
+        files.create(self.fd, journal.TASK_MARKER, journal.guard_value(self.baseline))
+        evidence = journal._open_directory(self.fd, journal.EVIDENCE)
+        try:
+            files.create(evidence, "journal.json", files.encode_record(record))
+        finally:
+            os.close(evidence)
+        verify_pins = host._assert_candidate_pin_evidence
+        calls = []
+
+        def replace_marker_after_second_check(*args):
+            verify_pins(*args)
+            calls.append(1)
+            if len(calls) == 2:
+                replacement = self.root / "replacement"
+                replacement.write_bytes(journal.CAPACITY)
+                replacement.chmod(0o600)
+                os.replace(replacement, self.root / journal.CAPACITY_MARKER)
+
+        adapter = host.HostBackend()
+        with mock.patch.object(host, "_candidate", return_value={"State": {"Running": True}}), \
+             mock.patch.object(host.stage1.legacy, "healthy", return_value=True), \
+             mock.patch.object(host.gc, "validate_active_pins"), \
+             mock.patch.object(host, "_assert_gc_remains_closed"), \
+             mock.patch.object(host.gc, "active_pins_path", return_value=self.active / "pins.json"), \
+             mock.patch.object(host, "_assert_candidate_pin_evidence", side_effect=replace_marker_after_second_check):
+            with self.assertRaisesRegex(Hold, "EVIDENCE_IDENTITY_DRIFT"):
+                adapter.complete(record)
+        self.assertTrue((self.root / journal.TASK_MARKER).exists())
+        self.assertIsNone(adapter.active_fd)
+
     def test_foreign_pins_refuse_before_changing_proxy(self):
         (self.active / "pins.json").write_bytes(b"foreign")
         with self.assertRaisesRegex(Hold, "FOREIGN_PINS"):
