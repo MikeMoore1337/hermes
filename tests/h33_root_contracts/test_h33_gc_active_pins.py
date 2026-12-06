@@ -54,6 +54,22 @@ class ActivePinsSelectionTests(unittest.TestCase):
         self.assertEqual(current, self.old)
         self.assertIn(self.old["relay_id"], refs)
 
+    def test_capacity_recovery_anchors_remain_protected_without_json_references(self):
+        _, refs = gc.protected_refs()
+        self.assertTrue({
+            "20fcf6c6ef731007f4cfc0a6c0f347a577f24e3ee5c33a024aa750a635c5f643",
+            "3e02498f680c1fc0bcbd67d09f3bbfcc00c1d98e63d473762bf280e4f902074a",
+            "9cea654a31b0f545e834d2e953c368f05bd11f9676c1a49e7b1f9696fe3f6086",
+            "hermes-brc-relay-h454-personal-1035-rollback",
+            "hermes-h454-wss-proxy-h454-personal-1035-rollback",
+            "hermes-h454-wss-proxy-capacity-1031-rollback",
+        } <= refs)
+        renamed = {"id": "3e02498f680c1fc0bcbd67d09f3bbfcc00c1d98e63d473762bf280e4f902074a",
+                   "name": "renamed", "status": "exited", "running": False,
+                   "restarting": False, "restart": "no", "labels": {},
+                   "readonly": True, "mounts": ["bind"]}
+        self.assertFalse(gc.retired(renamed, refs))
+
     def test_host_cutover_marker_or_symlink_blocks_before_selecting_refs(self):
         marker = self.root / "hermes-h454-personal-1035-cutover.pending"
         marker.write_bytes(b"synthetic")

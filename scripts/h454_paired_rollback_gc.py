@@ -45,6 +45,18 @@ LEGACY = frozenset(stem + "-rollback" for stem in (
     "list-7351", "nested-b8d3", "pages-370b", "yfcrelease-3aba05",
     "yfcwait-7c3660", "win02feeb",
 ))
+# The 1035 pair retains the sidecar produced by capacity #1031. Its absence
+# from older pins snapshots must never make that recovery chain disposable.
+# Names and exact IDs protect it even if one of them changes independently.
+CAPACITY_RECOVERY_ANCHORS = frozenset({
+    "20fcf6c6ef731007f4cfc0a6c0f347a577f24e3ee5c33a024aa750a635c5f643",
+    "3e02498f680c1fc0bcbd67d09f3bbfcc00c1d98e63d473762bf280e4f902074a",
+    "9cea654a31b0f545e834d2e953c368f05bd11f9676c1a49e7b1f9696fe3f6086",
+    "hermes-brc-relay-h454-personal-1035-rollback",
+    "hermes-h454-wss-proxy-h454-personal-1035-rollback",
+    "hermes-h454-wss-proxy-capacity-1031-rollback",
+})
+CAPACITY_RECOVERY_SUFFIXES = frozenset({"personal-1035-rollback", "capacity-1031-rollback"})
 # Exact one-time owner opt-in: the historic personal-family checkpoints become
 # rotating history; stage1/native3/native-status and other names are excluded.
 EXPECTED_POLICY = {"schema": 1, "scope": "h454-paired-history-v1",
@@ -280,7 +292,7 @@ def protected_refs():
     require(isinstance(current, dict), "LIVE_PINS_INVALID")
     if active is not None:
         require(documents[active] == current, "ACTIVE_PINS_CHANGED")
-    refs = set()
+    refs = set(CAPACITY_RECOVERY_ANCHORS)
     for doc in documents.values():
         for value in strings(doc):
             refs.update(re.findall(r"(?<![a-f0-9])([a-f0-9]{64})(?![a-f0-9])", value))
@@ -320,7 +332,8 @@ def live_pair(items, pins):
 
 
 def in_scope(suffix):
-    return suffix in LEGACY or PERSONAL.fullmatch(suffix) is not None
+    return suffix not in CAPACITY_RECOVERY_SUFFIXES and (
+        suffix in LEGACY or PERSONAL.fullmatch(suffix) is not None)
 
 
 def retired(c, refs):

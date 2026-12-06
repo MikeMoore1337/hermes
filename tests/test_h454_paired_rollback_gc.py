@@ -65,10 +65,21 @@ class RetentionTests(TestCase):
 
     def test_unknown_anchors_and_candidates_never_in_scope(self):
         for name in ("stage1-rollback","native3-v2-rollback","native3-rollback",
-                     "native-status-rollback","personal-foo-candidate","other-rollback"):
+                     "native-status-rollback","personal-foo-candidate","other-rollback",
+                     "personal-1035-rollback"):
             self.assertFalse(gc.in_scope(name), name)
         self.assertTrue(gc.in_scope("personal-new-release-rollback"))
         self.assertTrue(gc.in_scope("root-1021-rollback"))
+
+    def test_capacity_history_pair_is_not_selected_even_without_pin_reference(self):
+        items, pins = fixture()
+        for prefix in (gc.RELAY, gc.PROXY):
+            old_name = prefix + "-h454-personal-fixture-6-rollback"
+            new_name = prefix + "-h454-personal-1035-rollback"
+            item = items.pop(old_name)
+            item["name"] = new_name
+            items[new_name] = item
+        self.assertNotIn("personal-1035-rollback", self.selected(items, pins))
 
     def test_shared_image_pin_does_not_prevent_retiring_unpinned_objects(self):
         items,pins=fixture()
