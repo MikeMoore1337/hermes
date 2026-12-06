@@ -227,6 +227,24 @@ class ApplyTests(TestCase):
 
 
 class WrapperFailureTests(TestCase):
+    def test_capacity_marker_blocks_protected_refs_even_without_host_markers(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pins = root / "pins"
+            approvals = root / "approvals"
+            pins.mkdir()
+            approvals.mkdir()
+            (pins / "capacity-1031-cutover.pending").write_bytes(b"CAPACITY_1031\n")
+            with patch.object(gc, "PIN_ROOT", pins), \
+                    patch.object(gc, "APPROVAL_ROOT", approvals), \
+                    patch.object(gc, "private_dir"), \
+                    patch.object(gc, "require_no_host_cutover_pending"):
+                with self.assertRaisesRegex(gc.Blocked, "^ROLLOUT_PENDING$"):
+                    gc.protected_refs()
+
     def test_paired_apply_does_not_prune_shared_builder_or_images(self):
         report = {"status": "APPLIED", "removed_pairs": 1}
         with patch.object(h01.os, "geteuid", return_value=0), \
