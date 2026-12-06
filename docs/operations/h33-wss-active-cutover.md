@@ -16,6 +16,8 @@ The `h33_marker_files.py` and `h33_marker_journal.py` modules are isolated, no-C
 
 The [marker-resolution design](h33-marker-resolution-design.md) records the separate capacity-marker conflict, the evidence and interruption requirements, and the remaining work before an executable procedure can be proposed.
 
+New WSS evidence binds the capacity marker's inode, device, ownership, mode, link count, size and timestamps in addition to its bytes. Evidence read or rollback refuses a replaced or changed marker even when its bytes are unchanged. Existing evidence without `capacity-identity.json` is not silently upgraded: it remains HOLD and requires a separately reviewed recovery with its matching previous release. This check is not proof of capacity completion or authorization for GC.
+
 The experimental `h33_socket_fence.py` is a no-CLI pathname and recovery primitive, not a production exclusion mechanism. Existing socket connections survive the fence, and alternate listeners, active clients, service impact and host admission are not yet verified by an operator. Its transient local watchdog uses a bounded pidfd deadline and never controls remote services. Creating a new POSIX session does not leave the SSH control group: the live session uses KillMode=control-group, so termination of that group can kill both owner and watchdog. An isolated local fixture showed that a separate temporary systemd scope survives termination of an outer scope, but that arrangement has not been validated on the VPS. Do not apply this primitive to a live Docker socket without a complete reviewed admission and recovery path.
 
 ## Read-only plan and approved cutover

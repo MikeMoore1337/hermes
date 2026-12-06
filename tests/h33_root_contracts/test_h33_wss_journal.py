@@ -24,6 +24,7 @@ class JournalTests(unittest.TestCase):
         self.baseline = Baseline("a" * 64, "b" * 64, journal.sha256(self.pins), "d" * 64,
                                  journal.sha256(self.old), journal.sha256(self.new), 9)
         self.store = journal.Journal(self.fd)
+        files.create(self.fd, journal.CAPACITY_MARKER, journal.CAPACITY)
 
     def prepare(self):
         self.store.create_evidence(self.baseline, old_pins=self.pins, old_source=self.old,
@@ -31,7 +32,6 @@ class JournalTests(unittest.TestCase):
         self.store.write_record(Record(self.baseline, "PREPARED"))
 
     def test_evidence_and_guards_round_trip_without_touching_capacity_marker(self):
-        files.create(self.fd, "capacity-1031-cutover.pending", journal.CAPACITY)
         self.prepare()
         self.store.acquire_guards(self.baseline, existing_ok=False)
         self.assertEqual(self.store.read_record().phase, "PREPARED")
@@ -88,6 +88,66 @@ class JournalTests(unittest.TestCase):
         saved.write_bytes(b"foreign source")
         with self.assertRaisesRegex(Hold, "EVIDENCE_IDENTITY_DRIFT"):
             self.store.read_record()
+
+    def test_replaced_capacity_marker_with_same_bytes_blocks_recovery(self):
+        self.prepare()
+        self.store.acquire_guards(self.baseline, existing_ok=False)
+        replacement = self.root / "replacement"
+        replacement.write_bytes(journal.CAPACITY)
+        replacement.chmod(0o600)
+        os.replace(replacement, self.root / journal.CAPACITY_MARKER)
+        with self.assertRaisesRegex(Hold, "EVIDENCE_IDENTITY_DRIFT"):
+            self.store.read_record()
+        self.assertTrue((self.root / journal.TASK_MARKER).exists())
+        self.assertTrue((self.root / journal.RECONCILER_MARKER).exists())
+
+    def test_capacity_marker_hardlink_blocks_new_evidence(self):
+        os.link(self.root / journal.CAPACITY_MARKER, self.root / "extra-link")
+        with self.assertRaisesRegex(Hold, "UNSAFE_FILE"):
+            self.prepare()
+        self.assertFalse((self.root / journal.EVIDENCE).exists())
+
+    def test_capacity_replacement_during_read_is_detected(self):
+        self.prepare()
+        original_read = files.read
+
+        def replace_after_read(fd, name, **kwargs):
+            value = original_read(fd, name, **kwargs)
+            if name == journal.CAPACITY_MARKER:
+                replacement = self.root / "replacement"
+                replacement.write_bytes(journal.CAPACITY)
+                replacement.chmod(0o600)
+                os.replace(replacement, self.root / journal.CAPACITY_MARKER)
+            return value
+
+        with mock.patch.object(files, "read", side_effect=replace_after_read):
+            with self.assertRaisesRegex(Hold, "CAPACITY_IDENTITY_DRIFT"):
+                self.store.read_record()
+
+    def test_partial_identity_write_is_preserved_and_never_admitted(self):
+        original_create = files.create
+
+        def interrupted(fd, name, value, **kwargs):
+            if name == "capacity-identity.json":
+                raise OSError("synthetic interruption")
+            return original_create(fd, name, value, **kwargs)
+
+        with mock.patch.object(files, "create", side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, "synthetic interruption"):
+                self.prepare()
+        self.assertTrue((self.root / journal.EVIDENCE).is_dir())
+        self.assertEqual((self.root / journal.CAPACITY_MARKER).read_bytes(), journal.CAPACITY)
+        with self.assertRaises(OSError):
+            self.store.read_record()
+        with self.assertRaises(FileExistsError):
+            self.prepare()
+
+    def test_old_evidence_without_identity_is_not_silently_adopted(self):
+        self.prepare()
+        (self.root / journal.EVIDENCE / "capacity-identity.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.store.read_record()
+        self.assertTrue((self.root / journal.EVIDENCE / "journal.json").is_file())
 
 
 if __name__ == "__main__":

@@ -166,6 +166,7 @@ class AnchorPreservationTests(unittest.TestCase):
                                     journal.sha256(old_source), journal.sha256(candidate), 9)
                 files.create(fd, "pins.json", old_pins)
                 files.create(fd, "proxy.mjs", old_source, mode=0o444)
+                files.create(fd, journal.CAPACITY_MARKER, journal.CAPACITY)
                 journal.Journal(fd).create_evidence(baseline, old_pins=old_pins, old_source=old_source,
                                                     candidate=candidate, marker=journal.CAPACITY)
 
@@ -215,6 +216,7 @@ class FileRecoveryTests(unittest.TestCase):
                                  journal.sha256(self.old_source), journal.sha256(self.new_source), 9)
         self.record = Record(self.baseline, "RECOVERY_BEGIN", "c" * 64)
         self.store = journal.Journal(self.fd)
+        files.create(self.fd, journal.CAPACITY_MARKER, journal.CAPACITY)
         self.store.create_evidence(self.baseline, old_pins=self.old_pins, old_source=self.old_source,
                                    candidate=self.new_source, marker=journal.CAPACITY)
         files.create(self.fd, "pins.json", self.old_pins)

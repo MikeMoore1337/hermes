@@ -18,6 +18,8 @@ class DurableFlowTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.fd = os.open(Path(self.tmp.name), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.addCleanup(os.close, self.fd)
+        from scripts import h33_wss_files as files
+        files.create(self.fd, journal.CAPACITY_MARKER, journal.CAPACITY)
         self.old_pins, self.old_source, self.new_source = b"old-pins", b"old-source", b"new-source"
         self.baseline = Baseline("a" * 64, "b" * 64, journal.sha256(self.old_pins), "d" * 64,
                                  journal.sha256(self.old_source), journal.sha256(self.new_source), 9)
@@ -71,6 +73,20 @@ class DurableFlowTests(unittest.TestCase):
         self.assertFalse((Path(self.tmp.name) / journal.TASK_MARKER).exists())
         self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
         self.assertEqual(host.relay, "running")
+
+    def test_marker_replacement_blocks_restart_recovery_before_docker_changes(self):
+        host = self.new_host()
+        record = cutover(host, self.baseline)
+        before = (host.old, host.candidate, host.source, host.pins, host.relay)
+        replacement = Path(self.tmp.name) / "replacement"
+        replacement.write_bytes(journal.CAPACITY)
+        replacement.chmod(0o600)
+        os.replace(replacement, Path(self.tmp.name) / journal.CAPACITY_MARKER)
+        with self.assertRaisesRegex(Hold, "EVIDENCE_IDENTITY_DRIFT"):
+            recover(host, record)
+        self.assertEqual((host.old, host.candidate, host.source, host.pins, host.relay), before)
+        self.assertNotIn("quarantine", host.history)
+        self.assertNotIn("restore_old", host.history)
 
     def test_restart_after_file_phase_failure_uses_durable_candidate_id(self):
         host = self.new_host("pins", fail_after=True)
@@ -218,7 +234,6 @@ class DurableFlowTests(unittest.TestCase):
         archive_fd = os.open(archive_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.addCleanup(os.close, host_fd)
         self.addCleanup(os.close, archive_fd)
-        files.create(self.fd, "capacity-1031-cutover.pending", journal.CAPACITY)
         plan = {}
         for number in range(29):
             name = f"hermes-h454-fixture-{number:02d}-cutover.pending"
