@@ -323,6 +323,29 @@ def _relay_unchanged(*, allow_active: bool = False) -> None:
             and relay["State"]["Running"] is True and not relay["State"]["Restarting"], "RELAY_DRIFT")
 
 
+def _assert_candidate_pin_evidence(root: int, active: int, locked: int, record: Record) -> None:
+    """Keep the pins used for rollback identical to the locked active pins."""
+    require(record.phase == "COMPLETE" and bool(record.candidate_id), "RECORD_TRANSITION_INVALID")
+    before = os.fstat(locked)
+    named = os.stat("pins.json", dir_fd=active, follow_symlinks=False)
+    require((before.st_dev, before.st_ino) == (named.st_dev, named.st_ino), "ACTIVE_PIN_LOCK_RACE")
+    evidence = journal._open_directory(root, journal.EVIDENCE)
+    try:
+        saved = files.read(evidence, "candidate-pins.json", mode=0o600, maximum=16384)
+    finally:
+        os.close(evidence)
+    current = files.read(active, "pins.json", mode=0o600, maximum=16384)
+    pins = wss._pins(current)
+    require(saved == current and pins["relay_id"] == RELAY
+            and pins["sidecar_id"] == record.candidate_id
+            and pins["proxy_sha256"] == record.baseline.new_source_sha256,
+            "CANDIDATE_PINS_EVIDENCE_DRIFT")
+    after = os.fstat(locked)
+    named_after = os.stat("pins.json", dir_fd=active, follow_symlinks=False)
+    require((before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+            == (named_after.st_dev, named_after.st_ino), "ACTIVE_PIN_LOCK_RACE")
+
+
 def _no_unresolved_temporary_files(root: int) -> None:
     for name in ("h33-proxy.mjs.tmp", "h33-pins.json.tmp"):
         try:
@@ -748,6 +771,11 @@ class HostBackend:
                         and wss._read_file(root, "proxy.mjs", 0o444) == saved["old-proxy.mjs"],
                         "COMPLETION_DRIFT")
                 gc.validate_active_pins(_active_root() / "pins.json")
+                active_directory = wss._directory(_active_root())
+                try:
+                    _assert_candidate_pin_evidence(root, active_directory, self.active_fd, record)
+                finally:
+                    os.close(active_directory)
                 config = wss._directory(gc.ACTIVE_POLICY.parent)
                 try:
                     active = (json.dumps(gc.EXPECTED_ACTIVE_POLICY, sort_keys=True,
@@ -757,6 +785,11 @@ class HostBackend:
                     os.close(config)
                 _assert_gc_remains_closed(allow_active=True)
                 require(gc.active_pins_path() == _active_root() / "pins.json", "ACTIVE_POLICY_INVALID")
+                active_directory = wss._directory(_active_root())
+                try:
+                    _assert_candidate_pin_evidence(root, active_directory, self.active_fd, record)
+                finally:
+                    os.close(active_directory)
                 store.remove_guard(record.baseline, journal.TASK_MARKER)
         finally:
             if self.active_fd is not None:

@@ -263,6 +263,36 @@ class FileRecoveryTests(unittest.TestCase):
         self.assertEqual((self.root / "proxy.mjs").read_bytes(), self.old_source)
         self.assertEqual((self.active / "proxy.mjs").read_bytes(), self.new_source)
 
+    def test_completion_requires_exact_candidate_pins_and_preserves_task_guard(self):
+        record = Record(self.baseline, "COMPLETE", self.new_sidecar)
+        files.create(self.fd, journal.TASK_MARKER, journal.guard_value(self.baseline))
+        evidence = self.root / journal.EVIDENCE / "candidate-pins.json"
+        evidence.write_bytes(b"foreign")
+        adapter = host.HostBackend()
+        with mock.patch.object(host, "_candidate", return_value={"State": {"Running": True}}), \
+             mock.patch.object(host.stage1.legacy, "healthy", return_value=True), \
+             mock.patch.object(host.gc, "validate_active_pins"), \
+             mock.patch.object(journal.Journal, "read_record", return_value=record):
+            with self.assertRaisesRegex(Hold, "CANDIDATE_PINS_EVIDENCE_DRIFT"):
+                adapter.complete(record)
+        self.assertFalse(self.policy.exists())
+        self.assertTrue((self.root / journal.TASK_MARKER).exists())
+        self.assertIsNone(adapter.active_fd)
+
+    def test_equal_bytes_at_replaced_active_pin_inode_are_refused(self):
+        record = Record(self.baseline, "COMPLETE", self.new_sidecar)
+        locked = os.open(self.active / "pins.json", os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            host._assert_candidate_pin_evidence(self.fd, self.active_fd, locked, record)
+            replacement = self.active / "replacement"
+            replacement.write_bytes(self.new_pins)
+            replacement.chmod(0o600)
+            os.replace(replacement, self.active / "pins.json")
+            with self.assertRaisesRegex(Hold, "ACTIVE_PIN_LOCK_RACE"):
+                host._assert_candidate_pin_evidence(self.fd, self.active_fd, locked, record)
+        finally:
+            os.close(locked)
+
     def test_foreign_pins_refuse_before_changing_proxy(self):
         (self.active / "pins.json").write_bytes(b"foreign")
         with self.assertRaisesRegex(Hold, "FOREIGN_PINS"):
