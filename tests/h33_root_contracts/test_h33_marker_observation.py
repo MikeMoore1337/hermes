@@ -60,6 +60,12 @@ class MarkerObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(Hold, "OBSERVATION_PENDING_DRIFT"):
             self.compare()
 
+    def test_comparison_preserves_each_legacy_exclusive_create_guard(self):
+        self.assertEqual(self.compare(), "MATCHED_NOT_ADMITTED")
+        for name in self.plan:
+            with self.subTest(name=name), self.assertRaises(FileExistsError):
+                os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=self.h)
+
     def test_same_bytes_at_replaced_inode_are_rejected(self):
         name = next(iter(self.plan))
         original = self.host / name
