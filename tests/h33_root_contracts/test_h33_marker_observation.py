@@ -1,0 +1,126 @@
+"""Read-only evidence comparison; fixtures never authorize GC or WSS."""
+from __future__ import annotations
+
+import hashlib
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts import h33_marker_observation as observation
+from scripts import h33_wss_files as files
+from scripts.h33_wss_transaction import Hold
+
+
+@unittest.skipUnless(os.name == "posix" and os.geteuid() == 0, "root-only file contract")
+class MarkerObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="h33-observation-")
+        self.addCleanup(self.tmp.cleanup)
+        self.host = Path(self.tmp.name) / "host"
+        self.pins = Path(self.tmp.name) / "pins"
+        self.host.mkdir(mode=0o700)
+        self.pins.mkdir(mode=0o700)
+        self.h = os.open(self.host, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.p = os.open(self.pins, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.addCleanup(os.close, self.h)
+        self.addCleanup(os.close, self.p)
+        self.plan = {}
+        for number in range(29):
+            name = f"hermes-h454-fixture-{number:02d}-cutover.pending"
+            data = f"marker-{number:02d}\n".encode()
+            files.create(self.h, name, data)
+            self.plan[name] = self.snapshot(self.h, name, data)
+        files.create(self.p, observation.CAPACITY, b"CAPACITY_1031\n")
+        self.capacity = self.snapshot(self.p, observation.CAPACITY, b"CAPACITY_1031\n")
+
+    @staticmethod
+    def snapshot(fd, name, data):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return (hashlib.sha256(data).hexdigest(),
+                (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+
+    def compare(self):
+        return observation.compare_intact(self.h, self.p, self.plan, self.capacity)
+
+    def test_exact_snapshot_is_read_only_and_never_admits(self):
+        before = {name: (self.host / name).stat().st_ino for name in self.plan}
+        self.assertEqual(self.compare(), "MATCHED_NOT_ADMITTED")
+        self.assertEqual({name: (self.host / name).stat().st_ino for name in self.plan}, before)
+        self.assertTrue((self.pins / observation.CAPACITY).exists())
+
+    def test_unknown_pending_in_either_directory_fails(self):
+        files.create(self.h, "hermes-h454-foreign-cutover.pending", b"foreign")
+        with self.assertRaisesRegex(Hold, "OBSERVATION_PENDING_DRIFT"):
+            self.compare()
+        (self.host / "hermes-h454-foreign-cutover.pending").unlink()
+        files.create(self.p, "foreign.pending", b"foreign")
+        with self.assertRaisesRegex(Hold, "OBSERVATION_PENDING_DRIFT"):
+            self.compare()
+
+    def test_same_bytes_at_replaced_inode_are_rejected(self):
+        name = next(iter(self.plan))
+        original = self.host / name
+        data = original.read_bytes()
+        original.rename(self.host / "held-original")
+        files.create(self.h, name, data)
+        with self.assertRaises(Hold):
+            self.compare()
+
+    def test_same_inode_and_mtime_rewrite_is_rejected_by_ctime(self):
+        name = next(iter(self.plan))
+        path = self.host / name
+        info = path.stat()
+        # Some filesystems give adjacent operations the same timestamp tick.
+        time.sleep(0.02)
+        path.write_bytes(path.read_bytes())
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assertNotEqual(path.stat().st_ctime_ns, info.st_ctime_ns)
+        with self.assertRaises(Hold):
+            self.compare()
+
+    def test_capacity_replacement_and_foreign_digest_fail_closed(self):
+        path = self.pins / observation.CAPACITY
+        path.rename(self.pins / "held-capacity")
+        files.create(self.p, observation.CAPACITY, b"CAPACITY_1031\n")
+        with self.assertRaises(Hold):
+            self.compare()
+        self.capacity = ("0" * 64, self.capacity[1])
+        with self.assertRaisesRegex(Hold, "CAPACITY_EVIDENCE_INVALID"):
+            self.compare()
+
+    def test_hardlink_and_symlink_are_rejected(self):
+        name = next(iter(self.plan))
+        os.link(self.host / name, self.host / "held-link")
+        with self.assertRaises(Hold):
+            self.compare()
+        (self.host / "held-link").unlink()
+        (self.host / name).unlink()
+        (self.host / name).symlink_to(self.pins / observation.CAPACITY)
+        with self.assertRaises(Hold):
+            self.compare()
+
+    def test_change_during_full_scan_is_rejected(self):
+        original = observation._inspect
+        calls = 0
+        def mutate(fd, name, item):
+            nonlocal calls
+            result = original(fd, name, item)
+            calls += 1
+            if calls == 30:
+                files.create(self.p, "foreign.pending", b"foreign")
+            return result
+        with patch.object(observation, "_inspect", side_effect=mutate):
+            with self.assertRaises(Hold):
+                self.compare()
+
+    def test_incomplete_or_malformed_plan_fails(self):
+        self.plan.pop(next(iter(self.plan)))
+        with self.assertRaisesRegex(Hold, "OBSERVATION_PLAN_INVALID"):
+            self.compare()
+
+
+if __name__ == "__main__":
+    unittest.main()
