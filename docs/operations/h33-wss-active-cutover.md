@@ -67,6 +67,13 @@ guards with markers archived; moving the markers still requires independently
 verified exclusion of legacy operators. Neither that exclusion nor a complete
 production marker-admission mechanism is provided by this PR.
 
+A local offline fixture using the exact VPS Docker CLI showed that a fake
+daemon can complete an already received request after the client is stopped
+and the public socket path is removed. Client freezing and pathname fencing
+therefore do not prove that the real daemon has drained in-flight requests.
+Do not invoke the socket experiment on production without a verified drain and
+exclusion mechanism covering every applicable control path.
+
 After the WSS transaction, prove the exact capacity transaction completed before any marker change. The paired policy must be present and validated before the H-01 archive receipt can permit cleanup; run and inspect the real paired dry-run and protected references before any approved GC apply. Measure actual recovered bytes and verify the service, next timer and protected objects. Preserve the existing retention limits.
 
 Restore only the independently verified H-01 image if measured space, restore headroom and the existing 5120 MiB minimum all pass. Check the real timer, resource/network guards and natural candidate. A useful real turn and the required observation period cannot be replaced with synthetic incidents or a forced model call.
