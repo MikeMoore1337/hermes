@@ -219,7 +219,7 @@ class DurableFlowTests(unittest.TestCase):
         self.assertFalse((Path(self.tmp.name) / journal.RECONCILER_MARKER).exists())
 
 
-    def test_marker_quarantine_wss_rollback_and_marker_restore_share_guards(self):
+    def test_marker_restore_and_synthetic_wss_rollback(self):
         import hashlib
         from scripts import h33_marker_files as marker_files
         from scripts import h33_marker_journal as marker_journal
@@ -246,10 +246,15 @@ class DurableFlowTests(unittest.TestCase):
         marker_journal.seal_plan(archive_fd, plan)
         marker_journal.acquire_guards(host_fd, archive_fd, self.fd, plan, resume=False)
         marker_journal.transfer(host_fd, archive_fd, self.fd, plan, to_archive=True)
-        marker_journal.release_guards(host_fd, archive_fd, self.fd, plan, to_archive=True, resume=False)
+        with self.assertRaisesRegex(Hold, "LEGACY_REPLAY_GUARD_REQUIRED"):
+            marker_journal.release_guards(host_fd, archive_fd, self.fd, plan, to_archive=True, resume=False)
+        self.assertTrue((host_dir / marker_files.HOST_GUARD).exists())
+        marker_journal.transfer(host_fd, archive_fd, self.fd, plan, to_archive=False)
+        marker_journal.release_guards(host_fd, archive_fd, self.fd, plan, to_archive=False, resume=False)
         self.assertTrue((root / "capacity-1031-cutover.pending").exists())
         self.assertFalse((host_dir / marker_files.HOST_GUARD).exists())
 
+        # This fake host does not implement live marker admission checks.
         host = self.new_host()
         completed = cutover(host, self.baseline)
         self.assertEqual(completed.phase, "COMPLETE")
@@ -259,9 +264,6 @@ class DurableFlowTests(unittest.TestCase):
                          ("running", "old", "old", "running"))
         self.assertTrue((root / "capacity-1031-cutover.pending").exists())
 
-        marker_journal.acquire_guards(host_fd, archive_fd, self.fd, plan, resume=False)
-        marker_journal.transfer(host_fd, archive_fd, self.fd, plan, to_archive=False)
-        marker_journal.release_guards(host_fd, archive_fd, self.fd, plan, to_archive=False, resume=True)
         for name, (_, expected) in plan.items():
             self.assertEqual((host_dir / name).stat().st_ino, expected[1])
             self.assertFalse((archive_dir / name).exists())

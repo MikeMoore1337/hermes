@@ -61,6 +61,12 @@ Replace `recover` with `rollback` only for `COMPLETE`. If an operation's Docker 
 
 ## GC and H-01 remain separate
 
+Legacy cutover scripts use each original marker path as a replay guard and do
+not honor the H-33 aggregate guards. The journal refuses to release those
+guards with markers archived; moving the markers still requires independently
+verified exclusion of legacy operators. Neither that exclusion nor a complete
+production marker-admission mechanism is provided by this PR.
+
 After the WSS transaction, prove the exact capacity transaction completed before any marker change. The paired policy must be present and validated before the H-01 archive receipt can permit cleanup; run and inspect the real paired dry-run and protected references before any approved GC apply. Measure actual recovered bytes and verify the service, next timer and protected objects. Preserve the existing retention limits.
 
 Restore only the independently verified H-01 image if measured space, restore headroom and the existing 5120 MiB minimum all pass. Check the real timer, resource/network guards and natural candidate. A useful real turn and the required observation period cannot be replaced with synthetic incidents or a forced model call.

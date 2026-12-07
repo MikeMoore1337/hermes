@@ -140,21 +140,28 @@ class MarkerJournalTests(unittest.TestCase):
         self.assertTrue((self.host / marker.HOST_GUARD).exists())
         self.assertTrue((self.pins / marker.PIN_GUARD).exists())
 
-    def test_complete_archive_release_keeps_capacity_and_sealed_plan(self):
+    def test_archive_release_is_refused_to_preserve_legacy_replay_guard(self):
         self.seal()
         self.guards()
         self.transfer(True)
-        journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=True, resume=False)
-        self.assertFalse((self.host / marker.HOST_GUARD).exists())
-        self.assertFalse((self.pins / marker.PIN_GUARD).exists())
+        with self.assertRaisesRegex(Hold, "LEGACY_REPLAY_GUARD_REQUIRED"):
+            journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=True, resume=False)
+        self.assertTrue((self.host / marker.HOST_GUARD).exists())
+        self.assertTrue((self.pins / marker.PIN_GUARD).exists())
         self.assertTrue((self.pins / "capacity-1031-cutover.pending").exists())
         self.assertEqual(journal.read_plan(self.a), self.plan)
         self.assertTrue(all((self.archive / name).exists() for name in self.plan))
+        self.transfer(False)
+        journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=False, resume=False)
+        self.assertTrue(all((self.host / name).exists() for name in self.plan))
+        self.assertFalse((self.host / marker.HOST_GUARD).exists())
+        self.assertFalse((self.pins / marker.PIN_GUARD).exists())
 
     def test_sigkill_after_host_guard_unlink_allows_explicit_rearm_and_restore(self):
         self.seal()
         self.guards()
         self.transfer(True)
+        self.transfer(False)
         pid = os.fork()
         if pid == 0:
             try:
@@ -165,7 +172,7 @@ class MarkerJournalTests(unittest.TestCase):
                         os.kill(os.getpid(), signal.SIGKILL)
                     return result
                 with patch.object(journal.os, "unlink", side_effect=die):
-                    journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=True, resume=False)
+                    journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=False, resume=False)
             finally:
                 os._exit(3)
         _, status = os.waitpid(pid, 0)
@@ -173,8 +180,7 @@ class MarkerJournalTests(unittest.TestCase):
         self.assertEqual(os.WTERMSIG(status), signal.SIGKILL)
         self.assertFalse((self.host / marker.HOST_GUARD).exists())
         self.assertTrue((self.pins / marker.PIN_GUARD).exists())
-        journal.rearm_host_guard(self.h, self.a, self.p, self.plan, to_archive=True)
-        self.transfer(False)
+        journal.rearm_host_guard(self.h, self.a, self.p, self.plan, to_archive=False)
         journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=False, resume=True)
         self.assertTrue(all((self.host / name).exists() for name in self.plan))
         self.assertFalse((self.host / marker.HOST_GUARD).exists())
@@ -185,9 +191,10 @@ class MarkerJournalTests(unittest.TestCase):
         self.seal()
         self.guards()
         self.transfer(True)
-        journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=True, resume=False)
+        self.transfer(False)
+        journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=False, resume=False)
         with self.assertRaises((Hold, FileNotFoundError)):
-            journal.rearm_host_guard(self.h, self.a, self.p, self.plan, to_archive=True)
+            journal.rearm_host_guard(self.h, self.a, self.p, self.plan, to_archive=False)
         self.assertFalse((self.host / marker.HOST_GUARD).exists())
 
     def test_foreign_pending_file_blocks_guard_release(self):
@@ -205,6 +212,7 @@ class MarkerJournalTests(unittest.TestCase):
         self.seal()
         self.guards()
         self.transfer(True)
+        self.transfer(False)
         sync = journal.os.fsync
 
         def tamper(fd):
@@ -214,7 +222,7 @@ class MarkerJournalTests(unittest.TestCase):
             return result
 
         with patch.object(journal.os, "fsync", side_effect=tamper), self.assertRaises(Hold):
-            journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=True, resume=False)
+            journal.release_guards(self.h, self.a, self.p, self.plan, to_archive=False, resume=False)
         self.assertTrue((self.pins / marker.PIN_GUARD).exists())
         self.assertTrue((self.pins / "capacity-1031-cutover.pending").exists())
 

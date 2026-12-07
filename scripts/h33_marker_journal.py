@@ -189,6 +189,12 @@ def release_guards(host: int, archive: int, pins: int, expected: dict,
     value = guard_value(expected)
     marker._validate_set(host, archive, pins, expected, value)
     _assert_finished(host, archive, expected, to_archive=to_archive)
+    # Historical cutover executables use each original marker pathname as
+    # their replay guard; they do not recognize our aggregate task guards.
+    # Never leave the archived set unguarded. An owner-approved, verified
+    # recognition mechanism is required before GC can accept these markers.
+    if to_archive:
+        raise Hold("LEGACY_REPLAY_GUARD_REQUIRED")
     intent = _intent(expected, to_archive)
     old = _optional(archive, RELEASE_INTENT)
     if old is None:
