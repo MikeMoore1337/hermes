@@ -396,6 +396,29 @@ def pair_identity(pair):
             pair["relay"]["image"], pair["proxy"]["image"])
 
 
+def select_approved(candidates, approved_pairs):
+    """Select only exact reviewed pairs from the current protected plan."""
+    require(type(approved_pairs) in (list, tuple) and 1 <= len(approved_pairs) <= MAX_BATCH,
+            "APPROVAL_SCOPE_INVALID")
+    requested = []
+    for pair in approved_pairs:
+        require(type(pair) in (list, tuple) and len(pair) == 5, "APPROVAL_SCOPE_INVALID")
+        suffix, relay_id, proxy_id, relay_image, proxy_image = pair
+        require(isinstance(suffix, str) and in_scope(suffix)
+                and isinstance(relay_id, str) and HEX.fullmatch(relay_id)
+                and isinstance(proxy_id, str) and HEX.fullmatch(proxy_id)
+                and isinstance(relay_image, str) and IMAGE.fullmatch(relay_image)
+                and isinstance(proxy_image, str) and IMAGE.fullmatch(proxy_image),
+                "APPROVAL_SCOPE_INVALID")
+        requested.append(tuple(pair))
+    require(len(set(requested)) == len(requested), "APPROVAL_SCOPE_INVALID")
+    available = {pair_identity(pair): pair for pair in candidates}
+    require(len(available) == len(candidates) and all(pair in available for pair in requested),
+            "APPROVAL_SCOPE_DRIFT")
+    wanted = set(requested)
+    return [pair for pair in candidates if pair_identity(pair) in wanted]
+
+
 @contextmanager
 def locked(*, apply):
     if apply:
@@ -471,8 +494,9 @@ def maybe_remove_image(image, items, refs):
     return True
 
 
-def run(*, apply=False):
+def run(*, apply=False, approved_pairs=None):
     require(os.geteuid() == 0 and socket.gethostname() == HOST, "HOST_OR_PRIVILEGE")
+    require(not apply or approved_pairs is not None, "EXACT_APPROVAL_REQUIRED")
     require(load_policy() == EXPECTED_POLICY, "OWNER_POLICY_REQUIRED")
     require(not (STATE / "pending.json").exists() and not (STATE / "pending.json").is_symlink(),
             "PREVIOUS_GC_INTERRUPTED")
@@ -482,8 +506,11 @@ def run(*, apply=False):
         live = live_pair(items, pins)
         now = datetime.now(timezone.utc)
         candidates, complete = plan(items, pins, refs, now)
+        if approved_pairs is not None:
+            candidates = select_approved(candidates, approved_pairs)
         result = {"complete_pairs": complete, "keep_latest": KEEP, "min_age_hours": 72,
                   "candidates": [p["suffix"] for p in candidates],
+                  "candidate_identities": [pair_identity(p) for p in candidates],
                   "removed_pairs": 0, "removed_images": 0, "mode": "APPLY" if apply else "DRY_RUN"}
         if not apply:
             return result
@@ -527,9 +554,15 @@ def run(*, apply=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--approved-pair", action="append", nargs=5,
+                        metavar=("SUFFIX", "RELAY_ID", "PROXY_ID", "RELAY_IMAGE", "PROXY_IMAGE"),
+                        help="exact owner-approved pair identity; repeat for each pair")
     args = parser.parse_args()
     try:
-        print(json.dumps(run(apply=args.apply), sort_keys=True))
+        # Mutating entry goes through the H-01 wrapper, which validates the
+        # exact active/archived image before and after the paired operation.
+        require(not args.apply, "H01_WRAPPER_REQUIRED")
+        print(json.dumps(run(apply=args.apply, approved_pairs=args.approved_pair), sort_keys=True))
         return 0
     except (Blocked, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         reason = str(exc) if isinstance(exc, Blocked) else "PAIR_GC_EXECUTION_FAILED"

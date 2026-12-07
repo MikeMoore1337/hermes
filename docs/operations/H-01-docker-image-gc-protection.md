@@ -24,9 +24,9 @@ https://docs.docker.com/reference/cli/docker/image/prune/
 
 ## Подготовленное исправление (только репозиторий)
 
-`scripts/h01_docker_gc_safe.py` сохраняет предыдущие rollback-GC и
-builder-prune стадии, но изображение H-01 исключается фильтром
-`label!=hermes.native.tool.policy=bounded-v0222`. **Перед любым mutating
+`scripts/h01_docker_gc_safe.py` допускает mutating GC только с paired policy и
+точными заранее согласованными identity пар; прежний широкий legacy apply,
+включая builder/image prune, блокируется. **Перед любым mutating
 действием** он проверяет прежний pin через тот же `safe_image()`: точный
 image ID/digest, архитектуру AMD64, upstream commit и bounded-policy label.
 После GC повторяет проверку. Если pin отсутствует/неверен, GC блокируется,
@@ -52,9 +52,10 @@ image ID/digest, архитектуру AMD64, upstream commit и bounded-policy
    `deploy/hermes-docker-gc.sh` с правами root:root 0755.
    При ошибке немедленно откатить только этот файл из сохранённой копии.
    Не трогать unit/timer, H-01 reservation, creds, сети, Docker runtime.
-5. Повторно проверить сохранность image ID после **естественного**
-   запуска docker-gc.timer, отсутствие новых H-01 `BLOCKED` и обычную
-   работу Ops Watch, Research Scout, Command Center и новостей YFC.
+5. Проверить сохранность image ID, отсутствие новых H-01 `BLOCKED` и обычную
+   работу Ops Watch, Research Scout, Command Center и новостей YFC. Существующий
+   service без списка согласованных identity вернёт BLOCKED; автоматический
+   timer требует отдельного решения и не считается принятым.
 
 ## Дополнительная проверка selector
 
@@ -83,6 +84,6 @@ image ID/digest, архитектуру AMD64, upstream commit и bounded-policy
 {"schema":1,"image_id":"sha256:<exact existing pin>","archive_path":"/root/<private-directory>/candidate.tar.zst","sha256":"<independently verified archive SHA-256>"}
 ```
 
-GC проверяет неизменённый pin, права, приватный абсолютный путь, отсутствие симлинков, SHA-256 архива и успешный инвентарь Docker (точный образ отсутствует), состояние H-01 inactive/failed; повторяет проверку после GC. Установленный, но неподтверждённый образ, некорректный архив/receipt, сбой Docker inventory, отсутствующий opt-in либо изменившееся состояние — BLOCKED. Не изменяются pin, H-01 runtime/timer, guard доступа к модели, существующие GC_JOBS/label filter, retention и защита томов. Это не разрешение на загрузку образа или запуск H-01. Хеш подтверждает совпадение с отдельно проверенной квитанцией, а не самостоятельно проведённый restore.
+GC проверяет неизменённый pin, права, приватный абсолютный путь, отсутствие симлинков, SHA-256 архива и успешный инвентарь Docker (точный образ отсутствует), состояние H-01 inactive/failed; повторяет проверку после GC. Установленный, но неподтверждённый образ, некорректный архив/receipt, сбой Docker inventory, отсутствующий opt-in либо изменившееся состояние — BLOCKED. Pin, H-01 runtime/timer, guard доступа к модели, retention и защита томов сохраняются. Прежние широкие GC_JOBS не запускаются; apply требует paired policy и согласованные точные пары. Это не разрешение на загрузку образа или запуск H-01. Хеш подтверждает совпадение с отдельно проверенной квитанцией, а не самостоятельно проведённый restore.
 
-Операторская установка: exact-SHA CI/review и отдельный owner gate, проверить архив по исторической квитанции, установить только согласованный код через штатный release lifecycle, создать приватный receipt без перезаписи, выполнить --dry-run. После подтверждения отсутствия параллельного Docker rollout и сохранности rollback pins запустить **существующий** docker-gc.service, проверить Result/ExecMainStatus и timer; никаких новых timer, blanket prune сверх существующей политики или удаления volumes. Rollback: удалить только созданный receipt (вернётся исходный fail-closed), восстановить прежний код штатным механизмом. Отдельно проанализировать исключённые rollback-объекты; не снимать preserve flags и не удалять mount references вслепую. Пока кандидат не проверен на реальном VPS, состояние NOT_INSTALLED / GC_NOT_VERIFIED.
+Операторская установка: exact-SHA CI/review и отдельный owner gate, проверить архив по исторической квитанции, установить только согласованный код через штатный release lifecycle, создать приватный receipt без перезаписи, выполнить --dry-run. После доказанного исключения параллельного Docker rollout и сохранности rollback pins применить только отдельно согласованные identity через адресный режим; никаких blanket prune или удаления volumes. Существующий service без identity откажет; регулярный timer ещё требует решения. Rollback: удалить только созданный receipt (вернётся исходный fail-closed), восстановить прежний код штатным механизмом. Отдельно проанализировать исключённые rollback-объекты; не снимать preserve flags и не удалять mount references вслепую. Пока кандидат не проверен на реальном VPS, состояние NOT_INSTALLED / GC_NOT_VERIFIED.

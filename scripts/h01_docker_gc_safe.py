@@ -15,7 +15,6 @@ import re
 import socket
 import stat
 import subprocess
-import sys
 import time
 
 from scripts.h01_ops_agent_service import CONFIG, H01Denied, IMAGE_PATTERN, safe_image
@@ -26,15 +25,6 @@ ARCHIVE_RECEIPT = Path("/etc/hermes-agent/h01-gc-archive.json")
 ARCHIVE_ROOT = Path("/root")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 IMAGE_ID = re.compile(r"sha256:[a-f0-9]{64}\Z")
-PROTECTED_POLICY_LABEL = "label!=hermes.native.tool.policy=bounded-v0222"
-GC_JOBS = (
-    ("rollback", (sys.executable, "/usr/local/sbin/hermes-docker-rollback-gc.py", "--apply")),
-    ("builder", ("docker", "builder", "prune", "-af", "--filter", "until=168h")),
-    ("images", (
-        "docker", "image", "prune", "-af", "--filter", "until=168h",
-        "--filter", PROTECTED_POLICY_LABEL,
-    )),
-)
 
 
 class GCBlocked(ValueError):
@@ -153,7 +143,7 @@ def protected_identity() -> tuple[str, str]:
         raise GCBlocked("h01_image_pin_not_verified") from None
 
 
-def run_gc(*, apply: bool = False) -> dict[str, object]:
+def run_gc(*, apply: bool = False, approved_pairs=None) -> dict[str, object]:
     if os.geteuid() != 0 or socket.gethostname() != TARGET_HOST:
         raise GCBlocked("wrong_host_or_privilege")
     try:
@@ -166,14 +156,16 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
     try:
         policy = paired.load_policy()
         if policy is not None:
-            report = paired.run(apply=apply)
+            if approved_pairs is None:
+                report = paired.run(apply=apply)
+            else:
+                report = paired.run(apply=apply, approved_pairs=approved_pairs)
             if not apply:
                 return {"status": "DRY_RUN", "pin": before[0], "mutated": False,
                         "paired_gc": report}
-            # Paired mode must not prune a daemon-wide build cache: age alone
-            # cannot establish that its entries belong to this project.
-            jobs = ()
         else:
+            if approved_pairs is not None:
+                raise GCBlocked("paired_policy_required_for_approval")
             # An active alternate WSS pin root must never fall back to the
             # legacy broad GC path if the paired retention policy is absent.
             if paired.active_pins_path() is not None:
@@ -181,7 +173,9 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
             report = None
             if not apply:
                 return {"status": "DRY_RUN", "pin": before[0], "mutated": False}
-            jobs = GC_JOBS
+            # The legacy jobs include broad pruning and cannot honor the
+            # owner's exact per-pair deletion approval.
+            raise GCBlocked("paired_policy_required_for_apply")
     except GCBlocked:
         raise
     except paired.Blocked as exc:
@@ -189,17 +183,6 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         raise GCBlocked("paired_gc_failed") from None
 
-    for name, command in jobs:
-        try:
-            process = subprocess.run(
-                command, capture_output=False,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                check=False, timeout=75,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            raise GCBlocked(name + "_execution_unavailable") from None
-        if process.returncode != 0:
-            raise GCBlocked(name + "_failed")
     try:
         after = protected_identity()
     except (H01Denied, OSError, ValueError):
@@ -217,9 +200,12 @@ def main() -> int:
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--dry-run", action="store_true")
     group.add_argument("--apply", action="store_true")
+    parser.add_argument("--approved-pair", action="append", nargs=5,
+                        metavar=("SUFFIX", "RELAY_ID", "PROXY_ID", "RELAY_IMAGE", "PROXY_IMAGE"),
+                        help="exact owner-approved pair identity; repeat for each pair")
     args = parser.parse_args()
     try:
-        result = run_gc(apply=args.apply)
+        result = run_gc(apply=args.apply, approved_pairs=args.approved_pair)
     except GCBlocked as exc:
         print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, sort_keys=True))
         return 2
