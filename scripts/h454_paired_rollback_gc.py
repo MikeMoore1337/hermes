@@ -396,8 +396,8 @@ def pair_identity(pair):
             pair["relay"]["image"], pair["proxy"]["image"])
 
 
-def select_approved(candidates, approved_pairs):
-    """Select only exact reviewed pairs from the current protected plan."""
+def approval_identities(approved_pairs):
+    """Validate the bounded shape of the owner-reviewed scope."""
     require(type(approved_pairs) in (list, tuple) and 1 <= len(approved_pairs) <= MAX_BATCH,
             "APPROVAL_SCOPE_INVALID")
     requested = []
@@ -412,6 +412,12 @@ def select_approved(candidates, approved_pairs):
                 "APPROVAL_SCOPE_INVALID")
         requested.append(tuple(pair))
     require(len(set(requested)) == len(requested), "APPROVAL_SCOPE_INVALID")
+    return requested
+
+
+def select_approved(candidates, approved_pairs):
+    """Select only exact reviewed pairs from the current protected plan."""
+    requested = approval_identities(approved_pairs)
     available = {pair_identity(pair): pair for pair in candidates}
     require(len(available) == len(candidates) and all(pair in available for pair in requested),
             "APPROVAL_SCOPE_DRIFT")
@@ -475,7 +481,17 @@ def pending(pair):
     return path
 
 
-def maybe_remove_image(image, items, refs):
+def require_no_interrupted_run():
+    try:
+        (STATE / "pending.json").lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise Blocked("GC_JOURNAL_UNREADABLE") from None
+    raise Blocked("PREVIOUS_GC_INTERRUPTED")
+
+
+def maybe_remove_image(image, items, refs, *, before_delete=None):
     if image.removeprefix("sha256:") in refs or any(c["image"] == image for c in items.values()):
         return False
     # Only the exact image of a just-retired pair, with a single known Hermes
@@ -489,18 +505,20 @@ def maybe_remove_image(image, items, refs):
     if len(tags or []) > 1 or any(not isinstance(tag, str) or not TAG.fullmatch(tag) or tag in refs
                                   for tag in tags or []):
         return False
+    if before_delete is not None:
+        before_delete()
     # Docker itself refuses deletion if a new container reference appears.
     docker("image", "rm", "--no-prune", image, timeout=40)
     return True
 
 
-def run(*, apply=False, approved_pairs=None):
+def run(*, apply=False, approved_pairs=None, before_delete=None):
     require(os.geteuid() == 0 and socket.gethostname() == HOST, "HOST_OR_PRIVILEGE")
     require(not apply or approved_pairs is not None, "EXACT_APPROVAL_REQUIRED")
     require(load_policy() == EXPECTED_POLICY, "OWNER_POLICY_REQUIRED")
-    require(not (STATE / "pending.json").exists() and not (STATE / "pending.json").is_symlink(),
-            "PREVIOUS_GC_INTERRUPTED")
+    require_no_interrupted_run()
     with locked(apply=apply):
+        require_no_interrupted_run()
         pins, refs = protected_refs()
         items = inventory()
         live = live_pair(items, pins)
@@ -522,9 +540,13 @@ def run(*, apply=False, approved_pairs=None):
             fresh, _ = plan(items, pins_now, refs_now, now)
             match = next((p for p in fresh if pair_identity(p) == pair_identity(candidate)), None)
             require(match is not None, "PAIR_NO_LONGER_ELIGIBLE")
+            if before_delete is not None:
+                before_delete()
             marker = pending(match)
             # Never change restart policies. Docker rm without -f refuses a
             # running container. Proxy first because it uses the relay namespace.
+            if before_delete is not None:
+                before_delete()
             docker("container", "rm", match["proxy"]["id"])
             current, current_refs = protected_refs()
             items = inventory()
@@ -533,6 +555,8 @@ def run(*, apply=False, approved_pairs=None):
                     and relay == match["relay"] and retired(relay, refs)
                     and all(not attached(other, relay) for other in items.values() if other["id"] != relay["id"]),
                     "PAIR_PARTIALLY_RETIRED_REVIEW_REQUIRED")
+            if before_delete is not None:
+                before_delete()
             docker("container", "rm", relay["id"])
             items = inventory()
             require(live_pair(items, current) == live
@@ -543,7 +567,7 @@ def run(*, apply=False, approved_pairs=None):
                 items = inventory()
                 require(current == pins and current_refs == refs and live_pair(items, current) == live,
                         "GUARDS_CHANGED_AFTER_PAIR")
-                if maybe_remove_image(image, items, refs):
+                if maybe_remove_image(image, items, refs, before_delete=before_delete):
                     result["removed_images"] += 1
             marker.unlink()
             sync_dir(STATE)

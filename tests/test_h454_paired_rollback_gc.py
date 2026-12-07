@@ -102,6 +102,15 @@ class RetentionTests(TestCase):
 
 
 class ImageTests(TestCase):
+    def test_expired_scheduled_scope_refuses_before_exact_image_removal(self):
+        image = "sha256:" + "a" * 64
+        with patch.object(gc, "docker", return_value='["' + image + '",[],{}]') as command:
+            guard = Mock(side_effect=h01.GCBlocked("scheduled_approval_outside_window"))
+            with self.assertRaisesRegex(h01.GCBlocked, "scheduled_approval_outside_window"):
+                gc.maybe_remove_image(image, {}, set(), before_delete=guard)
+        command.assert_called_once_with("image", "inspect", "--format", gc.IMAGE_FORMAT, image)
+        guard.assert_called_once_with()
+
     def test_exact_unreferenced_hermes_image_only(self):
         image="sha256:"+"a"*64
         with patch.object(gc,"docker",side_effect=[

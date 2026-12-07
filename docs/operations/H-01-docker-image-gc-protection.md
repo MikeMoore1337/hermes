@@ -34,7 +34,9 @@ image ID/digest, архитектуру AMD64, upstream commit и bounded-policy
 при отсутствии pin потребуется отдельный разбор предотвращения заполнения диска.
 
 `deploy/hermes-docker-gc.sh` является будущей заменой
-`/usr/local/sbin/docker-gc.sh`. Новых timers/systemd units он не создаёт.
+`/usr/local/sbin/docker-gc.sh`. Он использует существующие systemd service и
+таймер. Пакеты для таймера согласуются по тому же списку точных identity, что
+и ручной запуск. [Формат и правила пакета](H454-paired-rollback-gc.md).
 
 ## Production gate (только после отдельного разрешения владельца)
 
@@ -53,9 +55,9 @@ image ID/digest, архитектуру AMD64, upstream commit и bounded-policy
    При ошибке немедленно откатить только этот файл из сохранённой копии.
    Не трогать unit/timer, H-01 reservation, creds, сети, Docker runtime.
 5. Проверить сохранность image ID, отсутствие новых H-01 `BLOCKED` и обычную
-   работу Ops Watch, Research Scout, Command Center и новостей YFC. Существующий
-   service без списка согласованных identity вернёт BLOCKED; автоматический
-   timer требует отдельного решения и не считается принятым.
+   работу Ops Watch, Research Scout, Command Center и новостей YFC. Для
+   приёмки таймера проверить фактический запуск согласованного разового
+   пакета и следующий тик с paired dry-run.
 
 ## Дополнительная проверка selector
 

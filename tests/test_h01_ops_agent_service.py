@@ -295,13 +295,8 @@ class H01OpsContractTests(unittest.TestCase):
                     stderr_limit=16 * 1024,
                 )
 
-    def test_single_timer_clock_does_not_exceed_hourly_start_limit(self):
-        """Guard the *source* against the real double-trigger incident (#33).
-
-        OnActiveSec together with OnUnitInactiveSec produced starts only
-        13m31s apart and a start-limit-hit on the third attempted activation.
-        A test which models two clocks as a single clock misses this defect.
-        """
+    def test_calendar_can_start_cold_without_exceeding_hourly_start_limit(self):
+        """Cover fresh boots, midnight and the worst configured timer delays."""
         import re
 
         root = Path(__file__).resolve().parents[1]
@@ -315,23 +310,25 @@ class H01OpsContractTests(unittest.TestCase):
 
         window = seconds("StartLimitIntervalSec", unit)
         burst = seconds("StartLimitBurst", unit)
-        repeat = seconds("OnUnitInactiveSec", timer, "min") * 60
-        self.assertEqual((window, burst, repeat), (3600, 2, 2100))
-        # Exactly ONE monotonic clock must control periodic scheduling.
-        # Adding OnActiveSec or OnBootSec creates a second independent
-        # trigger and is a regression even if a simplistic simulation passes.
-        clocks = re.findall(r"^(On[A-Za-z]+Sec)=", timer, re.MULTILINE)
-        self.assertEqual(clocks, ["OnUnitInactiveSec"])
-        self.assertIn("RandomizedDelaySec=3min", timer)
+        max_delay = (
+            seconds("RandomizedDelaySec", timer, "min") + seconds("AccuracySec", timer, "min")
+        ) * 60
+        self.assertEqual((window, burst, max_delay), (3600, 2, 240))
         self.assertIn("Persistent=false", timer)
-        starts = [n * repeat for n in range(8)]
-        for index, end in enumerate(starts):
-            in_window = sum(0 <= end - start < window for start in starts[:index + 1])
-            self.assertLessEqual(in_window, burst)
+        starts = []
+        for trigger, spec in re.findall(r"^(On\w+)=(.*)$", timer, re.MULTILINE):
+            self.assertEqual(trigger, "OnCalendar")
+            match = re.fullmatch(r"\*-\*-\* (\d+)/([1-9]\d*):(\d\d):00 UTC", spec)
+            self.assertIsNotNone(match, spec)
+            hour, step, minute = map(int, match.groups())
+            self.assertLess(minute, 60)
+            starts.extend((slot * 60 + minute) * 60 for slot in range(hour, 24, step))
 
-        # Manual runs are NOT part of this scheduling proof. Owner/operator
-        # smoke runs during burn-in may still consume StartLimitBurst;
-        # never weaken the limiter or mark a live 24h window as PASS via CI.
+        starts.sort()
+        self.assertEqual(starts, list(range(0, 86400, 2160)))
+        starts.extend(start + 86400 for start in starts[:burst])
+        for index, end in enumerate(starts[burst:]):
+            self.assertGreater(end - starts[index] - max_delay, window)
 
     def test_unit_and_timer_never_run_scheduled_shell_as_model(self):
         root = Path(__file__).resolve().parents[1]
@@ -343,9 +340,7 @@ class H01OpsContractTests(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/python3 -m scripts.h01_ops_agent_service", unit)
         self.assertIn("StartLimitIntervalSec=3600", unit)
         self.assertIn("StartLimitBurst=2", unit)
-        self.assertIn("OnUnitInactiveSec=35min", timer)
-        self.assertNotIn("OnActiveSec=", timer)
-        self.assertNotIn("OnBootSec=", timer)
+        self.assertIn("OnCalendar=*-*-* 0/3:00:00 UTC", timer)
         self.assertIn("Persistent=false", timer)
         self.assertNotIn("ExecStart=/bin/sh", unit)
 

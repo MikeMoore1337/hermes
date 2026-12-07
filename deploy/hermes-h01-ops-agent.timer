@@ -3,10 +3,14 @@ Description=Hermes H-01 Ops AI analysis when verified incidents need context
 Documentation=https://github.com/MikeMoore1337/hermes/issues/33
 
 [Timer]
-# One periodic trigger: OnActiveSec in combination with OnUnitInactiveSec
-# caused 13-minute double starts and StartLimitBurst=2 rejection in production.
-# Keep this exact cadence aligned with the owner-applied 2026-10-19 fix.
-OnUnitInactiveSec=35min
+# Five slots every three hours, 36 minutes apart, including midnight UTC.
+# The first slot is independent of the service's run history.
+OnCalendar=*-*-* 0/3:00:00 UTC
+OnCalendar=*-*-* 0/3:36:00 UTC
+OnCalendar=*-*-* 1/3:12:00 UTC
+OnCalendar=*-*-* 1/3:48:00 UTC
+OnCalendar=*-*-* 2/3:24:00 UTC
+AccuracySec=1min
 RandomizedDelaySec=3min
 Persistent=false
 Unit=hermes-h01-ops-agent.service

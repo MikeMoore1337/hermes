@@ -137,7 +137,8 @@ class H01GCProtectionTests(unittest.TestCase):
         wrapper = path.read_text(encoding="utf-8")
         self.assertIn("set -euo pipefail", wrapper)
         self.assertIn("cd /opt/hermes-agent-owner", wrapper)
-        self.assertIn("scripts.h01_docker_gc_safe --apply", wrapper)
+        self.assertIn("scripts.h01_docker_gc_safe --scheduled", wrapper)
+        self.assertNotIn("--apply", wrapper)
         self.assertNotIn("docker image prune", wrapper)
         self.assertNotIn("docker system prune", wrapper)
 
