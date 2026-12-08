@@ -70,6 +70,26 @@ CURRENT_CUTOVER_ANCHORS = frozenset({
     "hermes-h454-wss-proxy-h454-personal-stage2b-859657c0-rollback",
 })
 CURRENT_CUTOVER_SUFFIXES = frozenset({"personal-stage2b-859657c0-rollback"})
+REQUIRED_RECOVERY_CONTAINERS = {
+    "hermes-brc-relay-h454-personal-stage2b-859657c0-rollback": (
+        "e00187077a642a7cfd82e9ed38c731870a8cce936014dc074c4616e3188d8fcf",
+        "sha256:6daf5e6acb6c68d42f5fe59362ae6d6efe95a70a616778e605cf5267258ff024", "hermes-brc-internal"),
+    "hermes-h454-wss-proxy-h454-personal-stage2b-859657c0-rollback": (
+        "858ce8dd12ae723919ab9a4668e2b037f512a1f7da25ebdabd4ec4d3dea92687",
+        "sha256:6694f806d9b47d88ef8e8e7ea9baf5bb743b7bcf9a4e365d6bd47aa90ad70754",
+        "container:e00187077a642a7cfd82e9ed38c731870a8cce936014dc074c4616e3188d8fcf"),
+    "hermes-brc-relay-h454-personal-1035-rollback": (
+        "20fcf6c6ef731007f4cfc0a6c0f347a577f24e3ee5c33a024aa750a635c5f643",
+        "sha256:132261b83e1ac8bf22cbd6540213684ec00d5ad4500b7e2cc473f1eb2e99bef9", "hermes-brc-internal"),
+    "hermes-h454-wss-proxy-h454-personal-1035-rollback": (
+        "3e02498f680c1fc0bcbd67d09f3bbfcc00c1d98e63d473762bf280e4f902074a",
+        "sha256:6694f806d9b47d88ef8e8e7ea9baf5bb743b7bcf9a4e365d6bd47aa90ad70754",
+        "container:20fcf6c6ef731007f4cfc0a6c0f347a577f24e3ee5c33a024aa750a635c5f643"),
+    "hermes-h454-wss-proxy-capacity-1031-rollback": (
+        "9cea654a31b0f545e834d2e953c368f05bd11f9676c1a49e7b1f9696fe3f6086",
+        "sha256:6694f806d9b47d88ef8e8e7ea9baf5bb743b7bcf9a4e365d6bd47aa90ad70754",
+        "container:20fcf6c6ef731007f4cfc0a6c0f347a577f24e3ee5c33a024aa750a635c5f643"),
+}
 # Exact one-time owner opt-in: the historic personal-family checkpoints become
 # rotating history; stage1/native3/native-status and other names are excluded.
 EXPECTED_POLICY = {"schema": 1, "scope": "h454-paired-history-v1",
@@ -344,6 +364,17 @@ def live_pair(items, pins):
     return (items[RELAY]["id"], items[PROXY]["id"])
 
 
+def require_recovery_anchors(items, refs):
+    """Never clean while a pinned current/capacity rollback anchor has drifted."""
+    for name, (cid, image, network) in REQUIRED_RECOVERY_CONTAINERS.items():
+        item = items.get(name, {})
+        require(item.get("name") == name and item.get("id") == cid and item.get("image") == image
+                and item.get("status") == "exited" and item.get("running") is False
+                and item.get("restarting") is False and item.get("readonly") is True
+                and item.get("network") == network, "RECOVERY_ANCHOR_DRIFT")
+        require({name, cid, image.removeprefix("sha256:")} <= refs, "RECOVERY_ANCHOR_UNPROTECTED")
+
+
 def in_scope(suffix):
     return suffix not in (CAPACITY_RECOVERY_SUFFIXES | CURRENT_CUTOVER_SUFFIXES) and (
         suffix in LEGACY or PERSONAL.fullmatch(suffix) is not None)
@@ -534,6 +565,7 @@ def run(*, apply=False, approved_pairs=None, before_delete=None):
         require_no_interrupted_run()
         pins, refs = protected_refs()
         items = inventory()
+        require_recovery_anchors(items, refs)
         live = live_pair(items, pins)
         now = datetime.now(timezone.utc)
         candidates, complete = plan(items, pins, refs, now)
@@ -548,6 +580,7 @@ def run(*, apply=False, approved_pairs=None, before_delete=None):
         for candidate in candidates:
             pins_now, refs_now = protected_refs()
             items = inventory()
+            require_recovery_anchors(items, refs_now)
             require(live_pair(items, pins_now) == live and pins_now == pins
                     and refs_now == refs and load_policy() == EXPECTED_POLICY, "GUARDS_CHANGED")
             fresh, _ = plan(items, pins_now, refs_now, now)
@@ -563,6 +596,7 @@ def run(*, apply=False, approved_pairs=None, before_delete=None):
             docker("container", "rm", match["proxy"]["id"])
             current, current_refs = protected_refs()
             items = inventory()
+            require_recovery_anchors(items, current_refs)
             relay = items.get(match["relay"]["name"])
             require(current == pins and current_refs == refs and live_pair(items, current) == live
                     and relay == match["relay"] and retired(relay, refs)
@@ -572,12 +606,14 @@ def run(*, apply=False, approved_pairs=None, before_delete=None):
                 before_delete()
             docker("container", "rm", relay["id"])
             items = inventory()
+            require_recovery_anchors(items, current_refs)
             require(live_pair(items, current) == live
                     and all(c["id"] not in (relay["id"], match["proxy"]["id"]) for c in items.values()),
                     "POST_REMOVE_IDENTITY_FAILED")
             for image in sorted({relay["image"], match["proxy"]["image"]}):
                 current, current_refs = protected_refs()
                 items = inventory()
+                require_recovery_anchors(items, current_refs)
                 require(current == pins and current_refs == refs and live_pair(items, current) == live,
                         "GUARDS_CHANGED_AFTER_PAIR")
                 if maybe_remove_image(image, items, refs, before_delete=before_delete):

@@ -12,6 +12,7 @@ from unittest.mock import patch
 from scripts import h01_docker_gc_safe as h01
 from scripts import h454_paired_rollback_gc as gc
 from scripts.h33_wss_transaction import Hold
+from tests.test_h454_paired_rollback_gc import recovery_fixture
 
 
 def container(name, number, *, running=False, network="bridge", age=4):
@@ -43,6 +44,7 @@ class GCScheduleTests(unittest.TestCase):
         relay = container(gc.RELAY, 900, running=True)
         proxy = container(gc.PROXY, 901, running=True, network="container:" + relay["id"])
         self.inventory = {item["name"]: item for item in (relay, proxy)}
+        self.inventory.update(recovery_fixture())
         self.pins = {"relay_name": gc.RELAY, "sidecar_name": gc.PROXY,
                      "relay_id": relay["id"], "sidecar_id": proxy["id"],
                      "relay_image": relay["image"], "sidecar_image": proxy["image"]}
@@ -70,7 +72,8 @@ class GCScheduleTests(unittest.TestCase):
         stack.enter_context(patch.object(h01, "protected_identity", return_value=("VERIFIED", "sha256:" + "f" * 64)))
         self.host_pending = stack.enter_context(patch.object(gc, "require_no_host_cutover_pending"))
         self.policy = stack.enter_context(patch.object(gc, "load_policy", return_value=gc.EXPECTED_POLICY))
-        self.pins_check = stack.enter_context(patch.object(gc, "protected_refs", return_value=(self.pins, set())))
+        refs = set(gc.CAPACITY_RECOVERY_ANCHORS | gc.CURRENT_CUTOVER_ANCHORS)
+        self.pins_check = stack.enter_context(patch.object(gc, "protected_refs", return_value=(self.pins, refs)))
         stack.enter_context(patch.object(gc, "inventory", side_effect=lambda: dict(self.inventory)))
         self.paired_lock = stack.enter_context(patch.object(gc, "locked", side_effect=lambda **_: nullcontext()))
         stack.enter_context(patch.object(gc, "docker", side_effect=self.docker))

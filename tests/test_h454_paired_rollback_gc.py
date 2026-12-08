@@ -34,6 +34,36 @@ def fixture():
     return items, pins
 
 
+def recovery_fixture():
+    result = {}
+    for index, (name, (cid, image, network)) in enumerate(gc.REQUIRED_RECOVERY_CONTAINERS.items(), 1):
+        item = container(name, 10000 + index, network=network)
+        item.update(id=cid, image=image)
+        result[name] = item
+    return result
+
+
+class RecoveryAnchorTests(TestCase):
+    def test_exact_stopped_anchors_and_images_are_required(self):
+        items = recovery_fixture()
+        refs = set(gc.CAPACITY_RECOVERY_ANCHORS | gc.CURRENT_CUTOVER_ANCHORS)
+        gc.require_recovery_anchors(items, refs)
+        name = next(iter(items))
+        for field, value in (("id", "0" * 64), ("image", "sha256:" + "0" * 64),
+                             ("status", "running"), ("running", True), ("restarting", True),
+                             ("readonly", False), ("network", "bridge")):
+            broken = {key: dict(item) for key, item in items.items()}
+            broken[name][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(gc.Blocked, "RECOVERY_ANCHOR_DRIFT"):
+                gc.require_recovery_anchors(broken, refs)
+        broken = dict(items)
+        del broken[name]
+        with self.assertRaisesRegex(gc.Blocked, "RECOVERY_ANCHOR_DRIFT"):
+            gc.require_recovery_anchors(broken, refs)
+        with self.assertRaisesRegex(gc.Blocked, "RECOVERY_ANCHOR_UNPROTECTED"):
+            gc.require_recovery_anchors(items, refs - {name})
+
+
 class RetentionTests(TestCase):
     def selected(self, items, pins, refs=None):
         return [p["suffix"] for p in gc.plan(items, pins, refs or set(), NOW)[0]]
@@ -247,16 +277,19 @@ class StorageProtectionTests(TestCase):
 
 
 class ApplyTests(TestCase):
-    def execute(self, *, apply=True, fail_after_proxy=False, approved_count=None, scope_drift=False):
+    def execute(self, *, apply=True, fail_after_proxy=False, approved_count=None, scope_drift=False,
+                anchor_drift_after_proxy=False):
         from contextlib import ExitStack, nullcontext
         from pathlib import Path
         import tempfile
 
         items,pins=fixture()
+        items.update(recovery_fixture())
         for c in items.values():
             old=datetime.fromisoformat(c["finished"])
             c["finished"]=(datetime.now(timezone.utc)-(NOW-old)).isoformat()
-        candidates, _ = gc.plan(items, pins, set(), datetime.now(timezone.utc))
+        refs = set(gc.CAPACITY_RECOVERY_ANCHORS | gc.CURRENT_CUTOVER_ANCHORS)
+        candidates, _ = gc.plan(items, pins, refs, datetime.now(timezone.utc))
         approved = [gc.pair_identity(pair) for pair in candidates[:approved_count]]
         if scope_drift:
             last = list(approved[-1])
@@ -282,11 +315,13 @@ class ApplyTests(TestCase):
             if fail_after_proxy and target["name"].startswith(gc.RELAY+"-h454-"):
                 raise gc.Blocked("DOCKER_COMMAND_FAILED")
             del items[target["name"]]
+            if anchor_drift_after_proxy and target["name"].startswith(gc.PROXY+"-h454-"):
+                del items[next(iter(gc.REQUIRED_RECOVERY_CONTAINERS))]
             return target["id"]
         with ExitStack() as stack:
             for name,value in [("STATE",root),("load_policy",Mock(return_value=gc.EXPECTED_POLICY)),
                     ("locked",Mock(side_effect=lambda **kw:nullcontext())),
-                    ("protected_refs",Mock(return_value=(pins,set()))),
+                    ("protected_refs",Mock(return_value=(pins,refs))),
                     ("inventory",Mock(side_effect=lambda:dict(items))),
                     ("pending",pending),("docker",docker),
                     ("maybe_remove_image",Mock(return_value=False))]:
@@ -310,6 +345,12 @@ class ApplyTests(TestCase):
                 self.assertIn(gc.RELAY+"-h454-personal-fixture-6-rollback",items)
                 self.assertNotIn(gc.PROXY+"-h454-personal-fixture-6-rollback",items)
                 return
+            if anchor_drift_after_proxy:
+                with self.assertRaisesRegex(gc.Blocked, "RECOVERY_ANCHOR_DRIFT"):
+                    gc.run(apply=True, approved_pairs=approved)
+                self.assertEqual(len(commands), 1)
+                self.assertTrue((root/"pending.json").is_file())
+                return
             result=gc.run(apply=apply, approved_pairs=approved if apply else None)
         self.assertIn(gc.RELAY,items)
         self.assertIn(gc.PROXY,items)
@@ -326,7 +367,7 @@ class ApplyTests(TestCase):
                 f"{n:064x}" for n in (16,6,15,5,14,4)][:2*count])
             self.assertFalse((root/"pending.json").exists())
             self.assertEqual(len(markers),count)
-            self.assertEqual(len(items),14-2*count)
+            self.assertEqual(len(items),19-2*count)
 
     def test_apply_removes_proxy_before_relay_without_force(self):
         self.execute()
@@ -342,6 +383,9 @@ class ApplyTests(TestCase):
 
     def test_partial_removal_stops_and_persists_marker(self):
         self.execute(fail_after_proxy=True)
+
+    def test_anchor_drift_after_proxy_removal_blocks_relay_and_keeps_journal(self):
+        self.execute(anchor_drift_after_proxy=True)
 
 
 class WrapperFailureTests(TestCase):
