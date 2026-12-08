@@ -70,6 +70,27 @@ class ActivePinsSelectionTests(unittest.TestCase):
                    "readonly": True, "mounts": ["bind"]}
         self.assertFalse(gc.retired(renamed, refs))
 
+    def test_current_cutover_anchors_are_retained_even_if_history_rotates(self):
+        _, refs = gc.protected_refs()
+        relay = "e00187077a642a7cfd82e9ed38c731870a8cce936014dc074c4616e3188d8fcf"
+        proxy = "858ce8dd12ae723919ab9a4668e2b037f512a1f7da25ebdabd4ec4d3dea92687"
+        self.assertTrue({relay, proxy,
+            "6daf5e6acb6c68d42f5fe59362ae6d6efe95a70a616778e605cf5267258ff024",
+            "6694f806d9b47d88ef8e8e7ea9baf5bb743b7bcf9a4e365d6bd47aa90ad70754",
+            "hermes-brc-relay-h454-personal-stage2b-859657c0-rollback",
+            "hermes-h454-wss-proxy-h454-personal-stage2b-859657c0-rollback"} <= refs)
+        self.assertFalse(gc.in_scope("personal-stage2b-859657c0-rollback"))
+        for cid in (relay, proxy):
+            renamed = {"id": cid, "name": "renamed", "status": "exited", "running": False,
+                       "restarting": False, "restart": "no", "labels": {},
+                       "readonly": True, "mounts": ["bind"]}
+            with self.subTest(cid=cid):
+                self.assertFalse(gc.retired(renamed, refs))
+        with mock.patch.object(gc, "docker", side_effect=AssertionError("protected image queried")):
+            for digest in ("6daf5e6acb6c68d42f5fe59362ae6d6efe95a70a616778e605cf5267258ff024",
+                           "6694f806d9b47d88ef8e8e7ea9baf5bb743b7bcf9a4e365d6bd47aa90ad70754"):
+                self.assertFalse(gc.maybe_remove_image("sha256:" + digest, {}, refs))
+
     def test_host_cutover_marker_or_symlink_blocks_before_selecting_refs(self):
         marker = self.root / "hermes-h454-personal-1035-cutover.pending"
         marker.write_bytes(b"synthetic")

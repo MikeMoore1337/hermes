@@ -57,6 +57,17 @@ CAPACITY_RECOVERY_ANCHORS = frozenset({
     "hermes-h454-wss-proxy-capacity-1031-rollback",
 })
 CAPACITY_RECOVERY_SUFFIXES = frozenset({"personal-1035-rollback", "capacity-1031-rollback"})
+# The most recent stage-2B marker names the currently active pair. Preserve
+# its immediate rollback pair even if later history pushes it outside KEEP.
+CURRENT_CUTOVER_ANCHORS = frozenset({
+    "e00187077a642a7cfd82e9ed38c731870a8cce936014dc074c4616e3188d8fcf",
+    "858ce8dd12ae723919ab9a4668e2b037f512a1f7da25ebdabd4ec4d3dea92687",
+    "6daf5e6acb6c68d42f5fe59362ae6d6efe95a70a616778e605cf5267258ff024",
+    "6694f806d9b47d88ef8e8e7ea9baf5bb743b7bcf9a4e365d6bd47aa90ad70754",
+    "hermes-brc-relay-h454-personal-stage2b-859657c0-rollback",
+    "hermes-h454-wss-proxy-h454-personal-stage2b-859657c0-rollback",
+})
+CURRENT_CUTOVER_SUFFIXES = frozenset({"personal-stage2b-859657c0-rollback"})
 # Exact one-time owner opt-in: the historic personal-family checkpoints become
 # rotating history; stage1/native3/native-status and other names are excluded.
 EXPECTED_POLICY = {"schema": 1, "scope": "h454-paired-history-v1",
@@ -292,7 +303,7 @@ def protected_refs():
     require(isinstance(current, dict), "LIVE_PINS_INVALID")
     if active is not None:
         require(documents[active] == current, "ACTIVE_PINS_CHANGED")
-    refs = set(CAPACITY_RECOVERY_ANCHORS)
+    refs = set(CAPACITY_RECOVERY_ANCHORS | CURRENT_CUTOVER_ANCHORS)
     for doc in documents.values():
         for value in strings(doc):
             refs.update(re.findall(r"(?<![a-f0-9])([a-f0-9]{64})(?![a-f0-9])", value))
@@ -332,7 +343,7 @@ def live_pair(items, pins):
 
 
 def in_scope(suffix):
-    return suffix not in CAPACITY_RECOVERY_SUFFIXES and (
+    return suffix not in (CAPACITY_RECOVERY_SUFFIXES | CURRENT_CUTOVER_SUFFIXES) and (
         suffix in LEGACY or PERSONAL.fullmatch(suffix) is not None)
 
 
