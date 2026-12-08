@@ -17,7 +17,8 @@ def scope():
         old_relay_id="a" * 64, old_proxy_id="b" * 64,
         relay_image="sha256:" + "c" * 64, proxy_image="sha256:" + "d" * 64,
         escrow_sha256="e" * 64, bind_manifest_sha256="f" * 64, inventory_sha256="3" * 64,
-        markers_sha256="4" * 64, capacity_identity_sha256="5" * 64, pins_sha256="6" * 64)
+        markers_sha256="4" * 64, capacity_identity_sha256="5" * 64, pins_sha256="6" * 64,
+        storage_topology_sha256="9" * 64, minimum_free_bytes=4096)
 
 
 class Backend:
@@ -27,6 +28,8 @@ class Backend:
         self.saved = True
         self.marker_drift = False
         self.capacity_drift = False
+        self.storage_drift = False
+        self.free_bytes = 8192
         self.drift_after_relay = None
         self.settled = False
         self.failure = None
@@ -57,6 +60,10 @@ class Backend:
         return ("0" * 64 if self.marker_drift else expected.markers_sha256,
                 "0" * 64 if self.capacity_drift else expected.capacity_identity_sha256)
 
+    def storage_observation(self, expected):
+        return ("0" * 64 if self.storage_drift else expected.storage_topology_sha256,
+                (self.free_bytes, self.free_bytes, self.free_bytes))
+
     def create_relay(self, expected):
         self.creates.append("relay")
         self.relay = "7" * 64
@@ -64,6 +71,8 @@ class Backend:
             self.marker_drift = True
         elif self.drift_after_relay == "capacity":
             self.capacity_drift = True
+        elif self.drift_after_relay == "space":
+            self.free_bytes = 0
         if self.failure == "relay":
             raise TimeoutError("synthetic lost create response")
         return self.relay
@@ -160,6 +169,14 @@ class ColdReplayTransactionTests(unittest.TestCase):
         with self.assertRaisesRegex(Hold, "COLD_MARKER_SCOPE_DRIFT"):
             cold.stage(self.backend, self.journal)
         self.backend.capacity_drift = False
+        self.backend.storage_drift = True
+        with self.assertRaisesRegex(Hold, "COLD_STORAGE_TOPOLOGY_DRIFT"):
+            cold.stage(self.backend, self.journal)
+        self.backend.storage_drift = False
+        self.backend.free_bytes = 4095
+        with self.assertRaisesRegex(Hold, "COLD_STORAGE_RESERVE_UNAVAILABLE"):
+            cold.stage(self.backend, self.journal)
+        self.backend.free_bytes = 8192
         (self.path / "foreign").write_bytes(b"preserve")
         with self.assertRaisesRegex(Hold, "COLD_JOURNAL_FILES_INVALID"):
             cold.stage(self.backend, self.journal)
@@ -239,6 +256,23 @@ class ColdReplayTransactionTests(unittest.TestCase):
             cold.stage(self.backend, self.journal)
         self.assertEqual(self.journal.read().phase, "RELAY_CREATING")
         self.assertEqual(self.backend.creates, ["relay"])
+
+    def test_space_loss_after_create_prevents_proxy_and_reconciliation(self):
+        self.backend.drift_after_relay = "space"
+        with self.assertRaisesRegex(Hold, "COLD_CREATE_OUTCOME_AMBIGUOUS"):
+            cold.stage(self.backend, self.journal)
+        self.assertEqual(self.journal.read().phase, "RELAY_CREATING")
+        self.assertEqual(self.backend.creates, ["relay"])
+        self.backend.settled = True
+        with self.assertRaisesRegex(Hold, "COLD_STORAGE_RESERVE_UNAVAILABLE"):
+            cold.reconcile_created(self.backend, self.journal, candidate_id="7" * 64)
+
+    def test_old_journal_schema_is_not_automatically_migrated(self):
+        cold.stage(self.backend, self.journal)
+        first = self.path / "00.json"
+        first.write_bytes(first.read_bytes().replace(b'"schema":2', b'"schema":1'))
+        with self.assertRaisesRegex(Hold, "COLD_JOURNAL_DRIFT"):
+            self.journal.read()
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ _HEX = re.compile(r"[a-f0-9]{64}\Z")
 _SHA = re.compile(r"[a-f0-9]{40}\Z")
 _IMAGE = re.compile(r"sha256:[a-f0-9]{64}\Z")
 _PHASES = ("PREPARED", "RELAY_CREATING", "RELAY_CREATED", "PROXY_CREATING", "PAIR_CREATED", "STAGED")
+_SCHEMA = 2
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,8 @@ class Scope:
     markers_sha256: str
     capacity_identity_sha256: str
     pins_sha256: str
+    storage_topology_sha256: str
+    minimum_free_bytes: int
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,10 @@ class Backend(Protocol):
     pins, inventory, free-space and independent backup/restore evidence. It
     must recompute the marker and capacity fingerprints from the live intact
     snapshot, compare them to Scope and keep the original paths in place.
+    storage_observation() must freshly authenticate the pins, config and Docker
+    directories and filesystems in that order, then return their topology hash
+    and available bytes. The separately approved minimum must include image
+    import, rollback and operating headroom; this module cannot prove adequacy.
     verify_saved() must authenticate the saved configuration, staged bind
     files and immutable images. The create and verify methods must use the
     exact reviewed plan, unique transaction-owned names and labels, restart
@@ -69,6 +76,7 @@ class Backend(Protocol):
     def maintenance(self, scope: Scope) -> ContextManager[None]: ...
     def assert_admission(self, scope: Scope) -> None: ...
     def marker_fingerprints(self, scope: Scope) -> tuple[str, str]: ...
+    def storage_observation(self, scope: Scope) -> tuple[str, tuple[int, int, int]]: ...
     def verify_saved(self, scope: Scope) -> None: ...
     def create_relay(self, scope: Scope) -> str: ...
     def verify_relay(self, scope: Scope, relay_id: str) -> None: ...
@@ -82,8 +90,10 @@ def _scope(scope: Scope) -> None:
         raise Hold("COLD_SCOPE_INVALID")
     values = asdict(scope)
     release = values.pop("release_sha")
+    minimum = values.pop("minimum_free_bytes")
     images = (values.pop("relay_image"), values.pop("proxy_image"))
     if (type(release) is not str or _SHA.fullmatch(release) is None
+            or type(minimum) is not int or not 0 < minimum <= 2**60
             or any(type(v) is not str or _IMAGE.fullmatch(v) is None for v in images)
             or any(type(v) is not str or _HEX.fullmatch(v) is None for v in values.values())
             or scope.old_relay_id[:12] == scope.old_proxy_id[:12]):
@@ -108,7 +118,7 @@ def _record(scope: Scope, record: Record, index: int) -> None:
 
 
 def _encoded(scope: Scope, record: Record, previous: str) -> bytes:
-    return (json.dumps({"schema": 1, "scope": asdict(scope), "record": asdict(record),
+    return (json.dumps({"schema": _SCHEMA, "scope": asdict(scope), "record": asdict(record),
                         "previous_sha256": previous}, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
@@ -152,7 +162,7 @@ class Journal:
                 raw = files.read(self.directory, name, mode=0o600, maximum=16384)
                 doc = json.loads(raw, object_pairs_hook=_unique)
                 if (type(doc) is not dict or set(doc) != {"schema", "scope", "record", "previous_sha256"}
-                        or type(doc["schema"]) is not int or doc["schema"] != 1
+                        or type(doc["schema"]) is not int or doc["schema"] != _SCHEMA
                         or doc["scope"] != asdict(self.scope) or doc["previous_sha256"] != previous
                         or type(doc["record"]) is not dict
                         or set(doc["record"]) != {"phase", "relay_id", "proxy_id"}):
@@ -217,6 +227,13 @@ def _checks(backend: Backend, scope: Scope) -> None:
     markers = backend.marker_fingerprints(scope)
     if type(markers) is not tuple or markers != (scope.markers_sha256, scope.capacity_identity_sha256):
         raise Hold("COLD_MARKER_SCOPE_DRIFT")
+    storage = backend.storage_observation(scope)
+    if (type(storage) is not tuple or len(storage) != 2 or storage[0] != scope.storage_topology_sha256
+            or type(storage[1]) is not tuple or len(storage[1]) != 3
+            or any(type(value) is not int or value < 0 for value in storage[1])):
+        raise Hold("COLD_STORAGE_TOPOLOGY_DRIFT")
+    if any(value < scope.minimum_free_bytes for value in storage[1]):
+        raise Hold("COLD_STORAGE_RESERVE_UNAVAILABLE")
     backend.verify_saved(scope)
 
 
