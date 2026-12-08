@@ -71,7 +71,7 @@ def guard_value(plan: dict) -> bytes:
 def seal_plan(archive: int, plan: dict) -> None:
     """Exclusively persist a canonical plan before installing either guard."""
     marker._directory(archive, private=True)
-    if os.listdir(archive):
+    if files.listdir(archive):
         raise Hold("MARKER_ARCHIVE_NOT_EMPTY")
     files.create(archive, PLAN, _encode(plan))
 

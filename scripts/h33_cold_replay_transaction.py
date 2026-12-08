@@ -139,6 +139,8 @@ class Journal:
     removed or overwritten. A failed create may require manual investigation.
     """
 
+    phases = _PHASES
+
     def __init__(self, directory: int, scope: Scope):
         _scope(scope)
         self.directory, self.scope = directory, scope
@@ -151,28 +153,47 @@ class Journal:
             raise Hold("COLD_JOURNAL_DIRECTORY_UNSAFE")
         return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid)
 
+    def _names(self) -> list[str]:
+        # A descriptor inherited across fork shares its directory offset.
+        # Open a fresh file description so concurrent listdir calls cannot
+        # consume each other's entries or mistake a populated journal for empty.
+        expected = self._directory()
+        names = sorted(files.listdir(self.directory))
+        if self._directory() != expected:
+            raise Hold("COLD_JOURNAL_CHANGED")
+        return names
+
+    def _encode(self, record: Record, previous: str) -> bytes:
+        return _encoded(self.scope, record, previous)
+
+    def _decode(self, raw: bytes, previous: str) -> Record:
+        doc = json.loads(raw, object_pairs_hook=_unique)
+        if (type(doc) is not dict or set(doc) != {"schema", "scope", "record", "previous_sha256"}
+                or type(doc["schema"]) is not int or doc["schema"] != _SCHEMA
+                or doc["scope"] != asdict(self.scope) or doc["previous_sha256"] != previous
+                or type(doc["record"]) is not dict
+                or set(doc["record"]) != {"phase", "relay_id", "proxy_id"}):
+            raise Hold("COLD_JOURNAL_DRIFT")
+        return Record(**doc["record"])
+
+    def _validate_record(self, record: Record, index: int) -> None:
+        _record(self.scope, record, index)
+
     def read(self) -> Record | None:
         before = self._directory()
         try:
-            names = sorted(os.listdir(self.directory))
-            if names != [f"{index:02}.json" for index in range(len(names))] or len(names) > len(_PHASES):
+            names = self._names()
+            if names != [f"{index:02}.json" for index in range(len(names))] or len(names) > len(self.phases):
                 raise Hold("COLD_JOURNAL_FILES_INVALID")
             previous, old, current, head = "", None, None, None
             for index, name in enumerate(names):
                 raw = files.read(self.directory, name, mode=0o600, maximum=16384)
-                doc = json.loads(raw, object_pairs_hook=_unique)
-                if (type(doc) is not dict or set(doc) != {"schema", "scope", "record", "previous_sha256"}
-                        or type(doc["schema"]) is not int or doc["schema"] != _SCHEMA
-                        or doc["scope"] != asdict(self.scope) or doc["previous_sha256"] != previous
-                        or type(doc["record"]) is not dict
-                        or set(doc["record"]) != {"phase", "relay_id", "proxy_id"}):
-                    raise Hold("COLD_JOURNAL_DRIFT")
-                current = Record(**doc["record"])
-                _record(self.scope, current, index)
+                current = self._decode(raw, previous)
+                self._validate_record(current, index)
                 if old and ((old.relay_id and old.relay_id != current.relay_id)
                             or (old.proxy_id and old.proxy_id != current.proxy_id)):
                     raise Hold("COLD_JOURNAL_ID_CHANGED")
-                if raw != _encoded(self.scope, current, previous):
+                if raw != self._encode(current, previous):
                     raise Hold("COLD_JOURNAL_NONCANONICAL")
                 previous = hashlib.sha256(raw).hexdigest()
                 old = current
@@ -196,7 +217,7 @@ class Journal:
                 os.fsync(self.directory)
                 if files.read(self.directory, names[-1], mode=0o600, maximum=16384) != head:
                     raise Hold("COLD_JOURNAL_CHANGED")
-            if self._directory() != before or sorted(os.listdir(self.directory)) != names:
+            if self._directory() != before or self._names() != names:
                 raise Hold("COLD_JOURNAL_CHANGED")
             return current
         except (OSError, ValueError, TypeError, UnicodeError) as exc:
@@ -208,16 +229,16 @@ class Journal:
         current = self.read()
         if current != expected:
             raise Hold("COLD_JOURNAL_CHANGED")
-        index = 0 if current is None else _PHASES.index(current.phase) + 1
-        if index >= len(_PHASES):
+        index = 0 if current is None else self.phases.index(current.phase) + 1
+        if index >= len(self.phases):
             raise Hold("COLD_JOURNAL_TRANSITION_INVALID")
-        _record(self.scope, value, index)
+        self._validate_record(value, index)
         if current and ((current.relay_id and current.relay_id != value.relay_id)
                         or (current.proxy_id and current.proxy_id != value.proxy_id)):
             raise Hold("COLD_JOURNAL_ID_CHANGED")
         previous = "" if current is None else hashlib.sha256(
             files.read(self.directory, f"{index-1:02}.json", mode=0o600, maximum=16384)).hexdigest()
-        files.create(self.directory, f"{index:02}.json", _encoded(self.scope, value, previous))
+        files.create(self.directory, f"{index:02}.json", self._encode(value, previous))
         if self.read() != value:
             raise Hold("COLD_JOURNAL_CHANGED")
 

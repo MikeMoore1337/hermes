@@ -31,6 +31,7 @@ from scripts.h33_wss_transaction import Hold
 _ID = re.compile(r"[a-f0-9]{64}\Z")
 _IMAGE = re.compile(r"sha256:[a-f0-9]{64}\Z")
 _NAME = re.compile(r"h33-cold-[a-f0-9]{24}-(?:relay|proxy)\Z")
+_EXISTING_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 _API = re.compile(r"1\.[0-9]{1,3}\Z")
 _LABEL_TX = "org.hermes.h33-cold-transaction"
 _LABEL_ROLE = "org.hermes.h33-cold-role"
@@ -189,6 +190,13 @@ class DockerSocket:
         _require(doc is None or type(doc) is dict, "COLD_DOCKER_INSPECT_INVALID")
         return doc
 
+    def inspect_existing_name(self, name: str, *, absent_ok: bool = False) -> dict | None:
+        """Look up an exact existing name without accepting arbitrary API paths."""
+        _require(type(name) is str and _EXISTING_NAME.fullmatch(name), "COLD_DOCKER_IDENTIFIER_INVALID")
+        doc = self._call("GET", f"/v{self.api_version}/containers/{quote(name, safe='')}/json", absent_ok=absent_ok)
+        _require(doc is None or type(doc) is dict, "COLD_DOCKER_INSPECT_INVALID")
+        return doc
+
     def image(self, value: str) -> None:
         _require(type(value) is str and _IMAGE.fullmatch(value), "COLD_DOCKER_IMAGE_INVALID")
         doc = self._call("GET", f"/v{self.api_version}/images/{quote(value, safe=':')}/json")
@@ -335,3 +343,109 @@ class ColdPairDocker:
         self._verify("relay", relay_id, self.placeholder)
         self._verify("proxy", proxy_id, relay_id)
         self._inventory({relay_id, proxy_id})
+
+
+class PartialProxyDocker(ColdPairDocker):
+    """Stage only the missing proxy while preserving its exact old relay.
+
+    The associated GC intent must remain intact and be verified by the
+    partial transaction.  A separately implemented authority is still needed
+    to exclude other writers, authenticate saved data and reconcile uncertain
+    creates.  This class does not start the proxy or rewrite legacy references.
+    """
+
+    def __init__(self, docker: DockerSocket, partial_scope, relay: dict, proxy: dict, *,
+                 retired_ids: tuple[str, ...], preexisting_ids: tuple[str, ...],
+                 restored_root: str, source_replacements: dict[str, str]):
+        from scripts import h33_partial_proxy_recovery as partial
+
+        partial._scope(partial_scope)
+        scope = partial_scope.base
+        _require(isinstance(docker, DockerSocket) and inventory_sha256(preexisting_ids) == scope.inventory_sha256,
+                 "COLD_DOCKER_SCOPE_DRIFT")
+        self.partial_scope = partial_scope
+        self.docker, self.scope = docker, scope
+        self.relay, self.proxy = copy.deepcopy(relay), copy.deepcopy(proxy)
+        self.kwargs = dict(old_relay_id=scope.old_relay_id, old_proxy_id=scope.old_proxy_id,
+            relay_image=scope.relay_image, proxy_image=scope.proxy_image, retired_ids=retired_ids,
+            preexisting_ids=preexisting_ids, restored_root=restored_root,
+            source_replacements=copy.deepcopy(source_replacements))
+        self.baseline = frozenset(preexisting_ids)
+        _require(scope.old_relay_id in self.baseline and scope.old_proxy_id not in self.baseline,
+                 "PARTIAL_OLD_PAIR_STATE_DRIFT")
+        self.existing_names = partial.expected_names(partial_scope)
+        self.names = {role: f"h33-cold-{scope.transaction_id[:24]}-{role}" for role in ("relay", "proxy")}
+        for index in range(100):
+            placeholder = hashlib.sha256((scope.transaction_id + ":placeholder:" + str(index)).encode()).hexdigest()
+            if all(placeholder[:12] != value[:12] for value in retired_ids + preexisting_ids):
+                break
+        else:
+            raise Hold("COLD_DOCKER_PLACEHOLDER_UNAVAILABLE")
+        self.placeholder = placeholder
+        self.preview = self._plan(placeholder)
+
+    def _request(self, role: str, relay_id: str) -> dict:
+        _require(role == "proxy" and relay_id == self.scope.old_relay_id, "PARTIAL_RELAY_ID_DRIFT")
+        request = super()._request("proxy", self.placeholder)
+        # plan_pair already rejected every old ID elsewhere in both requests.
+        # Only the surviving, separately authenticated relay is reintroduced.
+        request["HostConfig"]["NetworkMode"] = "container:" + relay_id
+        return request
+
+    def _existing_relay(self) -> None:
+        relay_id = self.scope.old_relay_id
+        by_id = self.docker.inspect(relay_id)
+        by_name = self.docker.inspect_existing_name(self.existing_names[0])
+        _require(by_id.get("Id") == by_name.get("Id") == relay_id
+                 and by_id.get("Name") == by_name.get("Name") == "/" + self.existing_names[0],
+                 "PARTIAL_RELAY_ID_DRIFT")
+        state = by_id.get("State")
+        network = by_id.get("NetworkSettings")
+        _require(type(state) is dict and state.get("Status") == "exited" and state.get("Running") is False
+                 and type(network) is dict and by_id.get("Image") == self.relay.get("Image") == self.scope.relay_image
+                 and by_id.get("Config") == self.relay.get("Config")
+                 and by_id.get("HostConfig") == self.relay.get("HostConfig")
+                 and network.get("Networks") == self.relay.get("Networks"), "PARTIAL_RELAY_CONFIG_DRIFT")
+        mounts = by_id.get("Mounts")
+        expected = self.relay.get("Mounts")
+        _require(type(mounts) is list and type(expected) is list
+                 and all(type(value) is dict for value in mounts + expected)
+                 and sorted(json.dumps(value, sort_keys=True) for value in mounts)
+                 == sorted(json.dumps(value, sort_keys=True) for value in expected), "PARTIAL_RELAY_MOUNTS_DRIFT")
+        _require(self.docker.inspect_existing_name(self.existing_names[1], absent_ok=True) is None,
+                 "PARTIAL_OLD_PROXY_NAME_OCCUPIED")
+
+    def create_relay(self, scope: Scope) -> str:
+        raise Hold("PARTIAL_RELAY_CREATION_REFUSED")
+
+    def verify_partial_scope(self, scope) -> None:
+        _require(scope == self.partial_scope, "PARTIAL_SCOPE_DRIFT")
+
+    def verify_existing_relay(self, scope: Scope) -> None:
+        self._scope(scope)
+        self._existing_relay()
+        other = self.docker.inspect(self.names["proxy"], absent_ok=True)
+        extras = set()
+        if other is not None:
+            proxy_id = other.get("Id")
+            self._verify("proxy", proxy_id, scope.old_relay_id)
+            extras.add(proxy_id)
+        self._inventory(extras)
+
+    def create_partial_proxy(self, scope: Scope) -> str:
+        self.verify_existing_relay(scope)
+        self._inventory(set())
+        _require(self.docker.inspect(self.names["proxy"], absent_ok=True) is None, "COLD_DOCKER_NAME_COLLISION")
+        return self.docker.create(self.names["proxy"], self._request("proxy", scope.old_relay_id))
+
+    def verify_partial_proxy(self, scope: Scope, proxy_id: str) -> None:
+        self._scope(scope)
+        self._existing_relay()
+        self._verify("proxy", proxy_id, scope.old_relay_id)
+        self._inventory({proxy_id})
+
+    def create_proxy(self, scope: Scope, relay_id: str) -> str:
+        raise Hold("PARTIAL_USE_BOUND_PROXY_OPERATION")
+
+    def verify_pair(self, scope: Scope, relay_id: str, proxy_id: str) -> None:
+        raise Hold("PARTIAL_USE_BOUND_PROXY_OPERATION")

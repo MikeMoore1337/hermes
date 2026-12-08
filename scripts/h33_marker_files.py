@@ -123,8 +123,8 @@ def move_marker(host: int, archive: int, pins: int, name: str, digest: str,
 
 def _marker_names(directory: int, *, skip_guard: bool) -> set[str]:
     before = os.fstat(directory)
-    first = sorted(os.listdir(directory))
-    second = sorted(os.listdir(directory))
+    first = sorted(files.listdir(directory))
+    second = sorted(files.listdir(directory))
     after = os.fstat(directory)
     if (first != second or len(first) > 10000
             or (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_ctime_ns) !=

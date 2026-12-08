@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 
 from scripts import h33_marker_files as marker
+from scripts import h33_wss_files as files
 from scripts.h33_wss_transaction import Hold
 
 CAPACITY = "capacity-1031-cutover.pending"
@@ -77,7 +78,7 @@ def compare_intact(host: int, pins: int, plan: dict, capacity: tuple) -> str:
     def scan() -> tuple:
         try:
             names = marker._marker_names(host, skip_guard=False)
-            pin_names = os.listdir(pins)
+            pin_names = files.listdir(pins)
             if len(pin_names) > 10000:
                 raise Hold("OBSERVATION_DIRECTORY_LIMIT")
             pending = sorted(name for name in pin_names if name.endswith(".pending"))

@@ -106,7 +106,7 @@ def _inspect(source: int, expected_manifest_sha: str, expected_escrow_sha: str,
         records.append((source_path, name, data, item["mtime_ns"]))
     _require(names == {"manifest.json", "source-01.bin", "source-02.bin", "source-03.bin"}
              and len(references) == 24 and sum(len(record[2]) for record in records) <= 1048576
-             and set(os.listdir(source)) == names and _directory(source) == directory
+             and set(files.listdir(source)) == names and _directory(source) == directory
              and files.read(source, "manifest.json", mode=0o600, maximum=1048576) == raw,
              "COLD_BIND_MANIFEST_DRIFT")
     return document, records
@@ -114,7 +114,7 @@ def _inspect(source: int, expected_manifest_sha: str, expected_escrow_sha: str,
 
 def _validate_target(target: int, records: list[tuple[str, str, bytes, int]]) -> None:
     expected_names = {name for _, name, _, _ in records}
-    _require(set(os.listdir(target)) == expected_names, "COLD_BIND_TARGET_INCOMPLETE")
+    _require(set(files.listdir(target)) == expected_names, "COLD_BIND_TARGET_INCOMPLETE")
     for _, name, value, mtime_ns in records:
         def identity(info):
             return (info.st_dev, info.st_ino, info.st_size, info.st_mode, info.st_uid, info.st_gid,
@@ -138,10 +138,10 @@ def stage(source: int, target: int, *, expected_manifest_sha: str, expected_escr
           allowed_ids: tuple[str, ...]) -> StagedBindSet:
     """Stage three files once; any partial destination is retained on HOLD."""
     source_identity, target_identity = _directory(source), _directory(target)
-    _require(source_identity[:2] != target_identity[:2] and not os.listdir(target), "COLD_BIND_TARGET_NOT_EMPTY")
+    _require(source_identity[:2] != target_identity[:2] and not files.listdir(target), "COLD_BIND_TARGET_NOT_EMPTY")
     _, records = _inspect(source, expected_manifest_sha, expected_escrow_sha, allowed_ids)
     _require(_directory(source) == source_identity and _directory(target) == target_identity
-             and not os.listdir(target), "COLD_BIND_DIRECTORY_DRIFT")
+             and not files.listdir(target), "COLD_BIND_DIRECTORY_DRIFT")
     for _, name, value, mtime_ns in records:
         files.create(target, name, value, mode=0o444)
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=target)

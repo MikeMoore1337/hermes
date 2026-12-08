@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -119,6 +120,18 @@ class ColdReplayTransactionTests(unittest.TestCase):
         reopened = cold.Journal(self.fd, scope())
         self.assertEqual(cold.stage(self.backend, reopened), result)
         self.assertEqual(self.backend.creates, ["relay", "proxy"])
+
+    def test_existing_schema_two_journal_remains_readable(self):
+        # This is the on-disk schema written before partial-proxy recovery
+        # added a separate journal kind; it must not require migration.
+        document = {"schema": 2, "scope": cold.asdict(scope()),
+                    "record": {"phase": "PREPARED", "relay_id": "", "proxy_id": ""},
+                    "previous_sha256": ""}
+        raw = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+        cold.files.create(self.fd, "00.json", raw)
+        self.assertEqual(self.journal.read(), cold.Record("PREPARED"))
+        self.journal.append(cold.Record("PREPARED"), cold.Record("RELAY_CREATING"))
+        self.assertEqual(self.journal.read(), cold.Record("RELAY_CREATING"))
 
     def test_lost_relay_reply_requires_proven_settled_adoption_before_continuation(self):
         self.backend.failure = "relay"

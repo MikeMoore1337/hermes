@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import signal
 import tempfile
 import time
 import unittest
@@ -153,6 +154,53 @@ class MarkerObservationTests(unittest.TestCase):
         files.create(self.p, "foreign.pending", b"foreign")
         with self.assertRaisesRegex(Hold, "OBSERVATION_PENDING_DRIFT"):
             observation.fingerprint_intact(self.h, self.p, self.plan, self.capacity)
+
+    def test_concurrent_forked_observers_retain_the_complete_marker_set(self):
+        # Both children inherit the same open descriptors.  Their scans must
+        # not share a readdir cursor and mistake existing files for absent ones.
+        ready_r, ready_w = os.pipe()
+        go_r, go_w = os.pipe()
+        children = []
+        try:
+            for _ in range(2):
+                pid = os.fork()
+                if pid == 0:
+                    os.close(ready_r)
+                    os.close(go_w)
+                    try:
+                        os.write(ready_w, b"1")
+                        if os.read(go_r, 1) != b"G":
+                            os._exit(2)
+                        for _ in range(5):
+                            if self.compare() != "MATCHED_NOT_ADMITTED":
+                                os._exit(2)
+                        os._exit(0)
+                    except BaseException:
+                        os._exit(1)
+                children.append(pid)
+            os.close(ready_w)
+            ready_w = -1
+            ready = b""
+            while len(ready) < 2:
+                chunk = os.read(ready_r, 2 - len(ready))
+                if not chunk:
+                    self.fail("synthetic observer exited before the barrier")
+                ready += chunk
+            os.write(go_w, b"GG")
+            statuses = [os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) for pid in children]
+            children.clear()
+            self.assertEqual(statuses, [0, 0])
+            self.assertEqual(self.compare(), "MATCHED_NOT_ADMITTED")
+        finally:
+            for pid in children:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+            for fd in (ready_r, ready_w, go_r, go_w):
+                if fd >= 0:
+                    os.close(fd)
 
 
 if __name__ == "__main__":

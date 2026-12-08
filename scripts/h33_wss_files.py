@@ -17,6 +17,25 @@ def _name(value: str) -> None:
         raise Hold("UNSAFE_FILE_NAME")
 
 
+def listdir(directory: int) -> list[str]:
+    """List through a fresh file description, even after the caller forks."""
+    before = os.fstat(directory)
+    if not stat.S_ISDIR(before.st_mode):
+        raise Hold("DIRECTORY_UNSAFE")
+    fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+    try:
+        opened = os.fstat(fd)
+        identity = lambda info: (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid)
+        if identity(opened) != identity(before):
+            raise Hold("DIRECTORY_CHANGED")
+        names = os.listdir(fd)
+        if identity(os.fstat(fd)) != identity(before) or identity(os.fstat(directory)) != identity(before):
+            raise Hold("DIRECTORY_CHANGED")
+        return names
+    finally:
+        os.close(fd)
+
+
 def read(directory: int, name: str, *, mode: int, maximum: int = 262144) -> bytes:
     """Read one root-owned, singly linked regular file with drift checks."""
     _name(name)
