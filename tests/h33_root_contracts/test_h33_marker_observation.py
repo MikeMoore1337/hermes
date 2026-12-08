@@ -127,6 +127,33 @@ class MarkerObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(Hold, "OBSERVATION_PLAN_INVALID"):
             self.compare()
 
+    def test_fingerprints_are_stable_across_order_and_do_not_remove_guards(self):
+        first = observation.fingerprint_intact(self.h, self.p, self.plan, self.capacity)
+        reversed_plan = dict(reversed(list(self.plan.items())))
+        self.assertEqual(observation.fingerprint_intact(self.h, self.p, reversed_plan, self.capacity), first)
+        self.assertEqual((len(first.markers_sha256), len(first.capacity_identity_sha256)), (64, 64))
+        self.assertEqual(self.compare(), "MATCHED_NOT_ADMITTED")
+        self.assertTrue((self.pins / observation.CAPACITY).exists())
+
+    def test_capacity_identity_change_requires_new_fingerprint(self):
+        first = observation.fingerprint_intact(self.h, self.p, self.plan, self.capacity)
+        path = self.pins / observation.CAPACITY
+        old = path.stat()
+        time.sleep(0.02)
+        path.write_bytes(b"CAPACITY_1031\n")
+        os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        with self.assertRaises(Hold):
+            observation.fingerprint_intact(self.h, self.p, self.plan, self.capacity)
+        self.capacity = self.snapshot(self.p, observation.CAPACITY, b"CAPACITY_1031\n")
+        second = observation.fingerprint_intact(self.h, self.p, self.plan, self.capacity)
+        self.assertEqual(first.markers_sha256, second.markers_sha256)
+        self.assertNotEqual(first.capacity_identity_sha256, second.capacity_identity_sha256)
+
+    def test_fingerprints_fail_closed_on_new_pending_file(self):
+        files.create(self.p, "foreign.pending", b"foreign")
+        with self.assertRaisesRegex(Hold, "OBSERVATION_PENDING_DRIFT"):
+            observation.fingerprint_intact(self.h, self.p, self.plan, self.capacity)
+
 
 if __name__ == "__main__":
     unittest.main()

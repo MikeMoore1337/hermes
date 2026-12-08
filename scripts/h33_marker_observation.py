@@ -6,8 +6,10 @@ snapshot does not exclude active operators or establish a safe rollback.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+from dataclasses import dataclass
 
 from scripts import h33_marker_files as marker
 from scripts.h33_wss_transaction import Hold
@@ -15,6 +17,12 @@ from scripts.h33_wss_transaction import Hold
 CAPACITY = "capacity-1031-cutover.pending"
 CAPACITY_DIGEST = hashlib.sha256(b"CAPACITY_1031\n").hexdigest()
 MATCHED = "MATCHED_NOT_ADMITTED"
+
+
+@dataclass(frozen=True)
+class Fingerprints:
+    markers_sha256: str
+    capacity_identity_sha256: str
 
 
 def _directory_identity(fd: int, *, private: bool) -> tuple:
@@ -86,3 +94,26 @@ def compare_intact(host: int, pins: int, plan: dict, capacity: tuple) -> str:
                                           _directory_identity(pins, private=True))):
         raise Hold("OBSERVATION_CHANGED")
     return MATCHED
+
+
+def fingerprint_intact(host: int, pins: int, plan: dict, capacity: tuple) -> Fingerprints:
+    """Bind a future staging journal to an intact snapshot, without admitting GC.
+
+    The supplied plan still needs independent provenance and operator exclusion;
+    a digest of a matching observation is not a completion or maintenance proof.
+    The caller must recheck the returned fingerprints before each host operation.
+    """
+    if type(plan) is not dict:
+        raise Hold("OBSERVATION_PLAN_INVALID")
+    snapshot = dict(plan)
+    result = compare_intact(host, pins, snapshot, capacity)
+    if result != MATCHED:
+        raise Hold("OBSERVATION_CHANGED")
+    marker_data = {"schema": 1, "markers": [[name, digest, list(identity)]
+                   for name, (digest, identity) in sorted(snapshot.items())]}
+    capacity_data = {"schema": 1, "name": CAPACITY, "sha256": capacity[0],
+                     "identity": list(capacity[1])}
+    def digest(value):
+        raw = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+        return hashlib.sha256(raw).hexdigest()
+    return Fingerprints(digest(marker_data), digest(capacity_data))
