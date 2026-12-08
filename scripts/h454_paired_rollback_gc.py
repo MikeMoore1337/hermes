@@ -52,6 +52,8 @@ CAPACITY_RECOVERY_ANCHORS = frozenset({
     "20fcf6c6ef731007f4cfc0a6c0f347a577f24e3ee5c33a024aa750a635c5f643",
     "3e02498f680c1fc0bcbd67d09f3bbfcc00c1d98e63d473762bf280e4f902074a",
     "9cea654a31b0f545e834d2e953c368f05bd11f9676c1a49e7b1f9696fe3f6086",
+    "132261b83e1ac8bf22cbd6540213684ec00d5ad4500b7e2cc473f1eb2e99bef9",
+    "6694f806d9b47d88ef8e8e7ea9baf5bb743b7bcf9a4e365d6bd47aa90ad70754",
     "hermes-brc-relay-h454-personal-1035-rollback",
     "hermes-h454-wss-proxy-h454-personal-1035-rollback",
     "hermes-h454-wss-proxy-capacity-1031-rollback",
