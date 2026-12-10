@@ -12,7 +12,8 @@ def inputs():
     infra = {"schema": 1, "host": "hermes", "source": "linux_procfs_local",
              "observed_at": TIME, "metrics": {"disk_total_bytes": 1000,
                  "disk_used_bytes": 800, "ram_total_bytes": 100,
-                 "ram_used_bytes": 40, "load1": 1.5}, "secret": "NEVER_RETURN"}
+                 "ram_used_bytes": 40, "swap_total_bytes": 20, "swap_used_bytes": 5,
+                 "load1": 1.5}, "secret": "NEVER_RETURN"}
     overview = {"schema": 1, "source": "systemd read-only snapshot", "generated_at": TIME,
                 "services": [{"id": "agent_bounded", "unit": "hermes-h01-ops-agent.timer", "state": "active"},
                              {"id": "network", "unit": "hermes-cloudflare-network-guard.service", "state": "failed"},
@@ -26,6 +27,7 @@ class ContractTests(unittest.TestCase):
         result = project(infra, overview, now=NOW)
         self.assertEqual(result["infrastructure"]["root_disk_available_bytes"], 200)
         self.assertEqual(result["infrastructure"]["ram_available_bytes"], 60)
+        self.assertEqual(result["infrastructure"]["swap_used_bytes"], 5)
         self.assertEqual(result["services"]["network_guard"], "failed")
         self.assertEqual(result["services"]["h01_service"], "unknown")
         self.assertEqual(result["h01_image"], "unknown")
@@ -80,6 +82,28 @@ class ContractTests(unittest.TestCase):
         result = project(None, None, now=NOW, runtime=runtime)
         self.assertEqual(result["services"]["docker_gc_service"], "unknown")
         self.assertIsNone(result["hermes_mount_available_bytes"])
+
+    def test_guard_limits_and_gc_dry_run_require_fresh_valid_observations(self):
+        infra, _ = inputs()
+        runtime = {"schema": 1, "host": "hermes", "source": "hermes_h01_local_observation_v1",
+                   "observed_at": TIME, "h01_guard_disk_available_bytes": 123,
+                   "guard_limits": {"min_ram_bytes": 10, "max_swap_bytes": 20,
+                                    "min_disk_bytes": 30, "max_load1": 1.3},
+                   "gc_dry_run": {"observed_at": TIME, "state": "blocked", "pin": "blocked"}}
+        result = project(infra, None, now=NOW, runtime=runtime)
+        self.assertEqual(result["h01_guard_disk_available_bytes"], 123)
+        self.assertEqual(result["guard_limits"]["max_load1"], 1.3)
+        self.assertEqual(result["gc_dry_run"]["state"], "blocked")
+        self.assertEqual(result["provenance"], "NOT_VERIFIED")
+        runtime["gc_dry_run"] = {"observed_at": TIME, "state": "pass", "pin": "blocked"}
+        self.assertEqual(project(infra, None, now=NOW, runtime=runtime)["gc_dry_run"]["state"], "unknown")
+        infra["metrics"]["swap_used_bytes"] = 21
+        runtime["guard_limits"]["max_swap_bytes"] = True
+        runtime["gc_dry_run"]["observed_at"] = (NOW - timedelta(minutes=4)).isoformat()
+        result = project(infra, None, now=NOW, runtime=runtime)
+        self.assertIsNone(result["infrastructure"]["swap_used_bytes"])
+        self.assertIsNone(result["guard_limits"]["max_swap_bytes"])
+        self.assertEqual(result["gc_dry_run"]["state"], "unknown")
 
 
 if __name__ == "__main__":

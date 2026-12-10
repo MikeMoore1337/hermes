@@ -20,6 +20,8 @@ OTHER_UNITS = ("h01_service", "docker_gc_service", "docker_gc_timer",
                "wss", "brc", "control_center")
 IMAGE_STATES = frozenset(("present_matches_pin", "archive_only", "absent", "unknown"))
 ERROR_CODES = frozenset(("none", "source_unavailable", "pin_not_verified", "service_failed", "unknown"))
+PIN_STATES = frozenset(("verified", "archived_verified", "blocked", "unknown"))
+DRY_RUN_STATES = frozenset(("pass", "blocked", "unknown"))
 
 
 def _fresh(value: object, now: datetime) -> str | None:
@@ -59,10 +61,14 @@ def project(infrastructure: object, overview: object, *, now: datetime,
         "schema": "hermes-h01-diagnostic-v1",
         "provenance": "NOT_VERIFIED",
         "infrastructure": {"observed_at": None, "root_disk_available_bytes": None,
-                           "ram_available_bytes": None, "load1": None},
+                           "ram_available_bytes": None, "swap_used_bytes": None, "load1": None},
         "services": {name: "unknown" for name in (*UNITS, *OTHER_UNITS)},
         "services_observed_at": None,
         "runtime_observed_at": None, "hermes_mount_available_bytes": None,
+        "h01_guard_disk_available_bytes": None,
+        "guard_limits": {"min_ram_bytes": None, "max_swap_bytes": None,
+                         "min_disk_bytes": None, "max_load1": None},
+        "gc_dry_run": {"observed_at": None, "state": "unknown", "pin": "unknown"},
         "h01_image": "unknown", "last_success": {"h01": None, "docker_gc": None},
         "errors": {"h01": "unknown", "docker_gc": "unknown"},
     }
@@ -76,6 +82,9 @@ def project(infrastructure: object, overview: object, *, now: datetime,
                 a, b = metrics.get(total), metrics.get(used)
                 if _nonnegative(a) and _nonnegative(b) and a > 0 and b <= a:
                     out["infrastructure"][dest] = a - b
+            swap_total, swap_used = metrics.get("swap_total_bytes"), metrics.get("swap_used_bytes")
+            if _nonnegative(swap_total) and _nonnegative(swap_used) and swap_used <= swap_total:
+                out["infrastructure"]["swap_used_bytes"] = swap_used
             load = metrics.get("load1")
             if type(load) in (int, float) and 0 <= load <= 1_000_000 and math.isfinite(load):
                 out["infrastructure"]["load1"] = load
@@ -101,6 +110,26 @@ def project(infrastructure: object, overview: object, *, now: datetime,
             space = runtime.get("hermes_mount_available_bytes")
             if _nonnegative(space):
                 out["hermes_mount_available_bytes"] = space
+            space = runtime.get("h01_guard_disk_available_bytes")
+            if _nonnegative(space):
+                out["h01_guard_disk_available_bytes"] = space
+            limits = runtime.get("guard_limits")
+            if isinstance(limits, dict):
+                for name in ("min_ram_bytes", "max_swap_bytes", "min_disk_bytes"):
+                    value = limits.get(name)
+                    if _nonnegative(value):
+                        out["guard_limits"][name] = value
+                load = limits.get("max_load1")
+                if type(load) in (int, float) and 0 <= load <= 1_000_000 and math.isfinite(load):
+                    out["guard_limits"]["max_load1"] = load
+            dry_run = runtime.get("gc_dry_run")
+            if isinstance(dry_run, dict):
+                dry_stamp = _fresh(dry_run.get("observed_at"), now)
+                state, pin = dry_run.get("state"), dry_run.get("pin")
+                if (dry_stamp and isinstance(state, str) and state in DRY_RUN_STATES
+                        and isinstance(pin, str) and pin in PIN_STATES
+                        and (state != "pass" or pin in ("verified", "archived_verified"))):
+                    out["gc_dry_run"] = {"observed_at": dry_stamp, "state": state, "pin": pin}
             image = runtime.get("h01_image")
             if isinstance(image, str) and image in IMAGE_STATES:
                 out["h01_image"] = image
