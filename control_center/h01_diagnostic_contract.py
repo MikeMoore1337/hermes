@@ -18,6 +18,8 @@ UNITS = {
 }
 OTHER_UNITS = ("h01_service", "docker_gc_service", "docker_gc_timer",
                "wss", "brc", "control_center")
+IMAGE_STATES = frozenset(("present_matches_pin", "archive_only", "absent", "unknown"))
+ERROR_CODES = frozenset(("none", "source_unavailable", "pin_not_verified", "service_failed", "unknown"))
 
 
 def _fresh(value: object, now: datetime) -> str | None:
@@ -42,7 +44,8 @@ def _nonnegative(value: object) -> bool:
     return type(value) is int and 0 <= value <= (1 << 63) - 1
 
 
-def project(infrastructure: object, overview: object, *, now: datetime) -> dict:
+def project(infrastructure: object, overview: object, *, now: datetime,
+            runtime: object = None) -> dict:
     """Return only fixed, fresh fields; unknown never means healthy.
 
     The caller must separately authenticate inputs and their source. A source
@@ -59,7 +62,9 @@ def project(infrastructure: object, overview: object, *, now: datetime) -> dict:
                            "ram_available_bytes": None, "load1": None},
         "services": {name: "unknown" for name in (*UNITS, *OTHER_UNITS)},
         "services_observed_at": None,
-        "h01_image": "unknown", "last_success": "unknown", "errors": "unknown",
+        "runtime_observed_at": None, "hermes_mount_available_bytes": None,
+        "h01_image": "unknown", "last_success": {"h01": None, "docker_gc": None},
+        "errors": {"h01": "unknown", "docker_gc": "unknown"},
     }
     if isinstance(infrastructure, dict) and infrastructure.get("schema") == 1 and type(infrastructure.get("schema")) is int and infrastructure.get("host") == "hermes" and infrastructure.get("source") == "linux_procfs_local":
         stamp = _fresh(infrastructure.get("observed_at"), now)
@@ -85,4 +90,43 @@ def project(infrastructure: object, overview: object, *, now: datetime) -> dict:
                         and isinstance(matches[0].get("state"), str)
                         and matches[0]["state"] in STATES):
                     out["services"][dest] = matches[0]["state"]
+    # Optional future producer contract. Its labels are declarations only;
+    # no current producer or authenticity guarantee is supplied here.
+    if (isinstance(runtime, dict) and type(runtime.get("schema")) is int
+            and runtime.get("schema") == 1 and runtime.get("host") == "hermes"
+            and runtime.get("source") == "hermes_h01_local_observation_v1"):
+        stamp = _fresh(runtime.get("observed_at"), now)
+        if stamp:
+            out["runtime_observed_at"] = stamp
+            space = runtime.get("hermes_mount_available_bytes")
+            if _nonnegative(space):
+                out["hermes_mount_available_bytes"] = space
+            image = runtime.get("h01_image")
+            if isinstance(image, str) and image in IMAGE_STATES:
+                out["h01_image"] = image
+            states = runtime.get("services")
+            if isinstance(states, dict):
+                for name in OTHER_UNITS:
+                    state = states.get(name)
+                    if isinstance(state, str) and state in STATES:
+                        out["services"][name] = state
+            errors = runtime.get("errors")
+            if isinstance(errors, dict):
+                for name in out["errors"]:
+                    code = errors.get(name)
+                    if isinstance(code, str) and code in ERROR_CODES:
+                        out["errors"][name] = code
+            successes = runtime.get("last_success")
+            if isinstance(successes, dict):
+                for name in out["last_success"]:
+                    value = successes.get(name)
+                    if isinstance(value, str) and len(value) <= 40:
+                        try:
+                            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                            if parsed.tzinfo is not None:
+                                parsed = parsed.astimezone(timezone.utc)
+                                if parsed <= now + MAX_FUTURE:
+                                    out["last_success"][name] = parsed.isoformat().replace("+00:00", "Z")
+                        except (ValueError, OverflowError):
+                            pass
     return out

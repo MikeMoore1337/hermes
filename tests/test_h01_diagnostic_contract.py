@@ -63,6 +63,24 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timezone_required"):
             project(None, None, now=NOW.replace(tzinfo=None))
 
+    def test_future_runtime_contract_is_bounded_and_not_host_attestation(self):
+        runtime = {"schema": 1, "host": "hermes", "source": "hermes_h01_local_observation_v1",
+                   "observed_at": TIME, "hermes_mount_available_bytes": 300,
+                   "h01_image": "archive_only", "services": {"docker_gc_service": "failed"},
+                   "last_success": {"docker_gc": "2026-12-09T12:00:00Z"},
+                   "errors": {"docker_gc": "pin_not_verified", "h01": "PRIVATE_TEXT"}}
+        result = project(None, None, now=NOW, runtime=runtime)
+        self.assertEqual(result["hermes_mount_available_bytes"], 300)
+        self.assertEqual(result["services"]["docker_gc_service"], "failed")
+        self.assertEqual(result["last_success"]["docker_gc"], "2026-12-09T12:00:00Z")
+        self.assertEqual(result["errors"]["h01"], "unknown")
+        self.assertNotIn("PRIVATE_TEXT", repr(result))
+        self.assertEqual(result["provenance"], "NOT_VERIFIED")
+        runtime["observed_at"] = (NOW - timedelta(minutes=4)).isoformat()
+        result = project(None, None, now=NOW, runtime=runtime)
+        self.assertEqual(result["services"]["docker_gc_service"], "unknown")
+        self.assertIsNone(result["hermes_mount_available_bytes"])
+
 
 if __name__ == "__main__":
     unittest.main()

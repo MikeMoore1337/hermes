@@ -6,12 +6,14 @@ It neither reads files nor runs commands, starts services, opens a network
 connection, changes permissions or attaches itself to Commander. The caller must
 provide the two existing snapshot objects and an aware UTC-compatible clock.
 
-Only fresh, allowlisted values are projected. Disk availability is for the
-collector's root filesystem and is not proof that the Hermes data directory is
-on that filesystem. H-01 service/image, Docker GC, WSS, BRC, Control Center,
-last-success and error details remain `unknown`: existing snapshot fields do not
-prove them. An active network guard service is not proof of effective rules.
-Missing, invalid, stale or ambiguous values do not become healthy values.
+Only fresh, allowlisted values are projected. The existing disk observation is
+for the collector's root filesystem and does not prove that the Hermes data
+directory is there. The optional fixed `hermes_h01_local_observation_v1` input
+defines fields for the Hermes mount, H-01 image, Docker GC and related services,
+last-success times and fixed error codes; there is no producer for this input
+in this change. Without it those fields remain `unknown` or null. An active
+network guard service is not proof of effective rules. Missing, invalid, stale
+or ambiguous values do not become healthy values.
 
 `provenance=NOT_VERIFIED` is unconditional. Source and host labels in supplied
 JSON are not authentication or evidence of installed code, runtime identity,
