@@ -21,6 +21,16 @@ class LinuxNativeReplayTests(unittest.TestCase):
         self.path.write_bytes(_MAGIC)
         self.path.chmod(0o600)
 
+    def test_contains_checks_existing_claim_without_appending(self):
+        with LinuxReadReplay(self.path) as ledger:
+            size=self.path.stat().st_size
+            self.assertFalse(ledger.contains('marker'))
+            self.assertEqual(self.path.stat().st_size,size)
+            self.assertTrue(ledger.claim('marker'))
+        with LinuxReadReplay(self.path) as reopened:
+            self.assertTrue(reopened.contains('marker'))
+            self.assertFalse(reopened.claim('marker'))
+
     def test_duplicate_is_denied_after_new_process(self):
         with LinuxReadReplay(self.path) as ledger:
             self.assertTrue(ledger.claim('request-1'))

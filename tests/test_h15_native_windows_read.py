@@ -132,6 +132,19 @@ class NativeWindowsReadTests(unittest.TestCase):
         self.assertEqual(len(mock.closed), 2)
         self.assertEqual(set(mock.closed), set(mock.handles))
 
+    def test_read_refuses_link_count_change_before_releasing_bytes(self):
+        class FileMetadataChanges(FakeWin32):
+            def ReadFile(self, *args):
+                result = super().ReadFile(*args)
+                self.hardlinks = 2
+                return result
+
+        mock = FileMetadataChanges(data=b"bounded synthetic bytes")
+        with patch.object(broker, "_winapi", return_value=mock), \
+                self.assertRaisesRegex(broker.NativeReadRefused, "^hardlink_denied$"):
+            broker.handle_native_request("hermes", "README.md", "read")
+        self.assertEqual(set(mock.closed), set(mock.handles))
+
     def test_read_and_stat_hold_root_against_rename(self):
         for operation in ("read", "stat"):
             with self.subTest(operation=operation):

@@ -1,0 +1,47 @@
+[Version]
+Signature = "$WINDOWS NT$"
+Class = ActivityMonitor
+ClassGuid = {b86dff51-a31e-4bac-b3cf-e8cfe75c9fc2}
+Provider = %Provider%
+DriverVer = @DRIVER_VERSION@
+CatalogFile = HermesHardlinkLab.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DriverFiles = 13
+
+[DefaultInstall.NTamd64]
+CopyFiles = DriverFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService = HermesHardlinkLab,0x00000002,LabService
+
+[LabService]
+DisplayName = %Description%
+Description = %Description%
+ServiceBinary = %13%\HermesHardlinkLab.sys
+ServiceType = 2
+StartType = 3
+ErrorControl = 1
+LoadOrderGroup = "FSFilter Activity Monitor"
+Dependencies = FltMgr
+AddReg = LabRegistry
+
+[LabRegistry]
+HKR,Parameters,LabVolumeGuid,0x00000000,"@KERNEL_VOLUME_GUID@"
+HKR,"Parameters\Instances",DefaultInstance,0x00000000,"HermesHardlinkLab Instance"
+HKR,"Parameters\Instances\HermesHardlinkLab Instance",Altitude,0x00000000,"@LAB_ALTITUDE@"
+HKR,"Parameters\Instances\HermesHardlinkLab Instance",Flags,0x00010001,0
+
+[DriverFiles]
+HermesHardlinkLab.sys
+
+[SourceDisksNames]
+1 = %Description%,,,
+
+[SourceDisksFiles]
+HermesHardlinkLab.sys = 1
+
+[Strings]
+Provider = "Hermes"
+Description = "Hermes hardlink test-volume filter"

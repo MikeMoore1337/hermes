@@ -5,6 +5,8 @@ on:
     paths:
       - device_fabric/native_effect_grants.py
       - device_fabric/native_list_pages.py
+      - device_fabric/native_search_pages.py
+      - tests/test_h454_native_search_pages.py
       - tests/test_h454_native_list_pages.py
       - tests/test_native_effect_grants.py
       - scripts/h15_native_windows_read.py
@@ -25,11 +27,84 @@ on:
       - tests/test_h15_native_windows_read_on_win.py
       - device_fabric/windows_native_reenrollment.py
       - device_fabric/windows_personal_session.py
+      - device_fabric/windows_personal_commander_config.py
+      - device_fabric/windows_personal_project_registration.py
+      - device_fabric/windows_personal_commander_bundle.py
+      - device_fabric/windows_personal_commander_enrollment.py
+      - device_fabric/windows_personal_commander_transport.py
+      - device_fabric/windows_personal_commander_pipe.py
+      - device_fabric/windows_personal_appcontainer_pipe.py
+      - device_fabric/windows_personal_psec_terminal.py
+      - device_fabric/windows_personal_project_guard.py
+      - device_fabric/windows_personal_project_scan.py
+      - device_fabric/windows_personal_yfc_psec.py
+      - device_fabric/windows_personal_yfc_runner.py
+      - device_fabric/windows_personal_commander_status.py
+      - device_fabric/windows_personal_commander_worker.py
+      - device_fabric/windows_appcontainer_terminal.py
+      - device_fabric/windows_personal_terminal_sessions.py
+      - device_fabric/windows_personal_job.py
       - device_fabric/personal_replay.py
+      - device_fabric/personal_session_settings.py
+      - tests/test_personal_session_settings.py
+      - device_fabric/personal_session_alias.py
+      - device_fabric/personal_process_snapshot.py
+      - tests/test_personal_session_alias.py
+      - tests/test_personal_process_snapshot.py
+      - scripts/h1063_personal_git_windows.ps1
+      - scripts/h1063_personal_git_inspect.py
+      - tests/test_h1063_personal_git_inspect.py
       - device_fabric/native_private_tls.py
       - scripts/h454_windows_personal_worker.py
+      - scripts/h454_windows_personal_yfc_entry.py
+      - scripts/h454_windows_personal_yfc_bootstrap.py
+      - scripts/h454_windows_personal_yfc_state.py
+      - scripts/h454_windows_personal_yfc_action.py
+      - scripts/h454_windows_personal_add_project.py
+      - scripts/h454_windows_personal_registration_task.ps1
+      - scripts/h454_wss_relay_proxy.mjs
+      - scripts/h454_wss_personal_status_patch.py
+      - scripts/h454_wss_personal_status_e2e.mjs
+      - scripts/h454_wss_capacity_e2e.mjs
+      - scripts/h454_wss_capacity_patch.py
+      - tests/test_h454_wss_capacity_patch.py
+      - scripts/h454_wss_fixture_certificates.sh
+      - scripts/h454_personal_search_patch.py
+      - scripts/h1063_personal_search_upgrade.py
+      - tests/test_h1063_personal_search_upgrade.py
+      - tests/h1063_personal_search_upgrade_e2e.mjs
       - scripts/h454_windows_personal_state.py
+      - scripts/h454_windows_personal_dispatcher.mjs
+      - scripts/h454_windows_personal_adapter_launcher.mjs
+      - scripts/h454_windows_appcontainer_synthetic.py
+      - scripts/h454_windows_nonprop_acl_probe.py
+      - scripts/h454_windows_psec_synthetic.py
+      - scripts/h454_windows_personal_owner_pair.py
       - tests/test_h454_windows_personal_session.py
+      - tests/test_windows_personal_commander_config.py
+      - tests/test_windows_personal_project_registration.py
+      - tests/test_windows_personal_registration_task.py
+      - tests/test_windows_personal_commander_bundle.py
+      - tests/test_windows_personal_commander_enrollment.py
+      - tests/test_windows_personal_commander_transport.py
+      - tests/test_windows_personal_commander_status.py
+      - tests/test_windows_personal_commander_worker.py
+      - tests/test_windows_personal_appcontainer_pipe.py
+      - tests/test_windows_personal_psec_terminal.py
+      - tests/test_windows_personal_project_scan.py
+      - tests/test_windows_personal_yfc_psec.py
+      - tests/test_windows_personal_yfc_runner.py
+      - tests/test_windows_personal_yfc_entry.py
+      - tests/test_windows_personal_yfc_bootstrap.py
+      - tests/test_windows_personal_yfc_state.py
+      - tests/test_windows_personal_yfc_action.py
+      - tests/test_h454_wss_personal_status_patch.py
+      - tests/test_h454_personal_search_patch.py
+      - tests/test_windows_personal_terminal_sessions.py
+      - tests/test_h454_windows_personal_dispatcher.py
+      - tests/test_h454_windows_personal_adapter_launcher.py
+      - tests/test_h454_windows_personal_owner_pair.py
+      - tests/test_h454_windows_personal_job.py
       - tests/test_h454_personal_replay.py
       - scripts/h454_native_win32_worker.py
       - tests/test_h454_native_win32_worker.py
@@ -94,7 +169,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           if ($env:RUNNER_OS -ne "Windows") { throw "WINDOWS_RUNNER_REQUIRED" }
           python --version
-          python -B -m unittest -v tests.test_h15_native_windows_read_on_win tests.test_h454_native_windows_search tests.test_h454_native_list_pages
+          python -B -m unittest -v tests.test_h15_native_windows_read_on_win tests.test_h454_native_windows_search tests.test_h454_native_list_pages tests.test_h454_native_search_pages
           if ($LASTEXITCODE -ne 0) { throw "WIN32_HANDLE_E2E_FAIL" }
           Write-Output "H454_NATIVE_WIN32_SYNTHETIC=PASS"
       - name: Assert native Windows kernel ACL boundaries using disposable LocalService task
@@ -158,9 +233,58 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          python -B -m unittest -v tests.test_h454_windows_native_dpapi tests.test_h454_windows_personal_session tests.test_h454_personal_replay
+          python -B -m unittest -v tests.test_personal_session_alias tests.test_personal_session_settings tests.test_personal_process_snapshot tests.test_h1063_personal_git_inspect
+          if ($LASTEXITCODE -ne 0) { throw 'H454_SESSION_ALIAS_DENIED' }
+          python -B -m unittest -v tests.test_windows_personal_project_registration tests.test_windows_personal_registration_task
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PROJECT_REGISTRATION_DENIED' }
+          python -B -m unittest -v tests.test_h454_windows_native_dpapi tests.test_h454_windows_personal_session tests.test_h454_personal_replay tests.test_windows_personal_commander_config tests.test_windows_personal_commander_bundle tests.test_windows_personal_commander_transport tests.test_windows_personal_commander_status tests.test_windows_personal_commander_worker tests.test_windows_personal_appcontainer_pipe tests.test_windows_personal_psec_terminal tests.test_windows_personal_project_scan tests.test_windows_personal_yfc_psec tests.test_windows_personal_yfc_runner tests.test_windows_personal_yfc_entry tests.test_windows_personal_yfc_bootstrap tests.test_windows_personal_yfc_state tests.test_windows_personal_yfc_action tests.test_h454_personal_search_patch tests.test_h1063_personal_search_upgrade tests.test_windows_personal_terminal_sessions tests.test_h454_windows_personal_dispatcher tests.test_h454_windows_personal_adapter_launcher tests.test_h454_windows_personal_job
           if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_DPAPI_CURRENT_USER_DENIED' }
           Write-Output 'H454_WIN32_DPAPI_CURRENT_USER=PASS'
+          Write-Output 'H454_WINDOWS_OWNER_DEVICE_ACCESS=NOT_RUN'
+      - name: Verify personal status proxy and legacy identities on synthetic relay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B -m unittest -v tests.test_h454_wss_personal_status_patch
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PERSONAL_PROXY_PATCH_FAIL' }
+          $target = Join-Path $env:RUNNER_TEMP 'h454-personal-proxy.mjs'
+          python -B -c "import pathlib,sys; from scripts.h454_wss_personal_status_patch import patch; p=pathlib.Path('scripts/h454_wss_relay_proxy.mjs').read_bytes().replace(b'\r\n',b'\n'); pathlib.Path(sys.argv[1]).write_bytes(patch(p))" $target
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PERSONAL_PROXY_GENERATE_FAIL' }
+          node scripts/h454_wss_personal_status_e2e.mjs $target
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PERSONAL_PROXY_E2E_FAIL' }
+          $fixture = Join-Path $env:RUNNER_TEMP 'h454-personal-status-tls'
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          & "$env:ProgramFiles\Git\bin\bash.exe" scripts/h454_wss_fixture_certificates.sh ($fixture -replace '\\', '/')
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PERSONAL_PROXY_CERT_FIXTURE_FAIL' }
+          node scripts/h454_wss_personal_status_e2e.mjs $target $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PERSONAL_PROXY_TLS_FAIL' }
+          python -B -m unittest -v tests.test_h454_wss_capacity_patch
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PERSONAL_PROXY_CAPACITY_PATCH_FAIL' }
+          python -B -c "import pathlib,sys; from scripts.h454_wss_capacity_patch import patch; p=pathlib.Path(sys.argv[1]); p.write_bytes(patch(p.read_bytes()))" $target
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PERSONAL_PROXY_CAPACITY_GENERATE_FAIL' }
+          node scripts/h454_wss_capacity_e2e.mjs $target $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'H454_PERSONAL_PROXY_CAPACITY_FAIL' }
+      - name: Verify hidden AppContainer shell and child filesystem isolation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failed = $false
+          python -B scripts/h454_windows_appcontainer_synthetic.py --interactive-test
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          python -B scripts/h454_windows_appcontainer_synthetic.py --node-test
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          python -B scripts/h454_windows_appcontainer_synthetic.py --node-child-test
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          python -B scripts/h454_windows_appcontainer_synthetic.py --broker-test
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          python -B scripts/h454_windows_appcontainer_synthetic.py --broker-command-test
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          python -B scripts/h454_windows_appcontainer_synthetic.py --sessions-test
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          python -B scripts/h454_windows_appcontainer_synthetic.py --nonprop-test
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          if ($failed) { throw 'H454_APPCONTAINER_SYNTHETIC_TEST_FAILED' }
+          Write-Output 'H454_APPCONTAINER_SYNTHETIC=PASS'
           Write-Output 'H454_WINDOWS_OWNER_DEVICE_ACCESS=NOT_RUN'
       - name: Compile native relay gate and verify owner/device fail closed
         shell: pwsh

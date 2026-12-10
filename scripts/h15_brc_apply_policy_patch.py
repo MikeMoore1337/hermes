@@ -18,6 +18,8 @@ from scripts.h15_remote_commander_candidate_audit import (
 
 RELATIVE = Path("packages/agent/src/dispatcher.ts")
 EDIT_RELATIVE = Path("packages/agent/src/core/tools/edit.ts")
+EXCEL_RELATIVE = Path("packages/agent/src/core/utils/files/excel.ts")
+DOCX_RELATIVE = Path("packages/agent/src/core/utils/files/docx.ts")
 FILESYSTEM_RELATIVE = Path("packages/agent/src/core/tools/filesystem.ts")
 FILESYSTEM_HANDLERS_RELATIVE = Path("packages/agent/src/core/handlers/filesystem-handlers.ts")
 BINARY_RELATIVE = Path("packages/agent/src/core/utils/files/binary.ts")
@@ -95,8 +97,185 @@ def edit_conflict_errors(raw: str) -> str:
     return raw[:start] + changed + raw[end:]
 
 
+def range_edit_errors(raw: str) -> str:
+    """Do not turn an unsuccessful structured edit into a success response."""
+    old = "                await handler.editRange!(validatedPath!, parsed.range!, content, parsed.options);"
+    if raw.count(old) != 1 or "HERMES_RANGE_EDIT_NOT_APPLIED" in raw:
+        raise AuditError("unreviewed_range_edit_handler")
+    new = ("                const h1063RangeResult = await handler.editRange!(validatedPath!, parsed.range!, content, parsed.options);\n"
+           "                if (!h1063RangeResult || h1063RangeResult.success !== true)\n"
+           "                    return createErrorResponse('HERMES_RANGE_EDIT_NOT_APPLIED');")
+    return raw.replace(old, new, 1)
+
+
+def docx_validate_edited_xml(raw: str) -> str:
+    """Reject malformed edited XML before the DOCX archive is rewritten."""
+    old_import = "import PizZip from 'pizzip';"
+    old_write = "            zip.file(targetFile, compacted);"
+    if (raw.count(old_import) != 1 or raw.count(old_write) != 1 or
+            "HERMES_DOCX_INVALID_EDITED_XML" in raw):
+        raise AuditError("unreviewed_docx_handler")
+    new_import = old_import + "\nimport { createRequire } from 'node:module';"
+    new_write = """            // saxes is the pinned ExcelJS runtime dependency, resolved from
+            // ExcelJS so isolated pnpm layouts do not depend on hoisting.
+            // The parser performs no external entity or network resolution.
+            try {
+                const h1063Require = createRequire(import.meta.url);
+                const h1063ExcelRequire = createRequire(h1063Require.resolve('exceljs'));
+                const { SaxesParser } = h1063ExcelRequire('saxes');
+                new SaxesParser({ xmlns: true }).write(compacted).close();
+            } catch {
+                return { success: false, editsApplied: 0,
+                    errors: [{ location: targetFile, error: 'HERMES_DOCX_INVALID_EDITED_XML' }] };
+            }
+            zip.file(targetFile, compacted);"""
+    return raw.replace(old_import, new_import, 1).replace(old_write, new_write, 1)
+
+
+def docx_reject_cross_part_ambiguity(raw: str) -> str:
+    """Never silently edit only one matching DOCX body/header/footer part."""
+    old = """            // Also check headers/footers for the search string
+            let targetPretty = pretty;
+            let targetFile = 'word/document.xml';
+            let matchCount = countOccurrences(pretty, oldStr);
+
+            // If not found in document.xml, search through headers/footers
+            if (matchCount === 0) {
+                const xmlFiles = ['word/header1.xml', 'word/header2.xml', 'word/header3.xml',
+                    'word/footer1.xml', 'word/footer2.xml', 'word/footer3.xml'];
+                for (const xmlPath of xmlFiles) {
+                    const f = zip.file(xmlPath);
+                    if (!f) continue;
+                    const partPretty = prettyPrintXml(f.asText());
+                    const c = countOccurrences(partPretty, oldStr);
+                    if (c > 0) {
+                        targetPretty = partPretty;
+                        targetFile = xmlPath;
+                        matchCount = c;
+                        break;
+                    }
+                }
+            }"""
+    if raw.count(old) != 1 or 'HERMES_DOCX_MULTIPLE_PARTS_MATCH' in raw:
+        raise AuditError('unreviewed_docx_part_search')
+    new = r"""            let targetPretty = pretty;
+            let targetRaw = rawXml;
+            let targetFile = 'word/document.xml';
+            let matchCount = countOccurrences(pretty, oldStr);
+            const parts = zip.file(/^word\/(?:header|footer)\d+\.xml$/i);
+            if (parts.length > 128) return { success: false, editsApplied: 0,
+                errors: [{ location: 'docx', error: 'HERMES_DOCX_PART_LIMIT' }] };
+            for (const part of parts) {
+                const partRaw = part.asText();
+                const partPretty = prettyPrintXml(partRaw);
+                const count = countOccurrences(partPretty, oldStr);
+                if (!count) continue;
+                if (matchCount) return { success: false, editsApplied: 0,
+                    errors: [{ location: 'docx', error: 'HERMES_DOCX_MULTIPLE_PARTS_MATCH' }] };
+                targetPretty = partPretty;
+                targetRaw = partRaw;
+                targetFile = part.name;
+                matchCount = count;
+            }"""
+    return raw.replace(old, new, 1)
+
+
+def docx_preserve_raw_part(raw: str) -> str:
+    """Use a uniquely matching raw XML fragment without normalizing its neighbors."""
+    old_start = '            // Apply replacement\n            let edited = targetPretty;'
+    old_end = '            // Compact and repack\n            const compacted = compactXml(edited);'
+    if (raw.count(old_start) != 1 or raw.count(old_end) != 1 or
+            'HERMES_DOCX_RAW_MATCH_UNAVAILABLE' in raw):
+        raise AuditError('unreviewed_docx_raw_edit')
+    new_start = """            // A pretty-printed fragment may not exist verbatim in the raw XML.
+            // Refuse rather than normalize unrelated document content.
+            const originalPart = zip.file(targetFile);
+            if (!originalPart || !Buffer.from(targetRaw, 'utf8').equals(originalPart.asNodeBuffer()))
+                return { success: false, editsApplied: 0,
+                    errors: [{ location: targetFile, error: 'HERMES_DOCX_RAW_ENCODING_UNSUPPORTED' }] };
+            if (countOccurrences(targetRaw, oldStr) !== expectedReplacements)
+                return { success: false, editsApplied: 0,
+                    errors: [{ location: targetFile, error: 'HERMES_DOCX_RAW_MATCH_UNAVAILABLE' }] };
+            let edited = targetRaw;"""
+    new_end = '            // Keep every unedited byte of the selected XML part.\n            const compacted = edited;'
+    return raw.replace(old_start, new_start, 1).replace(old_end, new_end, 1)
+
+
+def excel_range_bounds(raw: str) -> str:
+    """Reject malformed or oversized matrices before changing a workbook."""
+    old_matrix = "        if (!Array.isArray(content)) {"
+    old_range = "            const { startRow, startCol } = this.parseCellRange(cellRange);"
+    old_write = "    async write(path: string, content: any, mode?: 'rewrite' | 'append'): Promise<void> {"
+    old_edit = "    async editRange(path: string, range: string, content: any, options?: Record<string, any>): Promise<EditResult> {"
+    old_import = "import ExcelJS from 'exceljs';"
+    old_class = "export class ExcelFileHandler implements FileHandler {"
+    if (any(raw.count(marker) != 1 for marker in (old_matrix,old_range,old_write,old_edit,old_import,old_class)) or
+            any(marker in raw for marker in ("HERMES_EXCEL_RANGE_EXCEEDED", "HERMES_EXCEL_FORMAT_UNSUPPORTED",
+                                             "HERMES_EXCEL_INSPECTION_DENIED"))):
+        raise AuditError("unreviewed_excel_range_handler")
+    new_matrix = ("        if (!Array.isArray(content) || !content.length ||\n"
+                  "            content.some(row => !Array.isArray(row) || !row.length)) {")
+    new_range = """            const { startRow, startCol, endRow, endCol } = this.parseCellRange(cellRange.toUpperCase());
+            const lastRow = endRow ?? startRow, lastCol = endCol ?? startCol;
+            if (!Number.isSafeInteger(startRow) || !Number.isSafeInteger(startCol) ||
+                !Number.isSafeInteger(lastRow) || !Number.isSafeInteger(lastCol) ||
+                startRow < 1 || startCol < 1 || lastRow < startRow || lastCol < startCol ||
+                lastRow > 1048576 || lastCol > 16384 ||
+                content.length > lastRow - startRow + 1 ||
+                content.some(row => row.length > lastCol - startCol + 1))
+                throw new Error('HERMES_EXCEL_RANGE_EXCEEDED');"""
+    guard = ("\n        if (/\\.(?:xls|xlsm)$/i.test(path)) throw new Error('HERMES_EXCEL_FORMAT_UNSUPPORTED');"
+             "\n        await h1063InspectExistingWorkbook(path);")
+    helper = r'''// Inspect common VBA/XLM parts before the upstream writer can discard them.
+// This is not an atomic compare-and-swap against an independent writer.
+async function h1063InspectExistingWorkbook(path: string): Promise<void> {
+    let file: Awaited<ReturnType<typeof fs.open>> | undefined;
+    try {
+        try { file = await fs.open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > FILE_SIZE_LIMIT) throw Error();
+        const bytes = Buffer.alloc(stat.size);
+        let position = 0;
+        while (position < bytes.length) {
+            const { bytesRead } = await file.read(bytes, position, bytes.length - position, position);
+            if (!bytesRead) throw Error();
+            position += bytesRead;
+        }
+        const after = await file.stat();
+        if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw Error();
+        let valid = false;
+        for (let i = bytes.length - 22, min = Math.max(0, bytes.length - 65557); i >= min; i--) {
+            if (bytes.readUInt32LE(i) !== 0x06054b50 || i + 22 + bytes.readUInt16LE(i + 20) !== bytes.length) continue;
+            const disk = bytes.readUInt16LE(i + 4), centralDisk = bytes.readUInt16LE(i + 6);
+            const diskCount = bytes.readUInt16LE(i + 8), count = bytes.readUInt16LE(i + 10);
+            const size = bytes.readUInt32LE(i + 12), offset = bytes.readUInt32LE(i + 16);
+            if (disk || centralDisk || count < 1 || count > 4096 || diskCount !== count || offset + size !== i) break;
+            let cursor = offset, actual = 0;
+            while (cursor < i) {
+                if (cursor + 46 > i || bytes.readUInt32LE(cursor) !== 0x02014b50) break;
+                cursor += 46 + bytes.readUInt16LE(cursor + 28) + bytes.readUInt16LE(cursor + 30) + bytes.readUInt16LE(cursor + 32);
+                if (++actual > count || cursor > i) break;
+            }
+            valid = cursor === i && actual === count;
+            break;
+        }
+        if (!valid) throw Error();
+        const entries = Object.keys(new PizZip(bytes).files);
+        if (entries.length > 4096 || entries.some(item => /^(?:xl\/vba[^/]*\.bin|xl\/macrosheets\/)/i.test(item))) throw Error();
+    } catch { throw Error('HERMES_EXCEL_INSPECTION_DENIED'); }
+    finally { if (file) await file.close(); }
+}
+
+'''
+    return (raw.replace(old_import, old_import + "\nimport PizZip from 'pizzip';\nimport { constants as fsConstants } from 'node:fs';", 1)
+            .replace(old_class, helper + old_class, 1)
+            .replace(old_matrix, new_matrix, 1).replace(old_range, new_range, 1)
+            .replace(old_write, old_write + guard, 1).replace(old_edit, old_edit + guard, 1))
+
+
 def binary_read_errors(raw: str) -> str:
-    """Unsupported binary reads must reach the MCP error path."""
+    """Replace upstream's misleading instructions with a bounded binary page."""
     before = ("        const instructions = this.getBinaryInstructions(filePath);\n\n"
               "        return {\n"
               "            content: instructions,\n"
@@ -105,9 +284,42 @@ def binary_read_errors(raw: str) -> str:
               "                isBinary: true\n"
               "            }\n"
               "        };")
-    if raw.count(before) != 1:
+    old_import = 'import fs from "fs/promises";'
+    if raw.count(before) != 1 or raw.count(old_import) != 1 or "HERMES_BINARY_READ_DENIED" in raw:
         raise AuditError("unreviewed_binary_read_handler")
-    return raw.replace(before, "        throw new Error(this.getBinaryInstructions(filePath));", 1)
+    page = r'''        const offset = options?.offset ?? 0;
+        const length = options?.length ?? 4096;
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 8192)
+            throw Error('HERMES_BINARY_PAGE_INVALID');
+        let file: Awaited<ReturnType<typeof fs.open>> | undefined;
+        try {
+            file = await fs.open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+            const before = await file.stat();
+            if (!before.isFile() || before.nlink !== 1 || !Number.isSafeInteger(before.size) || before.size < 0)
+                throw Error();
+            const size = Math.min(length, Math.max(0, before.size - offset));
+            const bytes = Buffer.alloc(size);
+            let consumed = 0;
+            while (consumed < size) {
+                if (options?.signal?.aborted) throw Error();
+                const { bytesRead } = await file.read(bytes, consumed, size - consumed, offset + consumed);
+                if (!bytesRead) throw Error();
+                consumed += bytesRead;
+            }
+            const after = await file.stat();
+            if (options?.signal?.aborted || before.dev !== after.dev || before.ino !== after.ino ||
+                after.nlink !== 1 || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
+                before.ctimeMs !== after.ctimeMs)
+                throw Error();
+            const metadataVersion = createHash('sha256').update([before.dev,before.ino,before.size,
+                before.mtimeMs,before.ctimeMs].join(':')).digest('hex');
+            return {content: JSON.stringify({encoding:'base64', offset, length:size, size:before.size,
+                eof:offset + size >= before.size, metadataVersion, data:bytes.toString('base64')}),
+                mimeType:'text/plain', metadata:{isBinary:true}};
+        } catch { throw Error('HERMES_BINARY_READ_DENIED'); }
+        finally { if (file) await file.close(); }'''
+    return (raw.replace(old_import, old_import + "\nimport { constants as fsConstants } from 'node:fs';\nimport { createHash } from 'node:crypto';", 1)
+            .replace(before, page, 1))
 
 
 def multiple_read_errors(raw: str) -> str:
@@ -124,7 +336,8 @@ def multiple_read_errors(raw: str) -> str:
     parsed = "    const parsed = ReadMultipleFilesArgsSchema.parse(args);"
     if parsed in branch:
         branch = branch.replace(parsed,
-            parsed + "\n    if (parsed.paths.length === 0) throw new Error('HERMES_EMPTY_FILE_BATCH');", 1)
+            parsed + "\n    if (parsed.paths.length === 0) throw new Error('HERMES_EMPTY_FILE_BATCH');"
+            + "\n    if (parsed.paths.length > 32) throw new Error('HERMES_FILE_BATCH_TOO_LARGE');", 1)
     if "if (result.error)" in branch:
         if branch.count("if (result.error)") != 1 or branch.count("if (!result.error &&") != 1:
             raise AuditError("unreviewed_multiple_read_handler")
@@ -153,6 +366,34 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
             raise AuditError("unreviewed_search_timeout_branch")
         manager = manager.replace(old, new, 1)
 
+    stop_old = ("    if (!session) {\n      return false;\n    }\n\n"
+                "    if (!session.process.killed) {\n      session.process.kill('SIGTERM');\n    }\n\n"
+                "    // Don't delete session immediately - let user read final results\n"
+                "    // It will be cleaned up by cleanup process\n    \n    return true;")
+    stop_new = ("    if (!session || session.isComplete || session.process.killed) {\n"
+                "      return false;\n    }\n\n"
+                "    // Acceptance of a signal is not proof of process exit.\n"
+                "    const accepted = session.process.kill('SIGTERM');\n"
+                "    if (accepted) {\n"
+                "      session.isError = true;\n"
+                "      session.wasIncomplete = true;\n"
+                "      session.error = 'HERMES_SEARCH_CANCELLED: results may be incomplete.';\n"
+                "    }\n"
+                "    return accepted;")
+    if manager.count(stop_old) != 1:
+        raise AuditError("unreviewed_search_stop_manager")
+    manager = manager.replace(stop_old, stop_new, 1)
+    tail_old = ("      const tailCount = Math.abs(offset);\n"
+                "      const tailResults = allResults.slice(-tailCount);")
+    tail_new = ("      const tailStart = Math.max(0, allResults.length - Math.abs(offset));\n"
+                "      const tailResults = allResults.slice(tailStart, tailStart + length);\n"
+                "      session.lastReadTime = Date.now();")
+    more_old = "        hasMoreResults: false, // Tail always returns what's available"
+    more_new = "        hasMoreResults: tailStart + tailResults.length < allResults.length,"
+    if manager.count(tail_old) != 1 or manager.count(more_old) != 1:
+        raise AuditError("unreviewed_search_pagination")
+    manager = manager.replace(tail_old, tail_new, 1).replace(more_old, more_new, 1)
+
     markers = ("export async function handleStartSearch(",
                "export async function handleGetMoreSearchResults(",
                "export async function handleStopSearch(")
@@ -175,10 +416,48 @@ def search_timeout_errors(manager: str, handlers: str) -> tuple[str, str]:
             if parts[index].count(old) != 1:
                 raise AuditError("unreviewed_search_timeout_handlers")
             parts[index] = parts[index].replace(old, new, 1)
+    search_call = "    const results = searchManager.readSearchResults("
+    pagination_guard = ("    if (!Number.isSafeInteger(parsed.data.offset) || !Number.isSafeInteger(parsed.data.length) ||\n"
+                        "        parsed.data.length < 1 || parsed.data.length > 1000) {\n"
+                        "      return { isError: true, content: [{ type: \"text\",\n"
+                        "        text: 'HERMES_SEARCH_PAGE_INVALID: offset must be an integer and length must be 1..1000.' }] };\n"
+                        "    }\n")
+    tail_label = '      output += `Showing last ${results.returnedCount} results\\n\\n`;'
+    tail_label_new = '      output += `Showing ${results.returnedCount} results from the requested tail window\\n\\n`;'
+    if parts[2].count(search_call) != 1 or parts[2].count(tail_label) != 1:
+        raise AuditError("unreviewed_search_pagination")
+    parts[2] = parts[2].replace(search_call, pagination_guard + search_call, 1)
+    parts[2] = parts[2].replace(tail_label, tail_label_new, 1)
+    finish = "\n    if (results.isComplete) {"
+    if parts[2].count(finish) != 1:
+        raise AuditError("unreviewed_search_pagination")
+    parts[2] = parts[2].replace(finish,
+        "\n    if (offset < 0 && results.hasMoreResults) {\n"
+        "      output += `\\nMore results remain in the requested tail window.`;\n"
+        "    }\n\n" + finish, 1)
     old = "      if (results.wasIncomplete) {"
     if parts[2].count(old) != 1:
         raise AuditError("unreviewed_search_timeout_handlers")
     parts[2] = parts[2].replace(old, "      if (results.wasIncomplete && !results.isError) {", 1)
+    stop_failure = ('      return {\n        content: [{\n          type: "text",\n'
+                    '          text: `Search session ${parsed.data.sessionId} not found or already completed.`')
+    if parts[3].count(stop_failure) != 1:
+        raise AuditError("unreviewed_search_stop_handler")
+    parts[3] = parts[3].replace(stop_failure,
+        stop_failure.replace('      return {\n', '      return {\n        isError: true,\n', 1), 1)
+    success = 'Search session ${parsed.data.sessionId} terminated successfully.'
+    failure = 'Search session ${parsed.data.sessionId} not found or already completed.'
+    if parts[3].count(success) != 1 or parts[3].count(failure) != 1:
+        raise AuditError("unreviewed_search_stop_handler")
+    parts[3] = parts[3].replace(success, 'Termination requested for search session ${parsed.data.sessionId}.', 1)
+    parts[3] = parts[3].replace(failure,
+        'Search session ${parsed.data.sessionId} not found, already finished, or termination could not be requested.', 1)
+    empty_label = 'No active searches.'
+    list_label = 'Active Searches (${sessions.length}):'
+    if parts[3].count(empty_label) != 1 or parts[3].count(list_label) != 1:
+        raise AuditError("unreviewed_search_list_handler")
+    parts[3] = parts[3].replace(empty_label, 'No retained search sessions.', 1)
+    parts[3] = parts[3].replace(list_label, 'Retained Search Sessions (${sessions.length}):', 1)
     return manager, "".join(parts)
 
 
@@ -194,6 +473,91 @@ def unknown_birthtime(raw: str) -> str:
               "        info.createdStatus = 'unavailable_or_epoch';\n"
               "    }\n\n")
     return raw.replace(marker, change + marker, 1)
+
+
+def strict_internal_text_encoding(raw: str) -> str:
+    """Refuse lossy UTF-8 decoding before an edit can rewrite the source."""
+    old = ("    const content = await runWithAbortableTimeout(\n"
+           "        (signal) => fs.readFile(validPath, { encoding: 'utf8', signal }),\n"
+           "        READ_OPERATION_TIMEOUT_MS,\n"
+           "        `Internal read for ${filePath}`\n"
+           "    );")
+    import_anchor = 'import fs from "fs/promises";'
+    if (raw.count(old) != 1 or raw.count(import_anchor) != 1
+            or 'HERMES_TEXT_EDIT_ENCODING_UNSUPPORTED' in raw
+            or 'h1063IsUtf8' in raw):
+        raise AuditError('unreviewed_internal_text_read')
+    new = ("    const bytes = await runWithAbortableTimeout(\n"
+           "        (signal) => fs.readFile(validPath, { signal }),\n"
+           "        READ_OPERATION_TIMEOUT_MS,\n"
+           "        `Internal read for ${filePath}`\n"
+           "    );\n"
+           "    if (!h1063IsUtf8(bytes))\n"
+           "        throw new Error('HERMES_TEXT_EDIT_ENCODING_UNSUPPORTED');\n"
+           "    const content = bytes.toString('utf8');")
+    raw = raw.replace(import_anchor, import_anchor + "\nimport { isUtf8 as h1063IsUtf8 } from 'node:buffer';", 1)
+    return raw.replace(old, new, 1)
+
+
+def stale_text_edit(filesystem: str, edit: str) -> tuple[str, str]:
+    """Recheck plain text before handing a computed edit to the existing writer."""
+    fs_import = 'import fs from "fs/promises";'
+    write = "export async function writeFile(filePath: string, content: string, mode: 'rewrite' | 'append' = 'rewrite'): Promise<void> {"
+    dispatch = '    await handler.write(validPath, content, mode);'
+    edit_write = '        await writeFile(filePath, newContent);'
+    if (any(filesystem.count(anchor) != 1 for anchor in (fs_import, write, dispatch)) or
+            edit.count(edit_write) != 1 or 'h1063VerifyEditSource' in filesystem):
+        raise AuditError('unreviewed_text_edit_write')
+    filesystem = filesystem.replace(fs_import, fs_import + "\n"
+        "import { createHash as h1063CreateHash } from 'node:crypto';\n"
+        "import { constants as h1063FsFlags } from 'node:fs';", 1)
+    helper = """async function h1063VerifyEditSource(path: string, original: string): Promise<void> {
+    const bytes = Buffer.byteLength(original, 'utf8');
+    const expected = h1063CreateHash('sha256').update(original, 'utf8').digest('hex');
+    let unchanged: boolean;
+    try {
+        unchanged = await runWithAbortableTimeout(async signal => {
+            const flags = h1063FsFlags.O_RDONLY | h1063FsFlags.O_NOFOLLOW | h1063FsFlags.O_NONBLOCK;
+            const file = await fs.open(path, flags);
+            try {
+                const info = await file.stat({bigint: true});
+                if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(bytes)) return false;
+                const digest = h1063CreateHash('sha256');
+                let size = 0;
+                for await (const chunk of file.createReadStream({ signal, end: bytes, autoClose: false })) {
+                    size += chunk.length;
+                    digest.update(chunk);
+                }
+                const after = await file.stat({bigint: true});
+                const named = await fs.lstat(path, {bigint: true});
+                return [after, named].every(item => item.isFile() && item.nlink === 1n &&
+                    item.dev === info.dev && item.ino === info.ino && item.size === info.size &&
+                    item.mtimeNs === info.mtimeNs && item.ctimeNs === info.ctimeNs) &&
+                    size === bytes && digest.digest('hex') === expected;
+            } finally {
+                await file.close();
+            }
+        }, READ_OPERATION_TIMEOUT_MS, 'Verify text edit source');
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+            throw new Error('HERMES_TEXT_EDIT_SOURCE_CHANGED');
+        throw new Error('HERMES_TEXT_EDIT_SOURCE_UNVERIFIED');
+    }
+    if (!unchanged) throw new Error('HERMES_TEXT_EDIT_SOURCE_CHANGED');
+}
+
+"""
+    signature = ("export async function writeFile(filePath: string, content: string, mode: 'rewrite' | 'append' = 'rewrite',\n"
+                 "    expectedEdit?: {path: string; content: string}): Promise<void> {")
+    filesystem = filesystem.replace(write, helper + signature, 1)
+    filesystem = filesystem.replace(dispatch, """    if (expectedEdit) {
+        if (validPath !== expectedEdit.path) throw new Error('HERMES_TEXT_EDIT_SOURCE_CHANGED');
+        await h1063VerifyEditSource(validPath, expectedEdit.content);
+    }
+    // Independent writers can still change the file between verification and the write.
+""" + dispatch, 1)
+    return filesystem, edit.replace(edit_write,
+        "        await writeFile(filePath, newContent, 'rewrite', {path: validPath, content});", 1)
 
 
 def safe_termination(manager: str, tools: str) -> tuple[str, str]:
@@ -431,6 +795,8 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     evaluate(root, sha=sha)
     path = root / RELATIVE
     edit_path = root / EDIT_RELATIVE
+    excel_path = root / EXCEL_RELATIVE
+    docx_path = root / DOCX_RELATIVE
     filesystem_path = root / FILESYSTEM_RELATIVE
     filesystem_handlers_path = root / FILESYSTEM_HANDLERS_RELATIVE
     binary_path = root / BINARY_RELATIVE
@@ -443,9 +809,17 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
         raise AuditError("unsafe_dispatcher")
     if edit_path.is_symlink() or not edit_path.is_file():
         raise AuditError("unsafe_edit_handler")
+    current = root
+    for part in EXCEL_RELATIVE.parts:
+        current = current / part
+        if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+            raise AuditError("unsafe_excel_handler")
+    if not excel_path.is_file():
+        raise AuditError("unsafe_excel_handler")
     if filesystem_path.is_symlink() or not filesystem_path.is_file():
         raise AuditError("unsafe_filesystem_handler")
-    for relative, reason in ((FILESYSTEM_HANDLERS_RELATIVE, "unsafe_filesystem_handler"),
+    for relative, reason in ((DOCX_RELATIVE, "unsafe_docx_handler"),
+                             (FILESYSTEM_HANDLERS_RELATIVE, "unsafe_filesystem_handler"),
                              (BINARY_RELATIVE, "unsafe_binary_handler")):
         current = root
         for part in relative.parts:
@@ -491,8 +865,12 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     if "if (!handler) {" not in updated or "t.name in TOOL_HANDLERS" not in updated:
         raise AuditError("dispatcher_fallback_unreviewed")
     updated = guard_file_mutations(updated)
-    updated_edit = edit_conflict_errors(edit_path.read_text(encoding="utf-8"))
-    updated_filesystem = unknown_birthtime(filesystem_path.read_text(encoding="utf-8"))
+    updated_edit = range_edit_errors(edit_conflict_errors(edit_path.read_text(encoding="utf-8")))
+    updated_excel = excel_range_bounds(excel_path.read_text(encoding="utf-8"))
+    updated_docx = docx_preserve_raw_part(docx_reject_cross_part_ambiguity(
+        docx_validate_edited_xml(docx_path.read_text(encoding="utf-8"))))
+    updated_filesystem = strict_internal_text_encoding(unknown_birthtime(filesystem_path.read_text(encoding="utf-8")))
+    updated_filesystem, updated_edit = stale_text_edit(updated_filesystem, updated_edit)
     updated_filesystem_handlers = multiple_read_errors(filesystem_handlers_path.read_text(encoding="utf-8"))
     updated_binary = binary_read_errors(binary_path.read_text(encoding="utf-8"))
     updated_terminal, updated_process_tools = safe_termination(
@@ -505,6 +883,8 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
         search_path.read_text(encoding="utf-8"), search_handlers_path.read_text(encoding="utf-8"))
     path.write_text(updated, encoding="utf-8")
     edit_path.write_text(updated_edit, encoding="utf-8")
+    excel_path.write_text(updated_excel, encoding="utf-8")
+    docx_path.write_text(updated_docx, encoding="utf-8")
     filesystem_path.write_text(updated_filesystem, encoding="utf-8")
     filesystem_handlers_path.write_text(updated_filesystem_handlers, encoding="utf-8")
     binary_path.write_text(updated_binary, encoding="utf-8")

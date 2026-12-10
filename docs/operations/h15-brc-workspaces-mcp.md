@@ -17,8 +17,9 @@ Actual **ChatGPT and Codex clients both called** `list_workspaces` and
 and [Codex](https://github.com/MikeMoore1337/hermes/issues/454#issuecomment-6349223554).
 
 The previous live acceptance covered four public **sandbox** projects.
-The source catalog now adds **Financial Horizon** as a fifth. Its live
-availability remains unverified pending controlled deployment and Git checks:
+The source catalog adds **Financial Horizon** as a fifth. An offline import
+subsequently made its public repository available in the live Windows sandbox;
+Codex and ChatGPT both resolved and verified its Git state on 2026-11-25:
 
 | Workspace | Branch | Approved root |
 | --- | --- | --- |
@@ -28,12 +29,88 @@ availability remains unverified pending controlled deployment and Git checks:
 | ai-development-toolkit (Toolkit) | main | `/workspace/projects/ai-development-toolkit` |
 | financial-horizon (FH) | main | `/workspace/projects/financial-horizon` |
 
+## Offline import of another public project
+
+On the Windows owner host, Codex can use
+`scripts/h15_offline_project_import.py <repository-name>` to prepare a
+verified Git bundle of a public `MikeMoore1337` repository and install it in
+the existing Windows sandbox. It selects the public repository's default
+branch, refuses to overwrite an existing project, and leaves sandbox networking
+unchanged. Subprocesses do not create Windows console windows. A failed import
+can leave its marked staging directory or an incomplete new target for operator
+inspection; it does not delete an existing checkout. It does not support private
+repositories.
+
+The live `import_public_project` MCP tool also lets ChatGPT request this
+public-repository import without running a host command. On 2026-11-28,
+ChatGPT imported `MikeMoore1337/crypto-ema-bot` into the Windows sandbox and
+Codex resolved the resulting clean checkout on `master` at
+`61a0ff6884f9707d38609b0eb5918d5cbb690621`. This is a sandbox copy, not
+registration of an original host directory. Imports must not overwrite an
+existing project and remain subject to the helper's public-repository and
+size checks.
+
+The live import of `reminder-bot` on 2026-11-25 returned a clean `master` at
+`4e89a2ab2f0c3070f6ab873cb3651556d2dfb57b`; both clients subsequently
+resolved that same commit. This is an owner-host helper, not a new resident
+service or complete cross-client onboarding.
+
 The authenticated MCP tools select the unique online, unpaused
 `H15 Windows permanent sandbox` from live user-owned device discovery.
 They do **not** grant extra filesystem permissions, mount Windows-native
 folders or reach either production VPS host. The returned
-`git_verified=false` and `verification_required_before_write=true`
-are deliberate: a catalog entry does not attest the current Git tree.
+`git_verified` may be true for a dynamically inspected repository, while
+`verification_required_before_write=true` remains deliberate: a catalog
+entry alone does not attest the current working-tree state.
+
+## Original personal projects
+
+The personal-device source also supports separately authorized original
+projects. Once a directory is registered on the device, discovery reports
+aliases such as `financial-horizon-windows`, `<name>-hermes-vps`, and
+`<name>-yfc-vps`. These names are device-specific; they do not replace the
+existing sandbox aliases. A discovered entry is not proof of its Git branch,
+origin, or clean state. A list request starts a short-lived confined terminal
+on each online personal device and may take longer on Windows.
+
+For an authorized owner request, Codex can use
+`scripts/h454_windows_personal_add_project.py` on the Windows owner host or
+`scripts/h454_linux_personal_add_project.py` as the local root operator on the
+appropriate VPS. Each has a non-mutating plan and a separate execution mode;
+it retains protected configuration backups for rollback. The caller checks
+device reconnection and the intended directory through MCP afterwards. The
+Windows source supports up to sixteen selected roots; an installed release may
+still have the previous five-root limit until it is updated. The VPS operator accepts at most four
+additional roots and refuses directories the service identity cannot already
+traverse and write; it does not grant ACLs or change owners. Private Second
+Brain vault access remains excluded. The local host operators do not themselves
+provide a ChatGPT-only self-service registration flow.
+
+The source includes `connect_original_windows_project` for owner-selected
+existing Windows project folders. A plan checks the proposed policy and
+confined process before changes. Execution refuses active terminal sessions,
+stores protected old and new configurations, and reloads the worker after its
+reply. If that reply is lost, the result is unknown and must not be repeated
+automatically. The caller verifies reconnection and the intended project after
+execution; a newly built source or passing local tests alone does not prove that
+the tool is installed or available in ChatGPT.
+
+The source includes an optional `connect_original_vps_project` MCP tool for
+owner-selected existing VPS directories. It uses the personal Windows worker
+and the owner's existing key-authenticated SSH configuration to call the
+already installed, pinned root operator. Local `worker-private/vps-registration.json`
+contains only the two host aliases; it is not a credential and is not part of
+the repository. Missing or invalid optional configuration leaves the existing
+Windows workspaces usable and the new operation unavailable. This source is
+not proof that the tool has been installed or activated.
+
+Use `mode: plan` before `mode: execute`; execution restarts only the selected
+personal VPS service and preserves a protected configuration backup. It refuses
+`/tmp` roots and paths that the service identity cannot already traverse and
+write. A successful response still requires resolving the new workspace and
+checking it through MCP. An interrupted or unrecognized response is `unknown`:
+inspect the live service and workspace before doing anything further, and do
+not automatically repeat the operation. It does not register Windows folders.
 
 ## Safe use in ChatGPT or Codex
 
@@ -82,8 +159,8 @@ live PASS, partial coverage and untested scenarios by device and tool.
   unapproved reboot).
 - Original Windows read-only access was separately owner-approved for
   exactly four specified project roots and **live E2E PASS in both clients**.
-  Its one-shot bearer was then revoked and native device paused/offline.
-  Re-enabling requires fresh owner authorization. Native Windows writes,
+  The original one-shot bearer was revoked and its device paused; a later
+  separately authorized native device is in service. Native Windows writes,
   commands, private vault, production credentials and Docker socket remain
   denied without individual scoped approval.
 

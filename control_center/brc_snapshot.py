@@ -39,6 +39,17 @@ DEVICE_ID = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$")
 PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+PERSONAL_NAMES = frozenset(("H454 Windows personal Commander", "H454 Hermes VPS personal Commander",
+                            "H454 YFC VPS personal Commander"))
+VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[a-zA-Z0-9.]{1,24})?")
+TOOL = re.compile(r"[a-z][a-z0-9_]{0,63}")
+SETTING_BOUNDS = {
+    "max_calls_per_connection": (1, 64), "idle_receive_timeout_seconds": (5, 50),
+    "max_tool_result_bytes": (8192, 1048576), "max_tool_request_bytes": (8192, 1048576),
+    "max_terminal_sessions": (1, 8), "max_running_recoverable_calls": (1, 4),
+}
+RELAY_SETTING = "max_running_recoverable_calls"
+OPERATION_STATES = ("waiting", "running", "success", "error", "unknown", "cancelled", "not_started")
 
 
 class SnapshotRejected(ValueError):
@@ -47,6 +58,72 @@ class SnapshotRejected(ValueError):
 
 def _reject(code: str) -> None:
     raise SnapshotRejected(code)
+
+
+def _integer(value: object, minimum: int, maximum: int) -> bool:
+    return type(value) is int and minimum <= value <= maximum
+
+
+def _validate_personal_settings(device: dict, observed_ms: int) -> None:
+    settings = device["settings"]
+    if not isinstance(settings, list) or len(settings) > len(SETTING_BOUNDS):
+        _reject("invalid_snapshot_personal_settings")
+    keys = set()
+    for setting in settings:
+        if (not isinstance(setting, dict) or set(setting) != {"key", "min", "max", "revision",
+            "configured_value", "active_value", "applies_after_reconnect"}):
+            _reject("invalid_snapshot_personal_settings")
+        key = setting["key"]
+        if not isinstance(key, str) or key not in SETTING_BOUNDS or key in keys:
+            _reject("invalid_snapshot_personal_settings")
+        low, high = SETTING_BOUNDS[key]
+        if (not _integer(setting["min"], low, low) or not _integer(setting["max"], high, high)
+            or not _integer(setting["revision"], 0, (1 << 53) - 1)
+            or not _integer(setting["configured_value"], low, high)
+            or (setting["active_value"] is not None and not _integer(setting["active_value"], low, high))
+            or setting["applies_after_reconnect"] is not (key != RELAY_SETTING)
+            or (key == RELAY_SETTING and setting["active_value"] != setting["configured_value"])
+            or (key == "max_terminal_sessions" and device["name"] != "H454 Windows personal Commander")):
+            _reject("invalid_snapshot_personal_settings")
+        keys.add(key)
+    stamp = device["worker_settings_observed_at_ms"]
+    if keys - {RELAY_SETTING}:
+        if not _integer(stamp, observed_ms - 300_000, observed_ms):
+            _reject("invalid_snapshot_personal_settings")
+    elif stamp is not None:
+        _reject("invalid_snapshot_personal_settings")
+
+
+def _validate_personal_devices(records: object, observed_ms: int, age_seconds: float) -> None:
+    if not isinstance(records, list) or not 1 <= len(records) <= len(PERSONAL_NAMES):
+        _reject("invalid_snapshot_personal_devices")
+    names = set()
+    for device in records:
+        if (not isinstance(device, dict) or set(device) != {"name", "status", "last_seen_age_seconds",
+            "agent_version", "worker_settings_observed_at_ms", "settings", "operations"}):
+            _reject("invalid_snapshot_personal_device")
+        name, status = device["name"], device["status"]
+        version, age = device["agent_version"], device["last_seen_age_seconds"]
+        if (not isinstance(name, str) or name not in PERSONAL_NAMES or name in names
+            or status not in ("online", "offline", "paused", "stale") or not _integer(age, 0, 86400)
+            or (status == "online" and age + age_seconds > 300)
+            or (version is not None and (status != "online" or not isinstance(version, str) or not VERSION.fullmatch(version)))
+            or (status != "online" and device["settings"] != [])):
+            _reject("invalid_snapshot_personal_device")
+        names.add(name)
+        _validate_personal_settings(device, observed_ms)
+        operations = device["operations"]
+        if operations is None:
+            continue
+        if status == "paused" or not isinstance(operations, list) or len(operations) > 10:
+            _reject("invalid_snapshot_personal_operations")
+        for operation in operations:
+            if (not isinstance(operation, dict) or set(operation) != {"tool", "state", "updated_at_ms"}
+                or operation["state"] not in OPERATION_STATES
+                or not _integer(operation["updated_at_ms"], observed_ms - 86_400_000, observed_ms)
+                or (operation["tool"] is not None and (not isinstance(operation["tool"], str)
+                    or not TOOL.fullmatch(operation["tool"])))):
+                _reject("invalid_snapshot_personal_operations")
 
 
 def _validate_fork_snapshot(value: dict, age_seconds: float) -> dict:
@@ -220,6 +297,8 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
         raise SnapshotRejected("snapshot_unavailable") from exc
     fields = {"schema", "source", "observed_at", "status", "execution_verified",
               "native_host_access", "onboarding_enabled", "devices", "workspaces"}
+    if isinstance(value, dict) and "personal_devices" in value:
+        fields.add("personal_devices")
     if (not isinstance(value, dict) or set(value) != fields
         or type(value["schema"]) is not int
         or (value["schema"], value["source"]) not in ((SCHEMA, SOURCE), (2, "hermes_brc_fork"))
@@ -240,6 +319,8 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
     delta = (now_utc - when.astimezone(dt.timezone.utc)).total_seconds()
     if delta > STALE_AFTER_MS / 1000 or delta < -(CLOCK_SKEW_MS / 1000):
         _reject("snapshot_stale_or_future")
+    if "personal_devices" in value:
+        _validate_personal_devices(value["personal_devices"], round(when.timestamp() * 1000), max(0, delta))
     if value["schema"] == 2:
         return _validate_fork_snapshot(value, max(0, delta))
     records = value["devices"]

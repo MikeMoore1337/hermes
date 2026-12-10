@@ -41,10 +41,20 @@ GRANT_PATCH = (
     "  if (grant.paused) return { ok: false, status: 423, "
     "message: `Device ${dev.info.name} is paused by its owner.` };"
 )
+WINDOWS_ORIGINAL_TERMINAL_GATE = (
+    "\n  if (isWindowsPersonalTerminalExcluded(tool, deviceId)) {\n"
+    "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED' };\n"
+    "  }"
+)
 
 # Errors from an agent are untrusted. Persist/return only stable codes, not
 # arbitrary remote exception text that might contain a credential.
 ERROR_MARKER = "    const message = err instanceof Error ? err.message : String(err);"
+AUDIT_SUCCESS_MARKER = "ok: result.isError ? 0 : 1, ms, error: null"
+AUDIT_SUCCESS_PATCH = ("ok: result.isError ? 0 : 1, ms, error: result.isError && "
+                       "result.content.some(item => item.type === 'text' && "
+                       "item.text === 'H454_PERSONAL_OPERATION_RESULT_UNKNOWN_DO_NOT_RETRY') "
+                       "? 'RESULT_UNKNOWN_DO_NOT_RETRY' : null")
 ERROR_PATCH = (
     ERROR_MARKER + "\n"
     "    const safeCode = message.startsWith('UNKNOWN_TOOL') ? 'UNKNOWN_TOOL' :\n"
@@ -68,6 +78,66 @@ STATIC_LIST_REPLACEMENT = (
 )
 CATALOG_SOURCE = "/* Static MCP tool advertisement for ChatGPT custom connectors.\n * Import only the reviewed, compiled BRC agent tool SCHEMA module; never\n * import the agent dispatcher or execute agent handlers on the relay.\n * This catalog is independent of agent online state, so an OAuth connection\n * made before pairing can discover the same operations after pairing.\n * Actual calls still require the relay's immutable allowlist, owner/device\n * authorization, an online non-paused agent, and its OS sandbox.\n */\nimport { isPermittedRemoteTool } from './hermes-policy.js';\n\ntype CatalogTool = {\n  name: string;\n  description: string;\n  inputSchema: unknown;\n  annotations?: Record<string, unknown>;\n};\n\nconst compiledAgentSchema = new URL('../../../agent/dist/core/tool-definitions.js', import.meta.url);\nconst schemaModule = await import(compiledAgentSchema.href) as {\n  buildToolDefinitions?: () => CatalogTool[];\n};\nif (typeof schemaModule.buildToolDefinitions !== 'function') {\n  throw Error('HERMES_PINNED_AGENT_SCHEMA_UNAVAILABLE');\n}\nconst definitions = schemaModule.buildToolDefinitions();\nif (!Array.isArray(definitions)) throw Error('HERMES_PINNED_AGENT_SCHEMA_INVALID');\nconst selected = definitions.filter(t => isPermittedRemoteTool(t.name, {}));\nconst names = new Set(selected.map(t => t.name));\nif (names.size !== selected.length ||\n    !['read_file', 'write_file', 'start_process'].every(t => names.has(t))) {\n  throw Error('HERMES_PINNED_TOOL_CATALOG_MISSING_OR_DUPLICATE');\n}\nif (selected.some(t => !t.description || !t.inputSchema ||\n    typeof t.inputSchema !== 'object')) {\n  throw Error('HERMES_PINNED_TOOL_CATALOG_INVALID_SCHEMA');\n}\nconst catalog = selected.sort((a, b) => a.name.localeCompare(b.name));\n\nexport function pinnedToolCatalog(): CatalogTool[] {\n  return catalog;\n}\n"
 
+# The pinned upstream advertises URL reads that the relay always denies, and
+# contains model-directed instructions to run processes for all analysis.
+# Keep the reviewed schemas while describing only this relay's actual scope.
+CATALOG_SOURCE = CATALOG_SOURCE.replace(
+    "const catalog = selected.sort((a, b) => a.name.localeCompare(b.name));",
+    """const sanitized = selected.map(t => {
+  if (t.name === 'read_file') {
+    const schema = t.inputSchema as {properties?:Record<string,unknown>};
+    const properties = schema.properties;
+    const url = properties?.isUrl as Record<string,unknown>|undefined;
+    if (!properties || !url || url.type !== 'boolean' || url.default !== false)
+      throw Error('HERMES_PINNED_READ_SCHEMA_CHANGED');
+    return {...t,
+      description:'Read an approved local file. URL reads are disabled. Text uses line-based offset and length; PDF uses page offsets; Excel supports sheet and range; DOCX supports outline or paged XML. On agents with the current binary handler, files detected as generic binary return a base64 JSON page: offset and length are bytes, length is at most 8192, and metadataVersion is a file-metadata fingerprint rather than a content hash. Compare it across pages. Older agents may reject binary reads. Check returned errors and current access.',
+      inputSchema:{...schema,properties:{...properties,isUrl:{...url,enum:[false]}}},
+      annotations:{...t.annotations,title:'Read local file',readOnlyHint:true,openWorldHint:false}};
+  }
+  if (t.name === 'start_process')
+    return {...t,description:'Start a terminal process on the selected device within its configured permissions and resource limits. Windows personal terminals are unavailable in this release. Inspect the result and exit status; a disconnected or uncertain operation must not be repeated automatically.'};
+  if (t.name === 'read_multiple_files') {
+    const schema = t.inputSchema as {properties?:Record<string,unknown>};
+    const paths = schema.properties?.paths as Record<string,unknown>|undefined;
+    if (!paths || paths.type !== 'array') throw Error('HERMES_PINNED_MULTIPLE_READ_SCHEMA_CHANGED');
+    return {...t,inputSchema:{...schema,properties:{...schema.properties,paths:{...paths,minItems:1,maxItems:32}}},
+      description:t.description + '\\nAt most 32 paths are accepted. When supported by the selected agent, detected generic binary files return bounded base64 JSON pages; other requested file content is retained if a file fails.'};
+  }
+  if (t.name === 'get_more_search_results') {
+    const schema = t.inputSchema as {properties?:Record<string,unknown>};
+    const offset = schema.properties?.offset as Record<string,unknown>|undefined;
+    const length = schema.properties?.length as Record<string,unknown>|undefined;
+    if (!offset || offset.type !== 'number' || !length || length.type !== 'number')
+      throw Error('HERMES_PINNED_SEARCH_PAGE_SCHEMA_CHANGED');
+    return {...t,inputSchema:{...schema,properties:{...schema.properties,
+      offset:{...offset,type:'integer',minimum:Number.MIN_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER},
+      length:{...length,type:'integer',minimum:1,maximum:1000}}},
+      description:t.description + '\\nOffset must be an integer and length must be 1..1000. A negative offset starts at that many results from the end; length limits the returned page.'};
+  }
+  if (t.name === 'list_searches')
+    return {...t,description:'List retained search sessions on the selected device, including running and completed sessions that have not yet been cleaned up. A listed session is not proof that its process is still running.'};
+  if (t.name === 'interact_with_process')
+    return {...t,description:'Send input to an existing permitted terminal session and read its response. Windows personal terminals are unavailable in this release. Session availability and permissions depend on the selected device.'};
+  if (t.name === 'kill_process') {
+    const schema = t.inputSchema as {properties?:Record<string,unknown>};
+    if (!schema.properties || !schema.properties.pid) throw Error('HERMES_PINNED_PID_SCHEMA_CHANGED');
+    return {...t,inputSchema:{...schema,properties:{...schema.properties,
+      snapshotId:{type:'string',pattern:'^[a-f0-9]{32}$'}}},
+      description:'Terminate a permitted host process. On personal devices first call list_processes, select a row marked terminate: snapshot and provide its snapshotId; the retained OS handle expires after 30 seconds or the next listing. Use force_terminate for managed terminal sessions.'};
+  }
+  if (t.name === 'list_processes')
+    return {...t,description:'List visible processes. On personal devices, termination is available only for rows with a retained snapshot handle. CPU and memory come from the preceding inventory snapshot and may differ from the captured process.'};
+  if (t.name === 'edit_block' || t.name === 'write_file') {
+    const marker = t.name === 'edit_block' ? 'EXCEL FILES (.xlsx, .xls, .xlsm)' : 'Excel (.xlsx, .xls, .xlsm)';
+    if (!t.description.includes(marker)) throw Error('HERMES_PINNED_EXCEL_DESCRIPTION_CHANGED');
+    return {...t,description:t.description.replace(marker, t.name === 'edit_block' ? 'EXCEL FILES (.xlsx)' : 'Excel (.xlsx)') +
+      '\\nOn personal devices, write_file and edit_block refuse .xls, .xlsm, .xlsb, .xltm and .xlam; the pinned sandbox handler refuses .xls and .xlsm. Both inspect existing XLSX for common VBA/XLM parts. Other macro representations, external write races and lossless preservation remain unverified. Terminal commands are governed separately.'};
+  }
+  return t;
+});
+const catalog = sanitized.sort((a, b) => a.name.localeCompare(b.name));""")
+
 POLICY_SOURCE = """/* Immutable Hermes MCP gateway policy. Do not remotely expose config or
  * history, unreviewed tools, external transfers, or URL reads. This filter
  * is not a replacement for the per-device OS shell/file sandbox.
@@ -78,12 +148,23 @@ const ALLOWED = new Set([
   'read_file', 'read_multiple_files', 'write_file', 'write_pdf',
   'create_directory', 'list_directory', 'move_file', 'get_file_info',
   'edit_block', 'start_search', 'get_more_search_results',
-  'stop_search', 'list_searches',
+  'stop_search', 'list_searches', 'import_public_project', 'connect_original_vps_project', 'connect_original_windows_project',
 ]);
 
+export function isWindowsPersonalTerminalExcluded(name: string, deviceId: unknown): boolean {
+  return (name === 'start_process' || name === 'interact_with_process') &&
+    typeof deviceId === 'string' && /^h454-win-personal-[a-f0-9]{32}$/.test(deviceId);
+}
+
 export function isPermittedRemoteTool(name: string, args: Record<string, unknown>): boolean {
-  if (!ALLOWED.has(name)) return false;
+  if (!ALLOWED.has(name) || isWindowsPersonalTerminalExcluded(name, args.deviceId)) return false;
   if (name === 'read_file' && args.isUrl === true) return false;
+  if (name === 'get_more_search_results' &&
+      ((args.offset !== undefined && !Number.isSafeInteger(args.offset)) ||
+       (args.length !== undefined && (!Number.isSafeInteger(args.length) ||
+         (args.length as number) < 1 || (args.length as number) > 1000)))) return false;
+  if ((name === 'import_public_project' || name === 'connect_original_vps_project' || name === 'connect_original_windows_project') &&
+      (typeof args.deviceId !== 'string' || !/^h454-win-personal-[a-f0-9]{32}$/.test(args.deviceId))) return false;
   return true;
 }
 """
@@ -109,7 +190,7 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     if (server.count(SERVER_IMPORT) != 1 or server.count(SERVER_LIST) != 1
         or server.count(STATIC_LIST_MARKER) != 1 or invoke.count(INVOKE_MARKER) != 1
         or invoke.count(GRANT_MARKER) != 1 or invoke.count(ERROR_MARKER) != 1
-        or invoke.count('error: message });') != 1
+        or invoke.count(AUDIT_SUCCESS_MARKER) != 1 or invoke.count('error: message });') != 1
         or invoke.count('message: `Relay error: ${message}`') != 1):
         raise AuditError("relay_policy_source_changed")
     if "import { isPermittedRemoteTool }" in server + invoke:
@@ -127,17 +208,22 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     server = server.replace(STATIC_LIST_MARKER, STATIC_LIST_REPLACEMENT)
     invoke = invoke.replace(
         "import { createHash } from 'node:crypto';",
-        "import { createHash } from 'node:crypto';\nimport { isPermittedRemoteTool } from './hermes-policy.js';",
+        "import { createHash } from 'node:crypto';\nimport { isPermittedRemoteTool } from './hermes-policy.js';"
+        "\nimport { isWindowsPersonalTerminalExcluded } from './hermes-policy.js';",
     )
     invoke = invoke.replace(
         INVOKE_MARKER,
-        INVOKE_MARKER + "\n  if (!isPermittedRemoteTool(tool, args)) {\n"
+        INVOKE_MARKER + "\n  if (isWindowsPersonalTerminalExcluded(tool, args.deviceId)) {\n"
+        "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED' };\n  }"
+        "\n  if (!isPermittedRemoteTool(tool, args)) {\n"
         "    return { ok: false, status: 403, message: 'HERMES_REMOTE_TOOL_DENIED' };\n  }",
     )
-    invoke = invoke.replace(GRANT_MARKER, GRANT_PATCH, 1)
+    invoke = invoke.replace(GRANT_MARKER, GRANT_PATCH + WINDOWS_ORIGINAL_TERMINAL_GATE, 1)
     invoke = invoke.replace(ERROR_MARKER, ERROR_PATCH, 1)
+    invoke = invoke.replace(AUDIT_SUCCESS_MARKER, AUDIT_SUCCESS_PATCH, 1)
     invoke = invoke.replace('error: message });', 'error: safeCode });', 1)
-    invoke = invoke.replace('message: `Relay error: ${message}`', 'message: `Relay error: ${safeCode}`', 1)
+    invoke = invoke.replace('message: `Relay error: ${message}`',
+                            'message: `Relay error: ${safeCode}: RESULT_UNKNOWN_DO_NOT_RETRY`', 1)
     if server == sp.read_text(encoding="utf-8") or invoke == ip.read_text(encoding="utf-8"):
         raise AuditError("relay_policy_no_effect")
     # Never accept a source change requiring an unreviewed write.

@@ -35,7 +35,8 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_PATH_LENGTH = 1024
 MAX_LIST_ENTRIES = PAGE_SIZE
 MAX_SCAN_ENTRIES = SCAN_LIMIT
-MAX_LIST_ANCESTORS = 32
+# The project root's own ancestors plus up to 64 search path components.
+MAX_LIST_ANCESTORS = 80
 ALLOWED_EXTENSIONS = frozenset({
     ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
     ".md", ".mdx", ".txt", ".json", ".toml", ".yaml", ".yml",
@@ -274,6 +275,14 @@ def handle_native_request(project: str, relative: str, operation: str) -> dict:
             if is_directory:
                 raise NativeReadRefused("directory_not_readable_as_file")
             body = _read_file_handle(api, target, initial_size=size)
+            final_info = _metadata(api, target)
+            if final_info.nNumberOfLinks != 1:
+                raise NativeReadRefused("hardlink_denied")
+            if (_final_path(api, target) != resolved or len(body) != size
+                or (final_info.nFileSizeHigh, final_info.nFileSizeLow) != (info.nFileSizeHigh, info.nFileSizeLow)
+                or (final_info.ftLastWriteTime.dwHighDateTime, final_info.ftLastWriteTime.dwLowDateTime)
+                    != (info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime)):
+                raise NativeReadRefused("file_changed_during_read")
             return {**result, "encoding": "base64",
                     "size_bytes": len(body),
                     "sha256": hashlib.sha256(body).hexdigest(),

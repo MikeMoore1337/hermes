@@ -3,7 +3,7 @@ import hashlib
 import io
 import json
 import os
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 import re
 import socket
@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -23,6 +22,30 @@ from scripts import h454_yfc_receive_credential as receiver
 
 def canonical(value):
     return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode('ascii')
+
+
+@contextmanager
+def listening_sender_socket():
+    """Signal only after the actual Unix socket listen succeeds.
+
+    A bound AF_UNIX pathname exists before it accepts connections. Filesystem
+    polling was a race on busy hosts. Keep real sockets and a bounded test
+    timeout; never alter production's 900s owner-approval budget.
+    """
+    listening = threading.Event()
+    real_listen = socket.socket.listen
+    real_settimeout = socket.socket.settimeout
+
+    def listen(stream, backlog=1):
+        real_listen(stream, backlog)
+        listening.set()
+
+    def bounded_timeout(stream, seconds):
+        real_settimeout(stream, min(seconds, 10) if seconds is not None else None)
+
+    with patch.object(socket.socket, 'listen', listen), \
+         patch.object(socket.socket, 'settimeout', bounded_timeout):
+        yield listening
 
 
 class EnrollmentBridgeTests(unittest.TestCase):
@@ -161,12 +184,11 @@ class EnrollmentBridgeTests(unittest.TestCase):
                 except Exception as error: errors.append(type(error).__name__)
             with patch.object(owner,'RUN',run),patch.object(owner,'SOCKET',sock), \
                  patch.object(owner,'_new_marker'),patch.object(owner,'_run_preflight'),patch.object(owner,'_peer_root'), \
-                 patch.object(owner,'encrypt',return_value=b'C'*512):
+                 patch.object(owner,'encrypt',return_value=b'C'*512), \
+                 listening_sender_socket() as listening:
                 thread=threading.Thread(target=serve); thread.start()
                 try:
-                    for _ in range(100):
-                        if sock.exists(): break
-                        time.sleep(.01)
+                    self.assertTrue(listening.wait(timeout=10), 'sender did not begin listening')
                     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
                         client.settimeout(5); client.connect(str(sock))
                         self.assertEqual(events,[])
@@ -177,7 +199,7 @@ class EnrollmentBridgeTests(unittest.TestCase):
                         client.sendall(b'OWNER_CAS_APPROVED\n')
                         self.assertEqual(owner._line(client),b'OWNER_PAIRED_DELIVERY_PENDING')
                 finally:
-                    thread.join(timeout=5)
+                    thread.join(timeout=12)
                 self.assertFalse(thread.is_alive())
             self.assertEqual(errors,[])
             self.assertEqual([x[0] for x in events],['start','poll'])
@@ -200,20 +222,41 @@ class EnrollmentBridgeTests(unittest.TestCase):
                 except Exception as error: errors.append(type(error).__name__)
             with patch.object(owner,'RUN',run),patch.object(owner,'SOCKET',sock), \
                  patch.object(owner,'_new_marker'),patch.object(owner,'_run_preflight'),patch.object(owner,'_peer_root'), \
-                 patch.object(owner,'encrypt',return_value=b'C'*512):
+                 patch.object(owner,'encrypt',return_value=b'C'*512), \
+                 listening_sender_socket() as listening:
                 thread=threading.Thread(target=serve); thread.start()
                 try:
-                    for _ in range(100):
-                        if sock.exists(): break
-                        time.sleep(.01)
+                    self.assertTrue(listening.wait(timeout=10), 'sender did not begin listening')
                     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
                         client.settimeout(5); client.connect(str(sock)); client.sendall(b'START_APPROVED\n')
                         self.assertEqual(owner._line(client),b'ABCD-EFGH')
-                finally: thread.join(timeout=5)
+                finally: thread.join(timeout=12)
                 self.assertFalse(thread.is_alive())
             self.assertEqual(events,['start'])
             self.assertEqual(delivered,[])
             self.assertEqual(errors,['Hold'])
+
+    def test_unix_socket_path_is_visible_before_listen(self):
+        # Exercise the real kernel behavior behind the previous test race.
+        with tempfile.TemporaryDirectory() as folder:
+            endpoint = Path(folder) / 'owner.sock'
+            with listening_sender_socket() as listening, \
+                 socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(endpoint))
+                self.assertTrue(endpoint.exists())
+                self.assertFalse(listening.is_set())
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as early:
+                    early.settimeout(1)
+                    with self.assertRaises(ConnectionRefusedError):
+                        early.connect(str(endpoint))
+                listener.listen(1)
+                self.assertTrue(listening.is_set())
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(2)
+                    listener.settimeout(2)
+                    client.connect(str(endpoint))
+                    stream, _ = listener.accept()
+                    stream.close()
 
     def test_sender_error_never_echoes_secrets(self):
         error=io.StringIO(); output=io.StringIO()
@@ -322,11 +365,19 @@ class EnrollmentBridgeTests(unittest.TestCase):
                 os.close(master); server.close()
 
         left,right=socket.socketpair()
+        child=subprocess.Popen(
+            [sys.executable,'-c','import sys; sys.stdin.buffer.read(1)'],
+            stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+        )
         try:
-            with patch.object(owner.struct,'unpack',return_value=(os.getpid(),0,0)), \
-                 patch.object(owner.os,'isatty',return_value=False):
+            with patch.object(owner.struct,'unpack',return_value=(child.pid,0,0)):
                 with self.assertRaises(owner.Hold): owner._peer_root(right,tty=True)
-        finally: left.close(); right.close()
+        finally:
+            child.stdin.close()
+            if child.poll() is None:
+                child.terminate()
+            child.wait(timeout=5)
+            left.close(); right.close()
 
 
 if __name__=='__main__': unittest.main()

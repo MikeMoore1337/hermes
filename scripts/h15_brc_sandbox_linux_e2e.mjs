@@ -16,6 +16,32 @@ function assert(value, label) {
   if (!value) failures.push(label);
   else console.log(label + '=PASS');
 }
+async function observeLinkCountChange(path, run) {
+  const originalOpen = fsPromises.open;
+  let observed = false;
+  try {
+    fsPromises.open = async (...args) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === path && typeof args[1] === 'number') {
+        const stat = handle.stat.bind(handle);
+        let checks = 0;
+        handle.stat = async (...options) => {
+          const info = await stat(...options);
+          if (++checks === 2) {
+            info.nlink = typeof info.nlink === 'bigint' ? 2n : 2;
+            observed = true;
+          }
+          return info;
+        };
+      }
+      return handle;
+    };
+    const result = await run();
+    return {result, observed};
+  } finally {
+    fsPromises.open = originalOpen;
+  }
+}
 assert(process.getuid?.() === 65534, 'OS_NON_ROOT');
 assert(process.env.BRC_HOME?.startsWith('/workspace/'), 'OS_ISOLATED_HOME');
 
@@ -37,20 +63,32 @@ assert(allowed.isError !== true &&
        fs.readFileSync('/workspace/allowed.txt', 'utf8').includes('approved-workspace-data'),
        'MCP_WORKSPACE_WRITE');
 
-const binaryPath = '/workspace/unsupported-binary.bin';
-fs.writeFileSync(binaryPath, Buffer.from([0, 255, 0, 17, 0, 128, 4, 0]));
+const binaryPath = '/workspace/generic-binary.bin';
+const binaryBytes = Buffer.from([0, 255, 0, 17, 0, 128, 4, 0]);
+fs.writeFileSync(binaryPath, binaryBytes);
 const binary = await callTool('read_file', {path: binaryPath});
 const binaryText = binary.content.map(item => item.text || '').join('\n');
-assert(binary.isError === true && binaryText.includes('Cannot read binary file as text:'),
-       'MCP_BINARY_READ_IS_ERROR');
+let binaryPage;
+try { binaryPage = JSON.parse(binaryText); } catch {}
+assert(binary.isError !== true && binaryPage?.encoding === 'base64' && typeof binaryPage.data === 'string' &&
+       Buffer.from(binaryPage.data, 'base64').equals(binaryBytes) && binaryPage.eof === true,
+       'MCP_BINARY_BOUNDED_BASE64_READ');
+const binaryLink = await observeLinkCountChange(binaryPath, () => callTool('read_file', {path: binaryPath}));
+const deniedBinaryText = JSON.stringify(binaryLink.result);
+assert(binaryLink.observed && binaryLink.result.isError === true &&
+       deniedBinaryText.includes('HERMES_BINARY_READ_DENIED') &&
+       !deniedBinaryText.includes(binaryBytes.toString('base64')), 'MCP_BINARY_LINK_CHANGE_REFUSED');
 const textRead = await callTool('read_file', {path: '/workspace/allowed.txt'});
 assert(textRead.isError !== true && textRead.content.some(item => item.text?.includes('approved-workspace-data')),
        'MCP_TEXT_READ_UNCHANGED');
-const mixedRead = await callTool('read_multiple_files', {paths: ['/workspace/allowed.txt', binaryPath]});
+const mixedRead = await callTool('read_multiple_files', {paths: ['/workspace/allowed.txt', binaryPath, '/workspace/h454-missing-binary-peer']});
 const mixedText = mixedRead.content.map(item => item.text || '').join('\n');
 assert(mixedRead.isError === true && mixedText.includes('approved-workspace-data') &&
-       mixedText.includes(`${binaryPath}: Error - Cannot read binary file as text:`),
-       'MCP_MIXED_READ_REPORTS_BINARY_ERROR');
+       mixedText.includes('metadataVersion') && mixedText.includes('/workspace/h454-missing-binary-peer: Error - '),
+       'MCP_MIXED_READ_PRESERVES_BINARY_AND_REPORTS_ERROR');
+const largeBatch = await callTool('read_multiple_files', {paths:Array(33).fill(binaryPath)});
+assert(largeBatch.isError === true && largeBatch.content.some(item =>
+  item.text?.includes('HERMES_FILE_BATCH_TOO_LARGE')), 'MCP_MULTIPLE_LARGE_BATCH_REFUSED');
 const cleanRead = await callTool('read_multiple_files', {paths: ['/workspace/allowed.txt']});
 assert(cleanRead.isError !== true && cleanRead.content.some(item => item.text?.includes('approved-workspace-data')),
        'MCP_MULTIPLE_TEXT_READ_UNCHANGED');
@@ -192,6 +230,39 @@ assert(firstResult.isError !== true && fs.readFileSync(racePath, 'utf8') === 'A-
   !fs.existsSync('/workspace/blocked.txt') && !fs.existsSync('/workspace/blocked-move.txt') &&
   !fs.existsSync('/workspace/blocked-dir') && !fs.existsSync('/workspace/blocked.pdf'),
   'MCP_MUTATION_FIRST_WRITE_PRESERVED');
+
+const stalePath = '/workspace/edit-source-changed.txt';
+for (const observed of ['writer\n', null]) {
+  fs.writeFileSync(stalePath, 'before\n');
+  let mutated = false;
+  let result;
+  try {
+    fsPromises.readFile = async (...args) => {
+      const original = await originalReadFile(...args);
+      if (!mutated && args[0] === stalePath && args[1]?.signal) {
+        mutated = true;
+        if (observed === null) fs.unlinkSync(stalePath);
+        else fs.writeFileSync(stalePath, observed);
+      }
+      return original;
+    };
+    result = await callTool('edit_block', {file_path: stalePath, old_string: 'before', new_string: 'edit'});
+  } finally {
+    fsPromises.readFile = originalReadFile;
+  }
+  assert(mutated && result.isError === true && JSON.stringify(result).includes('HERMES_TEXT_EDIT_SOURCE_CHANGED'),
+    'MCP_EDIT_CHANGED_SOURCE_REFUSED');
+  assert(observed === null ? !fs.existsSync(stalePath) : fs.readFileSync(stalePath, 'utf8') === observed,
+    'MCP_EDIT_CONCURRENT_CHANGE_PRESERVED');
+}
+
+fs.writeFileSync(stalePath, 'before\n');
+const editLink = await observeLinkCountChange(stalePath,
+  () => callTool('edit_block', {file_path: stalePath, old_string: 'before', new_string: 'edit'}));
+assert(editLink.observed && editLink.result.isError === true &&
+       JSON.stringify(editLink.result).includes('HERMES_TEXT_EDIT_SOURCE_CHANGED') &&
+       fs.readFileSync(stalePath, 'utf8') === 'before\n', 'MCP_EDIT_LINK_CHANGE_REFUSED');
+
 const invalidEdit = await callTool('edit_block', {});
 const afterError = await callTool('write_file', {path:'/workspace/unlocked.txt', content:'ok', mode:'rewrite'});
 assert(invalidEdit.isError === true && afterError.isError !== true &&
@@ -361,13 +432,27 @@ writeFileSync('${childPidFile}',String(child.pid),{flag:'wx'});
 setInterval(()=>{},1000);`);
 const pidFrom = result => Number(result.content.map(item => item.text || '').join('\n').match(/Process started with PID (\d+)/)?.[1]);
 const running = pid => {
-  try { return !/^\d+ \(.*\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); }
+  // A task can briefly remain visible as X (dead) after Z (zombie).
+  try { return !/^\d+ \(.*\) [ZXx] /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT' || error.code === 'ESRCH') return false; throw error; }
 };
 const readFileSync = fs.readFileSync;
 try {
-  fs.readFileSync = () => { throw Object.assign(new Error('process vanished'), {code:'ESRCH'}); };
-  assert(!running(2147483600), 'MCP_PROCESS_VANISHED_DURING_STAT');
+  for (const code of ['ESRCH', 'ENOENT']) {
+    fs.readFileSync = () => { throw Object.assign(new Error('process vanished'), {code}); };
+    assert(!running(2147483600), 'MCP_PROCESS_VANISHED_DURING_STAT_' + code);
+  }
+  for (const state of ['Z', 'X', 'x', 'R', 'S', 'D', 'T', 't', 'I', 'Q']) {
+    fs.readFileSync = () => `123 (fixture ) name) ${state} 1 2 3`;
+    assert(running(123) === !['Z', 'X', 'x'].includes(state), 'MCP_PROCESS_STATE_' + state);
+  }
+  const deadTransition = ['Z', 'X'];
+  fs.readFileSync = () => `123 (fixture) ${deadTransition.shift()} 1 2 3`;
+  assert(!running(123) && !running(123), 'MCP_ZOMBIE_TO_DEAD_REMAINS_TERMINATED');
+  fs.readFileSync = () => { throw Object.assign(new Error('access denied'), {code:'EACCES'}); };
+  let denied = false;
+  try { running(123); } catch (error) { denied = error.code === 'EACCES'; }
+  assert(denied, 'MCP_PROCESS_STAT_ACCESS_FAILURE_PROPAGATES');
 } finally { fs.readFileSync = readFileSync; }
 const usesSupervisor = fs.existsSync('/usr/bin/python3') ||
   (process.arch === 'x64' && fs.existsSync('/usr/bin/perl'));
@@ -444,9 +529,17 @@ setInterval(()=>{},1000);`);
     for (let i=0; i<60 && !fs.existsSync(escapedFile); i++) await pause(50);
     escaped = Number(fs.readFileSync(escapedFile, 'utf8'));
     if (!Number.isSafeInteger(escaped) || escaped <= 1 || !running(escaped)) throw Error('ESCAPED_CHILD_START');
+    const sessionTracked = terminalManager.sessions.has(session);
+    const supervisorAlive = running(session);
     const result = await callTool('force_terminate', {pid:session});
     if (usesSupervisor) {
       for (let i=0; i<60 && running(escaped); i++) await pause(50);
+      if (result.isError === true || running(escaped)) {
+        console.error('MCP_DETACHED_TERMINATION_DIAGNOSTIC=' + JSON.stringify({
+          sessionTracked, supervisorAlive, terminationError: result.isError === true,
+          escapedAlive: running(escaped), sessionStillTracked: terminalManager.sessions.has(session),
+        }));
+      }
       assert(result.isError !== true && !running(escaped), 'MCP_TERMINATE_DETACHED_CHILD_WITH_SUPERVISOR');
     } else {
       await pause(200);
@@ -548,6 +641,29 @@ try {
       partial?'MCP_SEARCH_PARTIAL_TIMEOUT_ERROR':'MCP_SEARCH_EMPTY_TIMEOUT_ERROR');
     if (partial) assert(searchText(result).includes('partial-marker') &&
       searchText(result).includes('INCOMPLETE'), 'MCP_SEARCH_TIMEOUT_RETAINS_PARTIAL_RESULTS');
+  }
+  let ownedSearch, closed;
+  try {
+    childProcess.spawn = (_binary,_args,options) => {
+      ownedSearch=originalSpawn(process.execPath,['-e','setInterval(()=>{},1000);'],options);
+      closed=new Promise(resolve=>ownedSearch.once('close',resolve));
+      return ownedSearch;
+    };
+    syncBuiltinESMExports();
+    const started=await callTool('start_search',{...searchArgs,timeout_ms:10000});
+    const id=searchText(started).match(/session: (\S+)/)?.[1];
+    if (!id || started.isError || !ownedSearch) throw Error('MCP_SEARCH_CANCEL_START_FAILED');
+    assert(true, 'MCP_SEARCH_CANCEL_STARTED');
+    const stopped=await callTool('stop_search',{sessionId:id});
+    assert(stopped.isError !== true && searchText(stopped).includes('Termination requested'),
+      'MCP_SEARCH_CANCEL_REQUESTED');
+    await Promise.race([closed,pause(5000).then(()=>{throw Error('MCP_SEARCH_CANCEL_EXIT_TIMEOUT')})]);
+    const after=await callTool('get_more_search_results',{sessionId:id,offset:0,length:10});
+    assert(after.isError === true && !searchText(after).includes('✅ Search completed.') &&
+      /HERMES_SEARCH_CANCELLED|INCOMPLETE/.test(searchText(after)), 'MCP_SEARCH_CANCEL_INCOMPLETE');
+  } finally {
+    if (ownedSearch && ownedSearch.exitCode === null && ownedSearch.signalCode === null)
+      ownedSearch.kill('SIGKILL');
   }
 } finally {
   childProcess.spawn = originalSpawn;

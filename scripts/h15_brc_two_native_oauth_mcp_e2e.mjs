@@ -125,8 +125,9 @@ const tools = new Set(t.tools.map((x) => x.name));
 must(tools.has('read_file') && tools.has('write_file') &&
      tools.has('start_process') && tools.has('list_devices'),
      'TWO_NATIVE_MCP_REAL_FILE_AND_PROCESS_TOOLS');
-must(!tools.has('get_config') && !tools.has('send_file_transfer') &&
-     !tools.has('set_config_value') && !tools.has('get_recent_tool_calls'),
+must(tools.has('get_config') && !tools.has('hermes_inspect_personal_config') && !tools.has('hermes_configure_personal_session') && !tools.has('hermes_configure_personal_idle_timeout') && !tools.has('hermes_configure_personal_result_limit') &&
+     !tools.has('send_file_transfer') && tools.has('set_config_value') && tools.has('shutdown') &&
+     tools.has('review_device_call') && tools.has('get_recent_tool_calls'),
      'TWO_NATIVE_MCP_RESTRICTED_TOOLSET');
 const call = (name, args) => rpc('tools/call', { name, arguments: args });
 
@@ -142,11 +143,11 @@ must(workspaceList.isError !== true && workspaceCatalog.status === 'catalog' &&
        w.deviceId === 'ci-native-one' && w.device_status === 'online'),
      'H15_OWNER_SCOPED_WORKSPACE_CATALOG_OVER_OAUTH_MCP');
 for (const [alias, expected] of [
-  ['YFC', 'your-fitness-coach'],
-  ['toolkit', 'ai-development-toolkit'],
-  ['second brain', 'second-brain'],
-  ['hermes', 'hermes'],
-  ['fh', 'financial-horizon'],
+  ['YFC-sandbox', 'your-fitness-coach'],
+  ['toolkit-sandbox', 'ai-development-toolkit'],
+  ['second brain-sandbox', 'second-brain'],
+  ['hermes-sandbox', 'hermes'],
+  ['fh-sandbox', 'financial-horizon'],
 ]) {
   const result = await call('resolve_workspace', { project: alias });
   const resolved = JSON.parse(result.content?.[0]?.text ?? '{}');
@@ -156,6 +157,9 @@ for (const [alias, expected] of [
        resolved.verification_required_before_write === true,
        'H15_OAUTH_MCP_RESOLVE_' + expected.toUpperCase().replaceAll('-', '_'));
 }
+const noOriginal = await call('resolve_workspace', {project:'fh'});
+must(noOriginal.isError === true && JSON.parse(noOriginal.content?.[0]?.text ?? '{}').reason ===
+     'personal_device_unavailable_use_explicit_sandbox', 'H15_NO_SILENT_SANDBOX_FALLBACK');
 for (const args of [
   { project: '../../host-private' },
   { project: 'YFC', deviceId: 'ci-native-two' },
@@ -202,6 +206,35 @@ must(readBack.isError !== true &&
      JSON.stringify(readBack).includes('owner-approved-ephemeral-mcp-file'),
      'TWO_NATIVE_WRITTEN_FILE_READ_BACK');
 
+// Relay-owned history exposes only bounded metadata, not agent history or file contents.
+const history = await call('get_recent_tool_calls', {});
+const historyBody = JSON.parse(history.content?.[0]?.text ?? '{}');
+must(history.isError !== true && historyBody.status === 'ok' && Array.isArray(historyBody.entries) &&
+     !JSON.stringify(historyBody).includes('owner-approved-ephemeral-mcp-file') &&
+     historyBody.entries.every(row => !('args_hash' in row) && !('client' in row)),
+     'TWO_NATIVE_RELAY_HISTORY_REDACTED');
+
+// Actual OAuth MCP -> relay -> real sandbox agent, with one reserved ID and no replay.
+const prepared = await call('prepare_remote_tool_call', {deviceId:'ci-native-one'});
+const operation = JSON.parse(prepared.content?.[0]?.text ?? '{}');
+must(prepared.isError !== true && operation.state === 'waiting', 'TWO_NATIVE_OPERATION_PREPARED');
+const startArgs = {operationId:operation.operationId,tool:'read_file',arguments:{path:'/workspace/identity.txt'}};
+const started = await call('start_remote_tool_call', startArgs);
+must(started.isError !== true, 'TWO_NATIVE_OPERATION_STARTED');
+let completed;
+for (let attempt=0; attempt<30; attempt++) {
+  const result = await call('get_tool_result', {operationId:operation.operationId});
+  const body = JSON.parse(result.content?.[0]?.text ?? '{}');
+  if (body.state !== 'running' && body.state !== 'waiting') { completed=body; break; }
+  await new Promise(resolve => setTimeout(resolve,100));
+}
+must(completed?.state === 'success' && completed.result_available === true &&
+     JSON.stringify(completed.result).includes('real-ci-agent-one'), 'TWO_NATIVE_OPERATION_RESULT');
+const duplicateOperation = await call('start_remote_tool_call', startArgs);
+must(duplicateOperation.isError === true &&
+     JSON.parse(duplicateOperation.content?.[0]?.text ?? '{}').reason === 'operation_already_started_or_finished_do_not_retry',
+     'TWO_NATIVE_OPERATION_NO_REPLAY');
+
 const deniedPath = await call('write_file', {
   deviceId: 'ci-native-two', path: '/opt/brc/package.json',
   content: 'unauthorized', mode: 'rewrite',
@@ -225,12 +258,44 @@ must(disallowed.isError === true, 'TWO_NATIVE_DIRECT_CONFIG_ACCESS_DENIED');
 
 // The synthetic admin can pause exactly one device while the other
 // remains available. Validate through the same MCP HTTP client.
+async function reviewDisconnect(expectedApproval, expectedGrant) {
+  const reply=await call('review_device_call',{operation:'shutdown',deviceId:'ci-native-two'});
+  const body=JSON.parse(reply.content?.[0]?.text ?? '{}');
+  must(reply.isError !== true && body.status==='ok' && body.operation==='shutdown' &&
+       body.deviceId==='ci-native-two' && body.scope==='new_remote_calls_to_this_device' &&
+       body.approval===expectedApproval && body.grant_state===expectedGrant && body.changed_by_tool===false,
+       'TWO_NATIVE_DEVICE_REVIEW_GRANT_MISMATCH');
+}
+await reviewDisconnect('owner_pause_required','active');
+const claimedApproval=await call('review_device_call',{operation:'shutdown',deviceId:'ci-native-two',approved:true});
+must(claimedApproval.isError === true, 'TWO_NATIVE_DEVICE_REVIEW_REFUSES_CLAIMED_APPROVAL');
+const shutdownBefore = await call('shutdown', {deviceId:'ci-native-two'});
+const beforeBody = JSON.parse(shutdownBefore.content?.[0]?.text ?? '{}');
+must(shutdownBefore.isError === true && beforeBody.status === 'owner_action_required' &&
+     beforeBody.changed_by_tool === false && beforeBody.approval === 'not_observed',
+     'TWO_NATIVE_SHUTDOWN_REQUIRES_OWNER_ACTION');
 const paused = await fetch(base + '/admin/device', {
   method: 'POST', redirect: 'manual',
   headers: { cookie, origin: base, 'content-type': 'application/x-www-form-urlencoded' },
   body: form({ device_id: 'ci-native-two', action: 'pause' }),
 });
 must(paused.status === 302, 'TWO_NATIVE_OWNER_PAUSE_APPLIED');
+await reviewDisconnect('paused_grant_observed','paused');
+let shutdownAfter,afterBody;
+const disconnectDeadline=Date.now()+10000;
+do {
+  shutdownAfter=await call('shutdown',{deviceId:'ci-native-two'});
+  afterBody=JSON.parse(shutdownAfter.content?.[0]?.text ?? '{}');
+  if (afterBody.status==='access_disabled') break;
+  must(shutdownAfter.isError === true && afterBody.status==='disconnect_unconfirmed',
+    'TWO_NATIVE_SHUTDOWN_UNEXPECTED_STATE');
+  await new Promise(resolve=>setTimeout(resolve,100));
+} while (Date.now()<disconnectDeadline);
+must(shutdownAfter.isError !== true && afterBody.status === 'access_disabled' &&
+     afterBody.grant_state === 'paused' && afterBody.changed_by_tool === false &&
+     ['no_live_socket_observed','socket_closed_observed'].includes(afterBody.transport) &&
+     afterBody.host_power === 'unchanged' && afterBody.in_flight_calls === 'may_continue',
+     'TWO_NATIVE_SHUTDOWN_OWNER_PAUSE_OBSERVED');
 const pauseResult = await call('read_file', {
   deviceId: 'ci-native-two', path: '/workspace/identity.txt',
 });
@@ -242,10 +307,32 @@ must(unaffected.isError !== true && JSON.stringify(unaffected).includes('real-ci
      'TWO_NATIVE_OTHER_DEVICE_UNAFFECTED');
 
 // Pausing the unrelated VPS agent must not alter the selected Windows workspace.
-const stillOnline = await call('resolve_workspace', { project: 'YFC' });
+const stillOnline = await call('resolve_workspace', { project: 'YFC-sandbox' });
 must(stillOnline.isError !== true &&
      JSON.parse(stillOnline.content?.[0]?.text ?? '{}').deviceId === 'ci-native-one',
      'H15_OWNER_WORKSPACE_UNRELATED_DEVICE_PAUSE_UNAFFECTED');
+const resumed = await fetch(base + '/admin/device', {
+  method:'POST', redirect:'manual',
+  headers:{cookie,origin:base,'content-type':'application/x-www-form-urlencoded'},
+  body:form({device_id:'ci-native-two',action:'resume'}),
+});
+must(resumed.status === 302, 'TWO_NATIVE_OWNER_RESUME_APPLIED');
+await reviewDisconnect('owner_pause_required','active');
+let returned=false;
+const reconnectDeadline=Date.now()+15000;
+do {
+  const devices=JSON.parse((await call('list_devices',{})).content?.[0]?.text ?? '{}').devices ?? [];
+  returned=devices.some(device=>device.deviceId==='ci-native-two' && device.online===true);
+  if (!returned) await new Promise(resolve=>setTimeout(resolve,200));
+} while (!returned && Date.now()<reconnectDeadline);
+must(returned,'TWO_NATIVE_DEVICE_RECONNECT_AFTER_RESUME');
+const resumedRead = await call('read_file',{deviceId:'ci-native-two',path:'/workspace/identity.txt'});
+must(resumedRead.isError !== true && JSON.stringify(resumedRead).includes('real-ci-agent-two'),
+     'TWO_NATIVE_DEVICE_RECOVERED_AFTER_RESUME');
+const shutdownResumed = await call('shutdown',{deviceId:'ci-native-two'});
+must(shutdownResumed.isError === true &&
+     JSON.parse(shutdownResumed.content?.[0]?.text ?? '{}').status === 'owner_action_required',
+     'TWO_NATIVE_SHUTDOWN_STATE_RECHECKED_AFTER_RESUME');
 
 const malformedToken = await fetch(base + '/mcp', {
   method: 'POST',
@@ -260,7 +347,7 @@ const pauseWindows = await fetch(base + '/admin/device', {
   body: form({ device_id: 'ci-native-one', action: 'pause' }),
 });
 must(pauseWindows.status === 302, 'H15_WORKSPACE_DEVICE_OWNER_PAUSE_APPLIED');
-const stoppedWorkspace = await call('resolve_workspace', { project: 'YFC' });
+const stoppedWorkspace = await call('resolve_workspace', { project: 'YFC-sandbox' });
 must(stoppedWorkspace.isError === true &&
      JSON.parse(stoppedWorkspace.content?.[0]?.text ?? '{}').reason === 'owner_device_unavailable',
      'H15_WORKSPACE_PAUSED_OWNER_DEVICE_REFUSED');

@@ -94,9 +94,29 @@ try {
   const heartbeat = hub.call('dev-a', 'read_file', { path: 'fourth' });
   hub.get('dev-a').lastSeen = Date.now() - 60000;
   hub.tick();
+  assert.ok(hub.get('dev-a'), 'bounded pending call must survive a delayed application heartbeat');
+  hub.get('dev-a').lastSeen = Date.now() - 171000;
+  hub.tick();
   await assert.rejects(heartbeat, /DEVICE_HEARTBEAT_EXPIRED/);
   assert.equal(hub.get('dev-a'), undefined);
   console.log('EXPIRED_HEARTBEAT_PENDING=REJECTED');
+
+  let grantActive = true;
+  const revoked = new Socket();
+  hub.attach(revoked, 'owner-a', 'dev-a', () => grantActive);
+  revoked.recv(hello('dev-a'));
+  const revokedCall = hub.call('dev-a', 'read_file', {path:'fifth'});
+  const revokedId = revoked.lastCall().id;
+  grantActive = false;
+  revoked.recv({type:'result',id:revokedId,result:okText('late-after-revocation')});
+  await assert.rejects(revokedCall,/DEVICE_DISCONNECTED/);
+  assert.equal(hub.get('dev-a'),undefined);
+  const refusedHello = new Socket();
+  hub.attach(refusedHello,'owner-a','dev-a',()=>false);
+  refusedHello.recv(hello('dev-a'));
+  assert.equal(refusedHello.closed?.code,4401);
+  assert.equal(hub.get('dev-a'),undefined);
+  console.log('REVOKED_GRANT_RESULT_AND_HELLO=REFUSED');
 
   console.log('HERMES_BRC_RECONNECT_SOCKET_BINDING_E2E=PASS');
 } finally {

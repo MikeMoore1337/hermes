@@ -518,3 +518,15 @@ Source or CI success does not install an image. This variant does not resolve
 the localhost listener race, authenticate the relay, prove login/reboot or
 guarantee process-tree cleanup. Production image activation still requires a
 reviewed plan, fresh preflight, preserved rollback and separate owner approval.
+
+### Personal device process termination contract
+
+The source implementation distinguishes `kill_process` (a host PID, subject
+to the operating-system permissions of the personal-device account) from
+`force_terminate` (a managed terminal session). Host termination is refused
+for a PID previously reported as a terminal session in the same worker, or if
+that session history cannot be determined. On Linux it requires pidfd support;
+on Windows it uses a process handle. Both wait for the selected process to
+exit, and neither changes account privileges. A PID can still be reused between
+the caller observing it and issuing the request. Source availability does not
+prove that any deployed device runs this version.
