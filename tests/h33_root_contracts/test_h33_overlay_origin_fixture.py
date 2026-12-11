@@ -9,6 +9,7 @@ import ctypes
 import errno
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 
@@ -74,6 +75,13 @@ class OverlayOriginFixture(unittest.TestCase):
                 unmount()
                 mounted = False
 
+                status, error = mount(lower_a)
+                self.assertEqual(status, 0, f"same-lower remount failed: errno={error}")
+                mounted = True
+                self.assertEqual((merged / "payload").read_bytes(), b"synthetic-image-content\n")
+                unmount()
+                mounted = False
+
                 status, error = mount(lower_b)
                 if status == 0:
                     mounted = True
@@ -104,6 +112,7 @@ class OverlayOriginFixture(unittest.TestCase):
                                    (lower_b, b"synthetic-different")):
                 (lower / "shared").mkdir()
                 (lower / "shared" / "payload").write_bytes(content)
+                (lower / "shared" / "payload").chmod(0o640)
 
             def mount(lower):
                 options = (f"lowerdir={lower},upperdir={upper},workdir={work},"
@@ -134,6 +143,15 @@ class OverlayOriginFixture(unittest.TestCase):
                 self.assertEqual((merged / "renamed" / "payload").read_bytes(),
                                  b"synthetic-original")
                 self.assertTrue(os.getxattr(upper / "renamed", "trusted.overlay.redirect"))
+                unmount()
+                mounted = False
+
+                status, error = mount(lower_a)
+                self.assertEqual(status, 0, f"same-lower remount failed: errno={error}")
+                mounted = True
+                restored = merged / "renamed" / "payload"
+                self.assertEqual(restored.read_bytes(), b"synthetic-original")
+                self.assertEqual(stat.S_IMODE(restored.stat().st_mode), 0o640)
                 unmount()
                 mounted = False
 
