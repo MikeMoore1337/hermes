@@ -282,6 +282,18 @@ if "unittest" in sys.argv:
         self.assertEqual((backup / "scripts" / target.name).read_bytes(), disabled)
         self.assertEqual((backup / protected[1]).read_bytes(), expected[protected[1]])
 
+        replay = self.deploy(sha=first_sha, data=first_data, digest=first_digest)
+        self.assertNotEqual(replay.returncode, 0)
+        self.assertIn(b"release path already exists", replay.stderr)
+        self.assertEqual(self.state.read_text().strip(), fixed_sha)
+        self.assertEqual((self.base / "ops_watch" /
+                          "forward-recovery-fixture.txt").read_text(), "recovered\n")
+        self.assertEqual((self.ui / "current").resolve(),
+                         self.ui / "releases" / ("main-" + fixed_sha))
+        for name in protected[:2]:
+            self.assertEqual((self.base / name).read_bytes(), expected[name])
+        self._assert_owner_disabled(target)
+
         calls = [json.loads(line) for line in
                  (self.dir / "systemctl-calls.jsonl").read_text().splitlines()]
         changed_units = [args for args in calls if args and args[0] in
@@ -291,14 +303,6 @@ if "unittest" in sys.argv:
             ["restart", "hermes-control-center.service"],
             ["restart", "hermes-control-center.service"],
         ])
-
-        replay = self.deploy(sha=first_sha, data=first_data, digest=first_digest)
-        self.assertNotEqual(replay.returncode, 0)
-        self.assertIn(b"release path already exists", replay.stderr)
-        self.assertEqual(self.state.read_text().strip(), fixed_sha)
-        self.assertEqual((self.base / "ops_watch" /
-                          "forward-recovery-fixture.txt").read_text(), "recovered\n")
-        self._assert_owner_disabled(target)
 
     def test_owner_disabled_gc_survives_successful_source_update(self):
         old = SYNTHETIC_GC_DISABLED
