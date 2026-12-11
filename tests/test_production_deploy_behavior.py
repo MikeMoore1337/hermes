@@ -215,6 +215,85 @@ if "unittest" in sys.argv:
         self.assertEqual(backup_target.read_bytes(), old)
         self._assert_owner_disabled(backup_target)
 
+    def _deploy_with_owner_disabled(self):
+        target = self._seed_gc(SYNTHETIC_GC_DISABLED)
+        self._allow_synthetic_owner_disabled(SYNTHETIC_GC_DISABLED)
+        first = self.deploy()
+        self.assertEqual(first.returncode, 0, first.stderr.decode())
+        return target
+
+    def _rewrite_gc_receipt(self, replacement):
+        release = self.base / "releases" / ("main-" + self.sha)
+        receipt = release / ".deployment-receipt.txt"
+        release.chmod(0o755)
+        receipt.chmod(0o644)
+        content = receipt.read_text()
+        self.assertEqual(content.count("GC_MODE="), 1)
+        receipt.write_text(content.replace("GC_MODE=owner_disabled_pinned\n", replacement))
+        receipt.chmod(0o444)
+        release.chmod(0o555)
+
+    def test_idempotent_owner_disabled_gc_is_verified_before_success(self):
+        target = self._deploy_with_owner_disabled()
+        result = self.deploy(data=b"")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(("ALREADY_DEPLOYED=" + self.sha).encode(), result.stdout)
+        self._assert_owner_disabled(target)
+        self.assertEqual((self.dir / "restart-count").read_text(), "1")
+
+    def test_idempotent_deploy_refuses_reenabled_gc_even_if_source_matches(self):
+        target = self._deploy_with_owner_disabled()
+        target.write_text("candidate-gc\n")
+        result = self.deploy(data=b"")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"GC receipt mode mismatch", result.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", result.stdout)
+        self.assertEqual(target.read_text(), "candidate-gc\n")
+        self.assertEqual(self.state.read_text().strip(), self.sha)
+        self.assertEqual((self.dir / "restart-count").read_text(), "1")
+
+    def test_idempotent_deploy_refuses_missing_or_unknown_gc(self):
+        target = self._deploy_with_owner_disabled()
+        target.unlink()
+        missing = self.deploy(data=b"")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(b"installed GC module unavailable", missing.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", missing.stdout)
+        target.write_text("unknown local GC\n")
+        unknown = self.deploy(data=b"")
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn(b"unrecognized GC drift", unknown.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", unknown.stdout)
+
+    def test_idempotent_deploy_refuses_ambiguous_gc_receipt(self):
+        self._deploy_with_owner_disabled()
+        self._rewrite_gc_receipt("GC_MODE=owner_disabled_pinned\nGC_MODE=source\n")
+        result = self.deploy(data=b"")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"ambiguous GC receipt mode", result.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", result.stdout)
+
+    def test_idempotent_legacy_receipt_requires_known_disabled_gc(self):
+        target = self._deploy_with_owner_disabled()
+        self._rewrite_gc_receipt("")
+        result = self.deploy(data=b"")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(b"ALREADY_DEPLOYED", result.stdout)
+        self._assert_owner_disabled(target)
+        target.write_text("candidate-gc\n")
+        unverified = self.deploy(data=b"")
+        self.assertNotEqual(unverified.returncode, 0)
+        self.assertIn(b"legacy GC mode unverified", unverified.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", unverified.stdout)
+
+    def test_idempotent_gc_file_must_not_be_group_writable(self):
+        target = self._deploy_with_owner_disabled()
+        target.chmod(0o666)
+        result = self.deploy(data=b"")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"unsafe GC permissions", result.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", result.stdout)
+
     def test_owner_disabled_gc_survives_failed_update_rollback(self):
         old = SYNTHETIC_GC_DISABLED
         target = self._seed_gc(old)
