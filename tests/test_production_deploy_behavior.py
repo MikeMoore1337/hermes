@@ -247,6 +247,31 @@ if "unittest" in sys.argv:
         self.assertEqual((self.base / "ops_watch" /
                           "forward-recovery-fixture.txt").read_text(), "degraded\n")
         self._assert_owner_disabled(target)
+        first_release = self.base / "releases" / ("main-" + first_sha)
+        first_receipt = (first_release / ".deployment-receipt.txt").read_bytes()
+
+        symptom.write_text("candidate\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "--",
+                        "ops_watch/forward-recovery-fixture.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "failed forward candidate"],
+                       check=True)
+        failed_sha, failed_data, failed_digest = snapshot()
+        failed = self.deploy(http="ERR", sha=failed_sha, data=failed_data,
+                             digest=failed_digest)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(b"health readiness timed out", failed.stderr)
+        self.assertEqual(self.state.read_text().strip(), first_sha)
+        self.assertEqual((first_release / ".deployment-receipt.txt").read_bytes(),
+                         first_receipt)
+        self.assertFalse((self.base / "releases" / ("main-" + failed_sha)).exists())
+        self.assertEqual((self.ui / "current").resolve(),
+                         self.ui / "releases" / ("main-" + first_sha))
+        self.assertEqual((self.base / "ops_watch" /
+                          "forward-recovery-fixture.txt").read_text(), "degraded\n")
+        for name in protected[:2]:
+            self.assertEqual((self.base / name).read_bytes(), expected[name])
+        self.assertEqual((first_release / protected[2]).read_bytes(), expected[protected[2]])
+        self._assert_owner_disabled(target)
 
         symptom.write_text("recovered\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(repo), "add", "--",
@@ -300,6 +325,8 @@ if "unittest" in sys.argv:
                          {"start", "stop", "restart", "reload", "enable", "disable",
                           "mask", "unmask", "daemon-reload", "reset-failed"}]
         self.assertEqual(changed_units, [
+            ["restart", "hermes-control-center.service"],
+            ["restart", "hermes-control-center.service"],
             ["restart", "hermes-control-center.service"],
             ["restart", "hermes-control-center.service"],
         ])
