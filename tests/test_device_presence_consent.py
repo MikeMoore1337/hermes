@@ -58,9 +58,23 @@ class DevicePresenceConsentTests(unittest.TestCase):
             self.assertEqual(self.statuses(), {"unknown"})
             connect.assert_not_called()
 
-    def test_parent_and_marker_owner_must_match_trusted_uid(self):
+    def test_parent_owner_must_match_trusted_uid(self):
         with patch.object(alerts, "TRUSTED_CONSENT_UID", -1):
             self.assertEqual(self.statuses(), {"unknown"})
+
+    def test_marker_owner_must_match_trusted_uid(self):
+        actual_fstat = os.fstat
+
+        def foreign_file_owner(fd):
+            info = actual_fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=-1)
+            return info
+
+        with patch.object(alerts.os, "fstat", side_effect=foreign_file_owner), \
+             patch.object(alerts.sqlite3, "connect") as connect:
+            self.assertEqual(self.statuses(), {"unknown"})
+            connect.assert_not_called()
 
     def test_shared_or_linked_marker_is_not_owner_consent(self):
         self.gate.chmod(0o644)
