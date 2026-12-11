@@ -20,7 +20,7 @@ no retries, no paid fallback. Подробнее: [актуальная приё
 
 ```bash
 cat /var/lib/hermes-main-deploy/last-success.sha
-systemctl show hermes-h01-ops-agent.timer -p ActiveState -p UnitFileState -p LastTriggerUSec
+systemctl show hermes-h01-ops-agent.timer -p ActiveState -p SubState -p UnitFileState -p LastTriggerUSec -p NextElapseUSecRealtime
 systemctl show hermes-h01-ops-agent.service -p ActiveState -p Result -p ExecMainStatus
 systemctl is-active hermes-cloudflare-network-guard.service hermes-cloudflare-proxy.service hermes-control-center.service hermes-ops-watch.timer
 systemctl is-enabled hermes-agent-sandbox.service
@@ -30,11 +30,16 @@ systemctl list-timers --all hermes-h01-ops-agent.timer --no-pager
 
 `Type=oneshot` с `inactive/success` после успешного вызова - нормально.
 `failed/start-limit-hit` - **не нормально** и не означает, что модель вызывалась.
-17.10.2026 это состояние реально наблюдалось в 20:33:47 MSK после
-трёх стартов внутри часа. В исходниках H-01 timer скорректирован на
-`OnActiveSec=35min` и `OnUnitInactiveSec=35min` при неизменном
-`StartLimitBurst=2/3600s`. Поставленный source/release snapshot сам
-не заменяет уже установленный `/etc/systemd/system/hermes-h01-ops-agent.timer`.
+17.10.2026 это состояние наблюдалось после трёх стартов внутри часа при двух
+относительных триггерах. 07.12.2026 на VPS обнаружен другой отказ. Таймер
+с единственным `OnUnitInactiveSec=35min` был `active/elapsed` без следующего
+срабатывания, поскольку у службы отсутствовала история запусков после старта
+системы. Новый unit задаёт календарные слоты UTC каждые 36 минут с задержкой
+до 4 минут. Даже при максимальной задержке между первым и третьим слотами
+остаётся 68 минут. Ограничение `StartLimitBurst=2/3600s` действует и при ручном
+запуске. Календарь назначает первый запуск после включения самостоятельно и
+пропускает слоты, прошедшие во время простоя. Release snapshot сам по себе
+не заменяет `/etc/systemd/system/hermes-h01-ops-agent.timer`.
 
 ### Остановка, восстановление и rollback (только оператором после проверки #33)
 
@@ -49,8 +54,10 @@ systemctl list-timers --all hermes-h01-ops-agent.timer --no-pager
   `releases/main-<sha>/deploy/hermes-h01-ops-agent.{service,timer}`,
   сравнить с текущими root-owned unit, проверить `systemd-analyze verify`,
   иметь backup и путь отката. Затем в отдельном разрешённом операторском
-  окне заменить **только** проверенные unit, `daemon-reload` и
-  `enable --now` таймер. Не пытаться применять через
+  окне заменить **только** проверенные unit, выполнить `daemon-reload` и
+  заново запустить таймер. Для уже включённого таймера `enable --now` не
+  заменяет `restart`. Проверить будущий `NextElapseUSecRealtime` и дать службе
+  запуститься по расписанию. Не пытаться применять через
   `deploy/install-h01-ops-agent.sh` поверх отличающихся unit: он
   преднамеренно вернёт `unit_conflict`.
 - **Rollback конфигурации H-01:** после утверждённой остановки таймера
