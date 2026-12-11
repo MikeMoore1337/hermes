@@ -18,7 +18,8 @@ import stat
 import subprocess
 
 DB = Path("/var/lib/hermes-device-fabric/devices.sqlite3")
-OPT_IN = Path("/var/lib/hermes-device-fabric/ops-watch-presence.json")
+OPT_IN = Path("/etc/hermes-device-fabric/ops-watch-presence.json")
+TRUSTED_CONSENT_UID = 0
 # Separate root-only TLS consent: clients may be offline while their cert expires.
 TLS_OPT_IN = Path("/etc/hermes-device-fabric/ops-watch-tls.json")
 CERT = Path("/var/lib/hermes-device-fabric/tls/cert.pem")
@@ -47,11 +48,74 @@ def _timestamp(value: object) -> datetime:
     return result.astimezone(UTC)
 
 
+def _presence_consent(marker: Path, at: datetime) -> tuple[str, datetime | None]:
+    """Read device consent only from a root-owned, private directory and file.
+
+    A service-writable directory cannot establish owner consent, even when the
+    marker itself is root-owned. The parent fd and O_NOFOLLOW keep the checked
+    directory and file tied to the bytes actually read.
+    """
+    if (os.name != "posix" or not hasattr(os, "O_NOFOLLOW") or
+            not hasattr(os, "O_DIRECTORY") or os.open not in os.supports_dir_fd):
+        return "unsafe", None
+    try:
+        directory_fd = os.open(marker.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            parent = os.fstat(directory_fd)
+            if (not stat.S_ISDIR(parent.st_mode) or
+                    parent.st_uid != TRUSTED_CONSENT_UID or
+                    stat.S_IMODE(parent.st_mode) != 0o700):
+                return "unsafe", None
+            try:
+                fd = os.open(marker.name, os.O_RDONLY | os.O_NOFOLLOW |
+                             getattr(os, "O_NONBLOCK", 0), dir_fd=directory_fd)
+            except FileNotFoundError:
+                return "absent", None
+            try:
+                before = os.fstat(fd)
+                if (not stat.S_ISREG(before.st_mode) or
+                        before.st_uid != TRUSTED_CONSENT_UID or
+                        before.st_nlink != 1 or
+                        stat.S_IMODE(before.st_mode) != 0o600 or
+                        not 0 < before.st_size <= 512):
+                    return "unsafe", None
+                raw = os.read(fd, 513)
+                after = os.fstat(fd)
+                def identity(info):
+                    return (info.st_dev, info.st_ino, info.st_uid, info.st_mode,
+                            info.st_nlink, info.st_size, info.st_mtime_ns,
+                            info.st_ctime_ns)
+                if identity(before) != identity(after) or len(raw) != before.st_size:
+                    return "unsafe", None
+            finally:
+                os.close(fd)
+        finally:
+            os.close(directory_fd)
+    except FileNotFoundError:
+        return "absent", None
+    except OSError:
+        return "unsafe", None
+
+    try:
+        settings = json.loads(raw.decode("utf-8"))
+        if (not isinstance(settings, dict) or set(settings) !=
+                {"schema", "devices", "enabled_at"} or
+                type(settings["schema"]) is not int or settings["schema"] != 1 or
+                settings["devices"] != list(DEVICES)):
+            return "unsafe", None
+        enabled_at = _timestamp(settings["enabled_at"])
+        if enabled_at > at + FUTURE:
+            return "unsafe", None
+        return "valid", enabled_at
+    except (ValueError, TypeError, KeyError, UnicodeError, OverflowError):
+        return "unsafe", None
+
+
 def _tls_only_consent(at: datetime) -> bool | None:
     """True for root-owned TLS-only consent, None if absent, False if unsafe.
 
     The independent marker must not grant enrollment/device monitoring rights.
-    The old device opt-in remains supported when this marker is absent.
+    Separately validated device consent can authorize TLS expiry when absent.
     """
     marker = TLS_OPT_IN
     try:
@@ -111,14 +175,10 @@ def certificate_status(cert: Path = CERT, opt_in: Path = OPT_IN, *,
         if independent is False:
             return "unknown"
         if independent is None:
-            if opt_in.is_symlink() or not opt_in.is_file():
+            status, _ = _presence_consent(opt_in, at)
+            if status == "absent":
                 return "not_configured"
-            if opt_in.stat().st_size > 512:
-                return "unknown"
-            gate = json.loads(opt_in.read_text(encoding="utf-8"))
-            if (not isinstance(gate, dict) or set(gate) !=
-                    {"schema", "devices", "enabled_at"} or
-                    gate["schema"] != 1 or gate["devices"] != list(DEVICES)):
+            if status != "valid":
                 return "unknown"
         # After an explicitly approved service migration, follow only the
         # root-managed "active" generation. Before migration retain the old
@@ -262,24 +322,13 @@ def observe(db: Path = DB, opt_in: Path = OPT_IN, *,
     """
     at = (now or datetime.now(UTC)).astimezone(UTC)
     default = {key: {"status": "not_configured"} for key in DEVICES}
-    try:
-        if opt_in.is_symlink() or not opt_in.is_file():
-            return default
-    except (PermissionError, OSError):
-        return {key: {"status": "unknown"} for key in DEVICES}
-
     unknown = {key: {"status": "unknown"} for key in DEVICES}
+    status, enabled_at = _presence_consent(opt_in, at)
+    if status == "absent":
+        return default
+    if status != "valid" or enabled_at is None:
+        return unknown
     try:
-        if opt_in.stat().st_size > 512 or opt_in.stat().st_size == 0:
-            return unknown
-        settings = json.loads(opt_in.read_text(encoding="utf-8"))
-        if (not isinstance(settings, dict) or set(settings) !=
-                {"schema", "devices", "enabled_at"} or settings["schema"] != 1 or
-                settings["devices"] != list(DEVICES)):
-            return unknown
-        enabled_at = _timestamp(settings["enabled_at"])
-        if enabled_at > at + FUTURE:
-            return unknown
         if db.is_symlink() or not db.is_file() or db.stat().st_size > 50_000_000:
             return unknown
         # Strictly read-only, using fixed identifiers; no tokens in SELECT/output.

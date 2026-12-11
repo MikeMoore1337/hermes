@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -57,6 +58,13 @@ def snapshot(fabric):
 
 
 class PresencePersistenceTests(unittest.TestCase):
+    def setUp(self):
+        if os.name != "posix":
+            self.skipTest("Owner consent requires POSIX file ownership and no-follow opens")
+        trusted_uid = patch("ops_watch.device_fabric_alerts.TRUSTED_CONSENT_UID", os.geteuid())
+        trusted_uid.start()
+        self.addCleanup(trusted_uid.stop)
+
     def test_explicit_opt_in_required_and_no_registry_created(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
@@ -112,7 +120,7 @@ class PresencePersistenceTests(unittest.TestCase):
             gate.unlink()
             gate.symlink_to(db)
             self.assertEqual({x["status"] for x in observe(db, gate, now=NOW).values()},
-                             {"not_configured"})
+                             {"unknown"})
 
     def test_untrusted_presence_shapes_rejected(self):
         s = snapshot({"linux-vps": {"status": "online"},
