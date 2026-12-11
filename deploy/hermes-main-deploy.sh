@@ -371,6 +371,18 @@ if systemctl is-active --quiet hermes-cloudflare-proxy.service; then
   /usr/bin/python3 "$base/scripts/ensure_cloudflare_egress.py" --check >/dev/null ||
     die "active agent proxy drifted during deploy"
 fi
+# A successful receipt must reflect the effective protection after the swap.
+verify_prior_gc_receipt_unchanged
+verify_gc_dir "$base/scripts"
+verify_gc_file "$gc_path"
+if [[ "$gc_mode" == owner_disabled_pinned ]]; then
+  [[ "$(gc_hash "$gc_path")" == "$owner_disabled_gc_sha256" ]] || die "GC changed after swap"
+else
+  verify_gc_dir "$release/scripts"
+  verify_gc_file "$release/scripts/h01_docker_gc_safe.py"
+  [[ "$(gc_hash "$gc_path")" == "$(gc_hash "$release/scripts/h01_docker_gc_safe.py")" ]] ||
+    die "GC changed after swap"
+fi
 printf 'SHA=%s\nARCHIVE_SHA256=%s\nPREVIOUS_UI=%s\nBACKUP=%s\nRESIDENT_ACTIVATED=no\nGC_MODE=%s\n' "$sha" "$digest" "$ui_old" "$backup" "$gc_mode" > "$release/.deployment-receipt.txt"
 chmod -R a-w "$release"
 printf '%s\n' "$sha" > "$work/last-success.sha"

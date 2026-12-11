@@ -122,6 +122,8 @@ if a == ["restart", "hermes-control-center.service"]:
     p = pathlib.Path(os.environ["MOCK_RESTART_COUNT"])
     n = int(p.read_text()) + 1 if p.exists() else 1
     p.write_text(str(n))
+    if n == 1 and os.environ.get("MOCK_GC_MUTATE"):
+        pathlib.Path(os.environ["MOCK_GC_MUTATE"]).write_bytes(b"candidate-gc" + bytes([10]))
     sys.exit(0)
 sys.exit(9)
 """)
@@ -153,13 +155,14 @@ if "unittest" in sys.argv:
         data = subprocess.check_output(["git", "-C", str(repo), "archive", "--format=tar.gz", sha])
         return sha, data
 
-    def deploy(self, http="200:ok", sha=None, digest=None, data=None, stop_at=0, command=None):
+    def deploy(self, http="200:ok", sha=None, digest=None, data=None, stop_at=0, command=None, mutate_gc=False):
         env = dict(os.environ, SSH_ORIGINAL_COMMAND=command or
                    ("deploy " + (sha or self.sha) + " " + (digest or self.digest)),
                    MOCK_HTTP=http, MOCK_HTTP_COUNT=str(self.dir / "curl-count"),
                    MOCK_SYSTEM_COUNT=str(self.dir / "system-count"),
                    MOCK_RESTART_COUNT=str(self.dir / "restart-count"),
                    MOCK_STOP_AT=str(stop_at), MOCK_CLOCK=str(self.clock),
+                   MOCK_GC_MUTATE=str(self.base / "scripts" / "h01_docker_gc_safe.py") if mutate_gc else "",
                    MOCK_SYSTEMD_ARGS=str(self.dir / "systemd-args.jsonl"))
         return subprocess.run(["bash", str(self.script)], input=self.data if data is None else data,
                               capture_output=True, env=env, timeout=30)
@@ -359,6 +362,17 @@ if "unittest" in sys.argv:
         self.assertEqual(self.state.read_text().strip(), "a" * 40)
         self.assertEqual(target.read_bytes(), old)
         self.assertFalse((self.base / "releases" / ("main-" + self.sha)).exists())
+
+    def test_owner_disabled_gc_changed_after_swap_causes_rollback(self):
+        old = SYNTHETIC_GC_DISABLED
+        target = self._seed_gc(old)
+        self._allow_synthetic_owner_disabled(old)
+        result = self.deploy(mutate_gc=True)
+        self.assertIn(b"GC changed after swap", result.stderr)
+        self.assertNotIn(b"PRODUCTION_DEPLOYED", result.stdout)
+        self.assert_rollback(result)
+        self.assertEqual(target.read_bytes(), old)
+        self._assert_owner_disabled(target)
 
     def test_owner_disabled_gc_survives_failed_update_rollback(self):
         old = SYNTHETIC_GC_DISABLED
