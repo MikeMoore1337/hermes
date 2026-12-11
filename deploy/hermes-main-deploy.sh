@@ -62,12 +62,126 @@ state=/var/lib/hermes-main-deploy/last-success.sha
 mkdir -p /var/lib/hermes-main-deploy "$base/releases" "$ui/releases"
 exec 9>/run/lock/hermes-main-deploy.lock
 flock -n 9 || die "another deploy is running"
+# Preserve the explicitly owner-disabled GC module across a source refresh.
+# Unrecognized local GC drift is a stop condition, not permission to re-enable it.
+gc_path="$base/scripts/h01_docker_gc_safe.py"
+owner_disabled_gc_sha256="5ed2c88ef6d0d6eec6f8a07c7628fdd7250b83bfba1edb061a1fa63c251c2fcb"
+gc_mode=source
+gc_before=""
+gc_present=no
+verify_gc_file() {
+  local file="$1" attrs owner links mode
+  [[ -f "$file" && ! -L "$file" ]] || die "unsafe GC file"
+  attrs=$(stat -c '%u:%h:%a' -- "$file") || die "GC stat failed"
+  IFS=: read -r owner links mode <<< "$attrs"
+  [[ "$owner" == "$EUID" && "$links" == 1 && "$mode" =~ ^[0-7]{3,4}$ ]] ||
+    die "unsafe GC ownership or links"
+  (( (8#$mode & 8#022) == 0 )) || die "unsafe GC permissions"
+}
+verify_gc_dir() {
+  local dir="$1" attrs owner mode
+  [[ -d "$dir" && ! -L "$dir" ]] || die "unsafe GC directory"
+  attrs=$(stat -c '%u:%a' -- "$dir") || die "GC directory stat failed"
+  IFS=: read -r owner mode <<< "$attrs"
+  [[ "$owner" == "$EUID" && "$mode" =~ ^[0-7]{3,4}$ ]] ||
+    die "unsafe GC directory owner"
+  (( (8#$mode & 8#022) == 0 )) || die "unsafe GC directory permissions"
+}
+gc_hash() {
+  local result
+  result=$(sha256sum -- "$1") || die "GC hash failed"
+  printf '%s' "${result%% *}"
+}
+gc_prior_checked=no
+gc_prior_state_hash=""
+gc_prior_receipt_hash=""
+verify_gc_receipt_mode() {
+  local receipt="$1" count
+  count=$(grep -c '^[[:space:]]*GC_MODE' "$receipt" || true)
+  case "$count" in
+    0)
+      # A legacy receipt carries no evidence of the prior mode. Only the exact
+      # recognized disabled module establishes a safe effective mode.
+      [[ "$gc_mode" == owner_disabled_pinned ]] || die "legacy GC mode unverified"
+      ;;
+    1)
+      if grep -Fxq 'GC_MODE=owner_disabled_pinned' "$receipt"; then
+        [[ "$gc_mode" == owner_disabled_pinned ]] || die "GC receipt mode mismatch"
+      elif grep -Fxq 'GC_MODE=source' "$receipt"; then
+        # The owner may have disabled GC after an ordinary release. This
+        # stricter transition is allowed only for the exact pinned stub.
+        [[ "$gc_mode" == source || "$gc_mode" == owner_disabled_pinned ]] ||
+          die "GC receipt mode mismatch"
+      else
+        die "GC receipt mode mismatch"
+      fi
+      ;;
+    *) die "ambiguous GC receipt mode" ;;
+  esac
+}
+verify_prior_gc_receipt_unchanged() {
+  [[ "$gc_prior_checked" == yes ]] || return 0
+  verify_gc_file "$state"
+  verify_gc_dir "$base/releases"
+  verify_gc_dir "$old_release"
+  verify_gc_file "$old_receipt"
+  [[ "$(gc_hash "$state")" == "$gc_prior_state_hash" &&
+     "$(gc_hash "$old_receipt")" == "$gc_prior_receipt_hash" ]] ||
+    die "GC state changed during check"
+}
+verify_gc_dir "$base"
+[[ ! -L "$base/scripts" ]] || die "unsafe scripts directory"
+if [[ -d "$base/scripts" ]]; then verify_gc_dir "$base/scripts"; fi
+if [[ -e "$gc_path" || -L "$gc_path" ]]; then
+  verify_gc_file "$gc_path"
+  gc_present=yes
+  gc_before=$(gc_hash "$gc_path")
+  if [[ "$gc_before" == "$owner_disabled_gc_sha256" ]]; then
+    gc_mode=owner_disabled_pinned
+  fi
+elif [[ -e "$base/scripts" || -L "$base/scripts" || -e "$state" || -L "$state" ]]; then
+  die "installed GC module unavailable"
+fi
+
+# Check the previous receipt for every delivery, not only an idempotent retry.
+# A recorded owner-disabled mode can never become source through source deploy.
+if [[ -e "$state" || -L "$state" ]]; then
+  verify_gc_file "$state"
+  gc_prior_state_hash=$(gc_hash "$state")
+  old_sha=$(cat "$state")
+  [[ "$old_sha" =~ ^[a-f0-9]{40}$ ]] || die "invalid prior release SHA"
+  old_release="$base/releases/main-$old_sha"
+  old_receipt="$old_release/.deployment-receipt.txt"
+  verify_gc_dir "$base/releases"
+  verify_gc_dir "$old_release"
+  verify_gc_file "$old_receipt"
+  gc_prior_receipt_hash=$(gc_hash "$old_receipt")
+  grep -Fxq "SHA=$old_sha" "$old_receipt" || die "GC baseline receipt mismatch"
+  if [[ "$gc_mode" == source ]]; then
+    verify_gc_dir "$old_release/scripts"
+    old_gc="$old_release/scripts/h01_docker_gc_safe.py"
+    verify_gc_file "$old_gc"
+    [[ "$gc_before" == "$(gc_hash "$old_gc")" ]] || die "unrecognized GC drift"
+  fi
+  verify_gc_receipt_mode "$old_receipt"
+  gc_prior_checked=yes
+  verify_prior_gc_receipt_unchanged
+elif [[ "$gc_present" == yes && "$gc_mode" == source ]]; then
+  die "GC baseline unavailable"
+fi
+
 if [[ -r "$state" && "$(cat "$state")" == "$sha" && \
       -r "$base/releases/main-$sha/.deployment-receipt.txt" && \
       "$(readlink -f "$ui/current")" == "$ui/releases/main-$sha" ]] && \
       grep -Fxq "SHA=$sha" "$base/releases/main-$sha/.deployment-receipt.txt" && \
       systemctl is-active --quiet hermes-control-center.service && \
       [[ "$(curl -fsS --max-time 5 --noproxy '*' --max-redirs 0 --write-out '%{http_code}' http://127.0.0.1:9133/healthz 2>/dev/null)" == ok200 ]]; then
+  # The effective GC file and the validated prior receipt must still match.
+  [[ "$gc_prior_checked" == yes && "$old_sha" == "$sha" ]] || die "GC baseline unavailable"
+  verify_prior_gc_receipt_unchanged
+  verify_gc_dir "$base/scripts"
+  verify_gc_file "$gc_path"
+  [[ "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC state changed during check"
   echo "ALREADY_DEPLOYED=$sha"
   exit 0
 fi
@@ -204,12 +318,30 @@ for u in hermes-ops-watch.service hermes-ops-alerts.service hermes-qa-watch.serv
   done
   systemctl is-active --quiet "$u" && die "service busy: $u"
 done
+[[ -f "$work/src/scripts/h01_docker_gc_safe.py" &&
+   ! -L "$work/src/scripts/h01_docker_gc_safe.py" ]] || die "release GC module unavailable"
 [[ ! -e "$release" && ! -e "$ui_release" ]] || die "release path already exists"
+verify_prior_gc_receipt_unchanged
 mv -T -- "$work/src" "$release"
 release_created=yes
 mkdir -m 0700 "$backup"
 for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins; do
   cp -a -- "$release/$m" "$base/.incoming-$short-$m"
+  if [[ "$m" == scripts ]]; then
+    verify_prior_gc_receipt_unchanged
+    if [[ "$gc_present" == yes ]]; then
+      verify_gc_file "$gc_path"
+      [[ "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC changed during deploy"
+      if [[ "$gc_mode" == owner_disabled_pinned ]]; then
+        cp -a -- "$gc_path" "$base/.incoming-$short-$m/h01_docker_gc_safe.py"
+        verify_gc_file "$base/.incoming-$short-$m/h01_docker_gc_safe.py"
+        [[ "$(gc_hash "$base/.incoming-$short-$m/h01_docker_gc_safe.py")" == "$gc_before" &&
+           "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC preservation failed"
+      fi
+    elif [[ -e "$gc_path" || -L "$gc_path" ]]; then
+      die "GC appeared during deploy"
+    fi
+  fi
   if [[ -d "$base/$m" ]]; then mv -T -- "$base/$m" "$backup/$m"; fi
   updated="$m $updated"
   mv -T -- "$base/.incoming-$short-$m" "$base/$m"
@@ -239,7 +371,19 @@ if systemctl is-active --quiet hermes-cloudflare-proxy.service; then
   /usr/bin/python3 "$base/scripts/ensure_cloudflare_egress.py" --check >/dev/null ||
     die "active agent proxy drifted during deploy"
 fi
-printf 'SHA=%s\nARCHIVE_SHA256=%s\nPREVIOUS_UI=%s\nBACKUP=%s\nRESIDENT_ACTIVATED=no\n' "$sha" "$digest" "$ui_old" "$backup" > "$release/.deployment-receipt.txt"
+# A successful receipt must reflect the effective protection after the swap.
+verify_prior_gc_receipt_unchanged
+verify_gc_dir "$base/scripts"
+verify_gc_file "$gc_path"
+if [[ "$gc_mode" == owner_disabled_pinned ]]; then
+  [[ "$(gc_hash "$gc_path")" == "$owner_disabled_gc_sha256" ]] || die "GC changed after swap"
+else
+  verify_gc_dir "$release/scripts"
+  verify_gc_file "$release/scripts/h01_docker_gc_safe.py"
+  [[ "$(gc_hash "$gc_path")" == "$(gc_hash "$release/scripts/h01_docker_gc_safe.py")" ]] ||
+    die "GC changed after swap"
+fi
+printf 'SHA=%s\nARCHIVE_SHA256=%s\nPREVIOUS_UI=%s\nBACKUP=%s\nRESIDENT_ACTIVATED=no\nGC_MODE=%s\n' "$sha" "$digest" "$ui_old" "$backup" "$gc_mode" > "$release/.deployment-receipt.txt"
 chmod -R a-w "$release"
 printf '%s\n' "$sha" > "$work/last-success.sha"
 install -m 0600 "$work/last-success.sha" "$state"
