@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -17,6 +18,9 @@ MODULES = ("ops_watch", "qa_advisor", "research_scout", "scripts", "agent_budget
            "editorial_review", "knowledge_quality", "content_research", "marketing",
            "plugins", "control_center")
 DEPS = ("bash", "git", "tar", "gzip", "python3")
+SYNTHETIC_GC_DISABLED = (
+    b"import sys\nprint('legacy_gc_disabled_by_owner')\nsys.exit(78)\n"
+)
 
 
 def executable(path, source):
@@ -190,26 +194,35 @@ if "unittest" in sys.argv:
         self.assertEqual(script.count(pinned), 1)
         self.script.write_text(script.replace(pinned, hashlib.sha256(data).hexdigest()))
 
+    def _assert_owner_disabled(self, target):
+        result = subprocess.run([sys.executable, "-B", str(target)], capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, 78)
+        self.assertEqual(result.stdout.strip(), b"legacy_gc_disabled_by_owner")
+
     def test_owner_disabled_gc_survives_successful_source_update(self):
-        old = b"synthetic owner disabled GC\n"
+        old = SYNTHETIC_GC_DISABLED
         target = self._seed_gc(old)
         self._allow_synthetic_owner_disabled(old)
         result = self.deploy()
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertEqual(target.read_bytes(), old)
+        self._assert_owner_disabled(target)
         self.assertEqual((self.base / "scripts" / "fixture.txt").read_text(), "scripts")
         receipt = (self.base / "releases" / ("main-" + self.sha) / ".deployment-receipt.txt").read_text()
         values = dict(line.split("=", 1) for line in receipt.splitlines())
         self.assertEqual(values["GC_MODE"], "owner_disabled_pinned")
-        self.assertEqual((Path(values["BACKUP"]) / "scripts" / target.name).read_bytes(), old)
+        backup_target = Path(values["BACKUP"]) / "scripts" / target.name
+        self.assertEqual(backup_target.read_bytes(), old)
+        self._assert_owner_disabled(backup_target)
 
     def test_owner_disabled_gc_survives_failed_update_rollback(self):
-        old = b"synthetic owner disabled GC\n"
+        old = SYNTHETIC_GC_DISABLED
         target = self._seed_gc(old)
         self._allow_synthetic_owner_disabled(old)
         result = self.deploy(http="ERR")
         self.assert_rollback(result)
         self.assertEqual(target.read_bytes(), old)
+        self._assert_owner_disabled(target)
         self.assertFalse((self.base / "scripts" / "fixture.txt").exists())
 
     def test_known_unmodified_gc_source_receives_updated_release(self):
@@ -229,7 +242,7 @@ if "unittest" in sys.argv:
         self.assertEqual((self.ui / "current").resolve(), self.ui / "releases" / "old")
 
     def test_group_writable_gc_directory_fails_closed(self):
-        old = b"synthetic owner disabled GC\n"
+        old = SYNTHETIC_GC_DISABLED
         target = self._seed_gc(old)
         self._allow_synthetic_owner_disabled(old)
         target.parent.chmod(0o777)
@@ -246,7 +259,7 @@ if "unittest" in sys.argv:
         self.assertFalse((self.base / "scripts" / "h01_docker_gc_safe.py").exists())
 
     def test_symlink_gc_fails_closed_even_when_target_is_owner_disabled(self):
-        old = b"synthetic owner disabled GC\n"
+        old = SYNTHETIC_GC_DISABLED
         target = self._seed_gc(old)
         target.unlink()
         other = self.dir / "outside-gc"
