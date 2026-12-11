@@ -86,5 +86,70 @@ class OverlayOriginFixture(unittest.TestCase):
                     unmount()
 
 
+    def test_redirected_upper_may_resolve_different_lower_data_without_index(self):
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                               ctypes.c_ulong, ctypes.c_char_p]
+        libc.mount.restype = ctypes.c_int
+        libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        libc.umount2.restype = ctypes.c_int
+
+        with tempfile.TemporaryDirectory(prefix="h33-redirect-fixture-") as tmp:
+            root = Path(tmp)
+            lower_a, lower_b = root / "lower-a", root / "lower-b"
+            upper, work, merged = root / "upper", root / "work", root / "merged"
+            for directory in (lower_a, lower_b, upper, work, merged):
+                directory.mkdir(mode=0o700)
+            for lower, content in ((lower_a, b"synthetic-original"),
+                                   (lower_b, b"synthetic-different")):
+                (lower / "shared").mkdir()
+                (lower / "shared" / "payload").write_bytes(content)
+
+            def mount(lower):
+                options = (f"lowerdir={lower},upperdir={upper},workdir={work},"
+                           "index=off,redirect_dir=on")
+                ctypes.set_errno(0)
+                status = libc.mount(b"overlay", os.fsencode(merged), b"overlay",
+                                    0, os.fsencode(options))
+                return status, ctypes.get_errno()
+
+            def unmount():
+                ctypes.set_errno(0)
+                if libc.umount2(os.fsencode(merged), 0) != 0:
+                    raise OSError(ctypes.get_errno(), "synthetic overlay unmount failed")
+
+            status, error = mount(lower_a)
+            if status != 0 and error in (errno.EPERM, errno.EACCES, errno.ENODEV,
+                                         errno.EOPNOTSUPP):
+                self.skipTest("NOT_RUN: hosted runner lacks required overlay mount capability")
+            self.assertEqual(status, 0, f"synthetic initial overlay mount failed: errno={error}")
+            mounted = True
+            try:
+                try:
+                    os.rename(merged / "shared", merged / "renamed")
+                except OSError as exc:
+                    if exc.errno in (errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP):
+                        self.skipTest("NOT_RUN: runner lacks overlay directory redirect")
+                    raise
+                self.assertEqual((merged / "renamed" / "payload").read_bytes(),
+                                 b"synthetic-original")
+                self.assertTrue(os.getxattr(upper / "renamed", "trusted.overlay.redirect"))
+                unmount()
+                mounted = False
+
+                status, error = mount(lower_b)
+                if status != 0 and error == errno.ESTALE:
+                    print("H33_SYNTHETIC_REDIRECTED_UPPER=REFUSED_ESTALE")
+                    return
+                self.assertEqual(status, 0, f"synthetic remount failed: errno={error}")
+                mounted = True
+                self.assertEqual((merged / "renamed" / "payload").read_bytes(),
+                                 b"synthetic-different")
+                print("H33_SYNTHETIC_REDIRECTED_UPPER=DIFFERENT_LOWER_DATA")
+            finally:
+                if mounted:
+                    unmount()
+
+
 if __name__ == "__main__":
     unittest.main()
