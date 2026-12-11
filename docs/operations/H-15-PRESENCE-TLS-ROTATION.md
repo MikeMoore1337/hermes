@@ -170,8 +170,10 @@ No automatic service restart is needed. The **existing** 10-minute Ops Watch
 collector reads the fixed TLS leaf certificate expiry and queues the existing
 `device_tls_expiring` (48 hours) or `device_tls_expired` incident. The
 existing sender handles deduplicated owner notifications. The absence of
-`/var/lib/hermes-device-fabric/ops-watch-presence.json` continues to
-suppress device-offline incidents. Do not create that legacy marker prematurely.
+`/etc/hermes-device-fabric/ops-watch-presence.json` suppresses
+device-offline incidents until separately approved and created. The old
+service-writable `/var/lib/hermes-device-fabric/ops-watch-presence.json` is
+not owner consent and is ignored; do not migrate or create it.
 
 To verify without touching private keys, inspect the TLS status from the
 deployed approved source root and the existing collector/outbox status.

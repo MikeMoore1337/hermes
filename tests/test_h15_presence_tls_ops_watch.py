@@ -15,6 +15,11 @@ from ops_watch import device_fabric_alerts as alerts
 
 class RotatedCertificateAlertTests(unittest.TestCase):
     def setUp(self):
+        if os.name != "posix":
+            self.skipTest("Owner consent requires POSIX file ownership and no-follow opens")
+        owner = patch.object(alerts, "TRUSTED_CONSENT_UID", os.geteuid())
+        owner.start()
+        self.addCleanup(owner.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
@@ -26,6 +31,7 @@ class RotatedCertificateAlertTests(unittest.TestCase):
             "schema": 1, "devices": ["windows-pc", "linux-vps"],
             "enabled_at": "2026-10-20T00:00:00+00:00",
         }), encoding="utf-8")
+        self.gate.chmod(0o600)
         self.now = datetime(2026, 10, 20, 12, tzinfo=UTC)
         # Production may have a TLS-only consent marker enabled. Synthetic
         # tests must resolve only their own explicit fixture, never /etc.
