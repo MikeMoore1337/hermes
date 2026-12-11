@@ -204,12 +204,88 @@ for u in hermes-ops-watch.service hermes-ops-alerts.service hermes-qa-watch.serv
   done
   systemctl is-active --quiet "$u" && die "service busy: $u"
 done
+# Preserve the explicitly owner-disabled GC module across a source refresh.
+# Unrecognized local GC drift is a stop condition, not permission to re-enable it.
+gc_path="$base/scripts/h01_docker_gc_safe.py"
+owner_disabled_gc_sha256="5ed2c88ef6d0d6eec6f8a07c7628fdd7250b83bfba1edb061a1fa63c251c2fcb"
+gc_mode=source
+gc_before=""
+gc_present=no
+verify_gc_file() {
+  local file="$1" attrs owner links mode
+  [[ -f "$file" && ! -L "$file" ]] || die "unsafe GC file"
+  attrs=$(stat -c '%u:%h:%a' -- "$file") || die "GC stat failed"
+  IFS=: read -r owner links mode <<< "$attrs"
+  [[ "$owner" == "$EUID" && "$links" == 1 && "$mode" =~ ^[0-7]{3,4}$ ]] ||
+    die "unsafe GC ownership or links"
+  (( (8#$mode & 8#022) == 0 )) || die "unsafe GC permissions"
+}
+verify_gc_dir() {
+  local dir="$1" attrs owner mode
+  [[ -d "$dir" && ! -L "$dir" ]] || die "unsafe GC directory"
+  attrs=$(stat -c '%u:%a' -- "$dir") || die "GC directory stat failed"
+  IFS=: read -r owner mode <<< "$attrs"
+  [[ "$owner" == "$EUID" && "$mode" =~ ^[0-7]{3,4}$ ]] ||
+    die "unsafe GC directory owner"
+  (( (8#$mode & 8#022) == 0 )) || die "unsafe GC directory permissions"
+}
+gc_hash() {
+  local result
+  result=$(sha256sum -- "$1") || die "GC hash failed"
+  printf '%s' "${result%% *}"
+}
+verify_gc_dir "$base"
+[[ ! -L "$base/scripts" ]] || die "unsafe scripts directory"
+if [[ -d "$base/scripts" ]]; then verify_gc_dir "$base/scripts"; fi
+if [[ -e "$gc_path" || -L "$gc_path" ]]; then
+  verify_gc_file "$gc_path"
+  gc_present=yes
+  gc_before=$(gc_hash "$gc_path")
+  if [[ "$gc_before" == "$owner_disabled_gc_sha256" ]]; then
+    gc_mode=owner_disabled_pinned
+  else
+    [[ -f "$state" && ! -L "$state" ]] || die "GC baseline unavailable"
+    verify_gc_file "$state"
+    old_sha=$(cat "$state")
+    [[ "$old_sha" =~ ^[a-f0-9]{40}$ ]] || die "invalid prior release SHA"
+    old_release="$base/releases/main-$old_sha"
+    verify_gc_dir "$base/releases"
+    verify_gc_dir "$old_release"
+    verify_gc_dir "$old_release/scripts"
+    [[ -f "$old_release/.deployment-receipt.txt" &&
+       ! -L "$old_release/.deployment-receipt.txt" ]] || die "GC baseline receipt missing"
+    verify_gc_file "$old_release/.deployment-receipt.txt"
+    grep -Fxq "SHA=$old_sha" "$old_release/.deployment-receipt.txt" ||
+      die "GC baseline receipt mismatch"
+    old_gc="$old_release/scripts/h01_docker_gc_safe.py"
+    verify_gc_file "$old_gc"
+    [[ "$gc_before" == "$(gc_hash "$old_gc")" ]] || die "unrecognized GC drift"
+  fi
+elif [[ -e "$base/scripts" || -L "$base/scripts" || -e "$state" || -L "$state" ]]; then
+  die "installed GC module unavailable"
+fi
+[[ -f "$work/src/scripts/h01_docker_gc_safe.py" &&
+   ! -L "$work/src/scripts/h01_docker_gc_safe.py" ]] || die "release GC module unavailable"
 [[ ! -e "$release" && ! -e "$ui_release" ]] || die "release path already exists"
 mv -T -- "$work/src" "$release"
 release_created=yes
 mkdir -m 0700 "$backup"
 for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins; do
   cp -a -- "$release/$m" "$base/.incoming-$short-$m"
+  if [[ "$m" == scripts ]]; then
+    if [[ "$gc_present" == yes ]]; then
+      verify_gc_file "$gc_path"
+      [[ "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC changed during deploy"
+      if [[ "$gc_mode" == owner_disabled_pinned ]]; then
+        cp -a -- "$gc_path" "$base/.incoming-$short-$m/h01_docker_gc_safe.py"
+        verify_gc_file "$base/.incoming-$short-$m/h01_docker_gc_safe.py"
+        [[ "$(gc_hash "$base/.incoming-$short-$m/h01_docker_gc_safe.py")" == "$gc_before" &&
+           "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC preservation failed"
+      fi
+    elif [[ -e "$gc_path" || -L "$gc_path" ]]; then
+      die "GC appeared during deploy"
+    fi
+  fi
   if [[ -d "$base/$m" ]]; then mv -T -- "$base/$m" "$backup/$m"; fi
   updated="$m $updated"
   mv -T -- "$base/.incoming-$short-$m" "$base/$m"
@@ -239,7 +315,7 @@ if systemctl is-active --quiet hermes-cloudflare-proxy.service; then
   /usr/bin/python3 "$base/scripts/ensure_cloudflare_egress.py" --check >/dev/null ||
     die "active agent proxy drifted during deploy"
 fi
-printf 'SHA=%s\nARCHIVE_SHA256=%s\nPREVIOUS_UI=%s\nBACKUP=%s\nRESIDENT_ACTIVATED=no\n' "$sha" "$digest" "$ui_old" "$backup" > "$release/.deployment-receipt.txt"
+printf 'SHA=%s\nARCHIVE_SHA256=%s\nPREVIOUS_UI=%s\nBACKUP=%s\nRESIDENT_ACTIVATED=no\nGC_MODE=%s\n' "$sha" "$digest" "$ui_old" "$backup" "$gc_mode" > "$release/.deployment-receipt.txt"
 chmod -R a-w "$release"
 printf '%s\n' "$sha" > "$work/last-success.sha"
 install -m 0600 "$work/last-success.sha" "$state"

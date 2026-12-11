@@ -141,6 +141,8 @@ if "unittest" in sys.argv:
             folder = repo / name
             folder.mkdir()
             (folder / "fixture.txt").write_text(name)
+            if name == "scripts":
+                (folder / "h01_docker_gc_safe.py").write_text("candidate-gc\n")
         subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
         subprocess.run(["git", "-C", str(repo), "commit", "-qm", "fixture"], check=True)
         sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
@@ -164,6 +166,98 @@ if "unittest" in sys.argv:
         self.assertEqual((self.base / "ops_watch" / "old").read_text(), "old")
         self.assertFalse(self.state.exists(), "false successful state after rollback")
         self.assertFalse((self.base / "releases" / ("main-" + self.sha)).exists())
+
+    def _seed_gc(self, active, baseline=None):
+        directory = self.base / "scripts"
+        directory.mkdir()
+        target = directory / "h01_docker_gc_safe.py"
+        target.write_bytes(active)
+        target.chmod(0o644)
+        if baseline is not None:
+            old_sha = "a" * 40
+            old = self.base / "releases" / ("main-" + old_sha)
+            (old / "scripts").mkdir(parents=True)
+            (old / "scripts" / "h01_docker_gc_safe.py").write_bytes(baseline)
+            (old / ".deployment-receipt.txt").write_text("SHA=" + old_sha + "\n")
+            self.state.write_text(old_sha + "\n")
+        return target
+
+    def _allow_synthetic_owner_disabled(self, data):
+        # The real production stub never leaves the host. Substitute only its
+        # hash in the temporary copy so the same shell path runs on fixture bytes.
+        pinned = "5ed2c88ef6d0d6eec6f8a07c7628fdd7250b83bfba1edb061a1fa63c251c2fcb"
+        script = self.script.read_text()
+        self.assertEqual(script.count(pinned), 1)
+        self.script.write_text(script.replace(pinned, hashlib.sha256(data).hexdigest()))
+
+    def test_owner_disabled_gc_survives_successful_source_update(self):
+        old = b"synthetic owner disabled GC\n"
+        target = self._seed_gc(old)
+        self._allow_synthetic_owner_disabled(old)
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(target.read_bytes(), old)
+        self.assertEqual((self.base / "scripts" / "fixture.txt").read_text(), "scripts")
+        receipt = (self.base / "releases" / ("main-" + self.sha) / ".deployment-receipt.txt").read_text()
+        values = dict(line.split("=", 1) for line in receipt.splitlines())
+        self.assertEqual(values["GC_MODE"], "owner_disabled_pinned")
+        self.assertEqual((Path(values["BACKUP"]) / "scripts" / target.name).read_bytes(), old)
+
+    def test_owner_disabled_gc_survives_failed_update_rollback(self):
+        old = b"synthetic owner disabled GC\n"
+        target = self._seed_gc(old)
+        self._allow_synthetic_owner_disabled(old)
+        result = self.deploy(http="ERR")
+        self.assert_rollback(result)
+        self.assertEqual(target.read_bytes(), old)
+        self.assertFalse((self.base / "scripts" / "fixture.txt").exists())
+
+    def test_known_unmodified_gc_source_receives_updated_release(self):
+        old = b"previous reviewed GC source\n"
+        target = self._seed_gc(old, baseline=old)
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(target.read_text(), "candidate-gc\n")
+
+    def test_unrecognized_gc_drift_refuses_without_replacing_scripts(self):
+        target = self._seed_gc(b"unknown local override\n", baseline=b"old GC source\n")
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"unrecognized GC drift", result.stderr)
+        self.assertEqual(target.read_bytes(), b"unknown local override\n")
+        self.assertEqual(self.state.read_text().strip(), "a" * 40)
+        self.assertEqual((self.ui / "current").resolve(), self.ui / "releases" / "old")
+
+    def test_group_writable_gc_directory_fails_closed(self):
+        old = b"synthetic owner disabled GC\n"
+        target = self._seed_gc(old)
+        self._allow_synthetic_owner_disabled(old)
+        target.parent.chmod(0o777)
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"unsafe GC directory permissions", result.stderr)
+        self.assertEqual(target.read_bytes(), old)
+
+    def test_missing_installed_gc_does_not_restore_it_from_source(self):
+        (self.base / "scripts").mkdir()
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"installed GC module unavailable", result.stderr)
+        self.assertFalse((self.base / "scripts" / "h01_docker_gc_safe.py").exists())
+
+    def test_symlink_gc_fails_closed_even_when_target_is_owner_disabled(self):
+        old = b"synthetic owner disabled GC\n"
+        target = self._seed_gc(old)
+        target.unlink()
+        other = self.dir / "outside-gc"
+        other.write_bytes(old)
+        target.symlink_to(other)
+        self._allow_synthetic_owner_disabled(old)
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"unsafe GC file", result.stderr)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(other.read_bytes(), old)
 
     def test_full_suite_keeps_nonroot_and_openat2_isolation(self):
         import json
