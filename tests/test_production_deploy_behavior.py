@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -17,6 +18,9 @@ MODULES = ("ops_watch", "qa_advisor", "research_scout", "scripts", "agent_budget
            "editorial_review", "knowledge_quality", "content_research", "marketing",
            "plugins", "control_center")
 DEPS = ("bash", "git", "tar", "gzip", "python3")
+SYNTHETIC_GC_DISABLED = (
+    b"import sys\nprint('legacy_gc_disabled_by_owner')\nsys.exit(78)\n"
+)
 
 
 def executable(path, source):
@@ -118,6 +122,8 @@ if a == ["restart", "hermes-control-center.service"]:
     p = pathlib.Path(os.environ["MOCK_RESTART_COUNT"])
     n = int(p.read_text()) + 1 if p.exists() else 1
     p.write_text(str(n))
+    if n == 1 and os.environ.get("MOCK_GC_MUTATE"):
+        pathlib.Path(os.environ["MOCK_GC_MUTATE"]).write_bytes(b"candidate-gc" + bytes([10]))
     sys.exit(0)
 sys.exit(9)
 """)
@@ -131,8 +137,8 @@ if "unittest" in sys.argv:
         for cmd in ("runuser", "chown", "sleep"):
             executable(self.bin / cmd, "#!/bin/sh\nexit 0\n")
 
-    def _make_archive(self):
-        repo = self.dir / "fixture"
+    def _make_archive(self, suffix=""):
+        repo = self.dir / ("fixture" + suffix)
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         for key, value in (("user.email", "test@example.invalid"), ("user.name", "Fixture")):
@@ -140,20 +146,23 @@ if "unittest" in sys.argv:
         for name in MODULES:
             folder = repo / name
             folder.mkdir()
-            (folder / "fixture.txt").write_text(name)
+            (folder / "fixture.txt").write_text(name + suffix)
+            if name == "scripts":
+                (folder / "h01_docker_gc_safe.py").write_text("candidate-gc\n")
         subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
         subprocess.run(["git", "-C", str(repo), "commit", "-qm", "fixture"], check=True)
         sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
         data = subprocess.check_output(["git", "-C", str(repo), "archive", "--format=tar.gz", sha])
         return sha, data
 
-    def deploy(self, http="200:ok", sha=None, digest=None, data=None, stop_at=0, command=None):
+    def deploy(self, http="200:ok", sha=None, digest=None, data=None, stop_at=0, command=None, mutate_gc=False):
         env = dict(os.environ, SSH_ORIGINAL_COMMAND=command or
                    ("deploy " + (sha or self.sha) + " " + (digest or self.digest)),
                    MOCK_HTTP=http, MOCK_HTTP_COUNT=str(self.dir / "curl-count"),
                    MOCK_SYSTEM_COUNT=str(self.dir / "system-count"),
                    MOCK_RESTART_COUNT=str(self.dir / "restart-count"),
                    MOCK_STOP_AT=str(stop_at), MOCK_CLOCK=str(self.clock),
+                   MOCK_GC_MUTATE=str(self.base / "scripts" / "h01_docker_gc_safe.py") if mutate_gc else "",
                    MOCK_SYSTEMD_ARGS=str(self.dir / "systemd-args.jsonl"))
         return subprocess.run(["bash", str(self.script)], input=self.data if data is None else data,
                               capture_output=True, env=env, timeout=30)
@@ -164,6 +173,263 @@ if "unittest" in sys.argv:
         self.assertEqual((self.base / "ops_watch" / "old").read_text(), "old")
         self.assertFalse(self.state.exists(), "false successful state after rollback")
         self.assertFalse((self.base / "releases" / ("main-" + self.sha)).exists())
+
+    def _seed_gc(self, active, baseline=None, receipt_mode="source"):
+        directory = self.base / "scripts"
+        directory.mkdir()
+        target = directory / "h01_docker_gc_safe.py"
+        target.write_bytes(active)
+        target.chmod(0o644)
+        if baseline is not None:
+            old_sha = "a" * 40
+            old = self.base / "releases" / ("main-" + old_sha)
+            (old / "scripts").mkdir(parents=True)
+            (old / "scripts" / "h01_docker_gc_safe.py").write_bytes(baseline)
+            receipt = "SHA=" + old_sha + "\n"
+            if receipt_mode is not None:
+                receipt += "GC_MODE=" + receipt_mode + "\n"
+            (old / ".deployment-receipt.txt").write_text(receipt)
+            self.state.write_text(old_sha + "\n")
+        return target
+
+    def _allow_synthetic_owner_disabled(self, data):
+        # The real production stub never leaves the host. Substitute only its
+        # hash in the temporary copy so the same shell path runs on fixture bytes.
+        pinned = "5ed2c88ef6d0d6eec6f8a07c7628fdd7250b83bfba1edb061a1fa63c251c2fcb"
+        script = self.script.read_text()
+        self.assertEqual(script.count(pinned), 1)
+        self.script.write_text(script.replace(pinned, hashlib.sha256(data).hexdigest()))
+
+    def _assert_owner_disabled(self, target):
+        result = subprocess.run([sys.executable, "-B", str(target)], capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, 78)
+        self.assertEqual(result.stdout.strip(), b"legacy_gc_disabled_by_owner")
+
+    def test_owner_disabled_gc_survives_successful_source_update(self):
+        old = SYNTHETIC_GC_DISABLED
+        target = self._seed_gc(old)
+        self._allow_synthetic_owner_disabled(old)
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(target.read_bytes(), old)
+        self._assert_owner_disabled(target)
+        self.assertEqual((self.base / "scripts" / "fixture.txt").read_text(), "scripts")
+        receipt = (self.base / "releases" / ("main-" + self.sha) / ".deployment-receipt.txt").read_text()
+        values = dict(line.split("=", 1) for line in receipt.splitlines())
+        self.assertEqual(values["GC_MODE"], "owner_disabled_pinned")
+        backup_target = Path(values["BACKUP"]) / "scripts" / target.name
+        self.assertEqual(backup_target.read_bytes(), old)
+        self._assert_owner_disabled(backup_target)
+
+    def _deploy_with_owner_disabled(self):
+        target = self._seed_gc(SYNTHETIC_GC_DISABLED)
+        self._allow_synthetic_owner_disabled(SYNTHETIC_GC_DISABLED)
+        first = self.deploy()
+        self.assertEqual(first.returncode, 0, first.stderr.decode())
+        return target
+
+    def _rewrite_gc_receipt(self, replacement):
+        release = self.base / "releases" / ("main-" + self.sha)
+        receipt = release / ".deployment-receipt.txt"
+        release.chmod(0o755)
+        receipt.chmod(0o644)
+        content = receipt.read_text()
+        self.assertEqual(content.count("GC_MODE="), 1)
+        receipt.write_text(content.replace("GC_MODE=owner_disabled_pinned\n", replacement))
+        receipt.chmod(0o444)
+        release.chmod(0o555)
+
+    def test_idempotent_owner_disabled_gc_is_verified_before_success(self):
+        target = self._deploy_with_owner_disabled()
+        result = self.deploy(data=b"")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(("ALREADY_DEPLOYED=" + self.sha).encode(), result.stdout)
+        self._assert_owner_disabled(target)
+        self.assertEqual((self.dir / "restart-count").read_text(), "1")
+
+    def test_idempotent_deploy_refuses_reenabled_gc_even_if_source_matches(self):
+        target = self._deploy_with_owner_disabled()
+        target.write_text("candidate-gc\n")
+        result = self.deploy(data=b"")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"GC receipt mode mismatch", result.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", result.stdout)
+        self.assertEqual(target.read_text(), "candidate-gc\n")
+        self.assertEqual(self.state.read_text().strip(), self.sha)
+        self.assertEqual((self.dir / "restart-count").read_text(), "1")
+
+    def test_idempotent_deploy_refuses_missing_or_unknown_gc(self):
+        target = self._deploy_with_owner_disabled()
+        target.unlink()
+        missing = self.deploy(data=b"")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(b"installed GC module unavailable", missing.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", missing.stdout)
+        target.write_text("unknown local GC\n")
+        unknown = self.deploy(data=b"")
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn(b"unrecognized GC drift", unknown.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", unknown.stdout)
+
+    def test_idempotent_deploy_refuses_ambiguous_gc_receipt(self):
+        self._deploy_with_owner_disabled()
+        self._rewrite_gc_receipt("GC_MODE=owner_disabled_pinned\nGC_MODE=source\n")
+        result = self.deploy(data=b"")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"ambiguous GC receipt mode", result.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", result.stdout)
+
+    def test_idempotent_legacy_receipt_requires_known_disabled_gc(self):
+        target = self._deploy_with_owner_disabled()
+        self._rewrite_gc_receipt("")
+        result = self.deploy(data=b"")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(b"ALREADY_DEPLOYED", result.stdout)
+        self._assert_owner_disabled(target)
+        target.write_text("candidate-gc\n")
+        unverified = self.deploy(data=b"")
+        self.assertNotEqual(unverified.returncode, 0)
+        self.assertIn(b"legacy GC mode unverified", unverified.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", unverified.stdout)
+
+    def test_idempotent_gc_file_must_not_be_group_writable(self):
+        target = self._deploy_with_owner_disabled()
+        target.chmod(0o666)
+        result = self.deploy(data=b"")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"unsafe GC permissions", result.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", result.stdout)
+
+    def test_new_release_refuses_reenabled_gc_when_prior_receipt_was_disabled(self):
+        target = self._deploy_with_owner_disabled()
+        # This is byte-for-byte the old release source, but it no longer
+        # satisfies the previously recorded owner-disabled protection.
+        target.write_text("candidate-gc\n")
+        next_sha, next_data = self._make_archive("-next")
+        self.assertNotEqual(next_sha, self.sha)
+        result = self.deploy(sha=next_sha, data=next_data,
+                             digest=hashlib.sha256(next_data).hexdigest())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"GC receipt mode mismatch", result.stderr)
+        self.assertEqual(self.state.read_text().strip(), self.sha)
+        self.assertEqual(target.read_text(), "candidate-gc\n")
+        self.assertEqual((self.ui / "current").resolve(), self.ui / "releases" / ("main-" + self.sha))
+        self.assertFalse((self.base / "releases" / ("main-" + next_sha)).exists())
+        self.assertEqual((self.dir / "restart-count").read_text(), "1")
+
+    def test_owner_can_disable_gc_after_normal_release_before_next_delivery(self):
+        first = self.deploy()
+        self.assertEqual(first.returncode, 0, first.stderr.decode())
+        target = self.base / "scripts" / "h01_docker_gc_safe.py"
+        self.assertEqual(target.read_text(), "candidate-gc\n")
+        receipt = self.base / "releases" / ("main-" + self.sha) / ".deployment-receipt.txt"
+        self.assertIn("GC_MODE=source\n", receipt.read_text())
+
+        self._allow_synthetic_owner_disabled(SYNTHETIC_GC_DISABLED)
+        target.write_bytes(SYNTHETIC_GC_DISABLED)
+        repeat = self.deploy(data=b"")
+        self.assertEqual(repeat.returncode, 0, repeat.stderr.decode())
+        self.assertIn(("ALREADY_DEPLOYED=" + self.sha).encode(), repeat.stdout)
+        self._assert_owner_disabled(target)
+
+        next_sha, next_data = self._make_archive("-next")
+        self.assertNotEqual(next_sha, self.sha)
+        result = self.deploy(sha=next_sha, data=next_data,
+                             digest=hashlib.sha256(next_data).hexdigest())
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self._assert_owner_disabled(target)
+        next_receipt = self.base / "releases" / ("main-" + next_sha) / ".deployment-receipt.txt"
+        self.assertIn("GC_MODE=owner_disabled_pinned\n", next_receipt.read_text())
+
+    def test_new_release_rejects_ambiguous_prior_gc_receipt(self):
+        target = self._deploy_with_owner_disabled()
+        self._rewrite_gc_receipt("GC_MODE=owner_disabled_pinned\nGC_MODE=source\n")
+        next_sha, next_data = self._make_archive("-next")
+        result = self.deploy(sha=next_sha, data=next_data,
+                             digest=hashlib.sha256(next_data).hexdigest())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"ambiguous GC receipt mode", result.stderr)
+        self.assertEqual(self.state.read_text().strip(), self.sha)
+        self._assert_owner_disabled(target)
+        self.assertFalse((self.base / "releases" / ("main-" + next_sha)).exists())
+
+    def test_new_release_legacy_receipt_requires_known_disabled_gc(self):
+        old = b"previous reviewed GC source\n"
+        target = self._seed_gc(old, baseline=old, receipt_mode=None)
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"legacy GC mode unverified", result.stderr)
+        self.assertEqual(self.state.read_text().strip(), "a" * 40)
+        self.assertEqual(target.read_bytes(), old)
+        self.assertFalse((self.base / "releases" / ("main-" + self.sha)).exists())
+
+    def test_owner_disabled_gc_changed_after_swap_causes_rollback(self):
+        old = SYNTHETIC_GC_DISABLED
+        target = self._seed_gc(old)
+        self._allow_synthetic_owner_disabled(old)
+        result = self.deploy(mutate_gc=True)
+        self.assertIn(b"GC changed after swap", result.stderr)
+        self.assertNotIn(b"PRODUCTION_DEPLOYED", result.stdout)
+        self.assert_rollback(result)
+        self.assertEqual(target.read_bytes(), old)
+        self._assert_owner_disabled(target)
+
+    def test_owner_disabled_gc_survives_failed_update_rollback(self):
+        old = SYNTHETIC_GC_DISABLED
+        target = self._seed_gc(old)
+        self._allow_synthetic_owner_disabled(old)
+        result = self.deploy(http="ERR")
+        self.assert_rollback(result)
+        self.assertEqual(target.read_bytes(), old)
+        self._assert_owner_disabled(target)
+        self.assertFalse((self.base / "scripts" / "fixture.txt").exists())
+
+    def test_known_unmodified_gc_source_receives_updated_release(self):
+        old = b"previous reviewed GC source\n"
+        target = self._seed_gc(old, baseline=old)
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(target.read_text(), "candidate-gc\n")
+
+    def test_unrecognized_gc_drift_refuses_without_replacing_scripts(self):
+        target = self._seed_gc(b"unknown local override\n", baseline=b"old GC source\n")
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"unrecognized GC drift", result.stderr)
+        self.assertEqual(target.read_bytes(), b"unknown local override\n")
+        self.assertEqual(self.state.read_text().strip(), "a" * 40)
+        self.assertEqual((self.ui / "current").resolve(), self.ui / "releases" / "old")
+
+    def test_group_writable_gc_directory_fails_closed(self):
+        old = SYNTHETIC_GC_DISABLED
+        target = self._seed_gc(old)
+        self._allow_synthetic_owner_disabled(old)
+        target.parent.chmod(0o777)
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"unsafe GC directory permissions", result.stderr)
+        self.assertEqual(target.read_bytes(), old)
+
+    def test_missing_installed_gc_does_not_restore_it_from_source(self):
+        (self.base / "scripts").mkdir()
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"installed GC module unavailable", result.stderr)
+        self.assertFalse((self.base / "scripts" / "h01_docker_gc_safe.py").exists())
+
+    def test_symlink_gc_fails_closed_even_when_target_is_owner_disabled(self):
+        old = SYNTHETIC_GC_DISABLED
+        target = self._seed_gc(old)
+        target.unlink()
+        other = self.dir / "outside-gc"
+        other.write_bytes(old)
+        target.symlink_to(other)
+        self._allow_synthetic_owner_disabled(old)
+        result = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"unsafe GC file", result.stderr)
+        self.assertTrue(target.is_symlink())
+        self.assertEqual(other.read_bytes(), old)
 
     def test_full_suite_keeps_nonroot_and_openat2_isolation(self):
         import json
