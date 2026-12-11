@@ -208,9 +208,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\h15-device-fabr
 
 ## Ops Watch: explicit owner opt-in AFTER both boots are verified
 
-On **Hermes VPS only**, root-owned marker enables these two exact device IDs,
-not arbitrary/auto-discovered clients. Create it **once** and only after both
-persistent services have produced authenticated heartbeat evidence:
+On **Hermes VPS only**, a root-owned marker inside the root-owned, private
+`/etc/hermes-device-fabric` directory enables these two exact device IDs,
+not arbitrary/auto-discovered clients. The former service-writable
+`/var/lib/hermes-device-fabric/ops-watch-presence.json` is not owner consent
+and is ignored; it is not automatically migrated. Create the new marker only
+after the source change is reviewed and delivered, both persistent services
+have produced authenticated heartbeat evidence, and the owner separately
+approves production monitoring activation:
 
 ```bash
 python3 - <<'PY'
@@ -218,8 +223,13 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import stat
 
-p = Path("/var/lib/hermes-device-fabric/ops-watch-presence.json")
+p = Path("/etc/hermes-device-fabric/ops-watch-presence.json")
+parent = p.parent.lstat()
+if (os.geteuid() != 0 or not stat.S_ISDIR(parent.st_mode) or
+        parent.st_uid != 0 or stat.S_IMODE(parent.st_mode) != 0o700):
+    raise SystemExit("PRESENCE_OPT_IN_PARENT_UNTRUSTED")
 if p.exists() or p.is_symlink():
     raise SystemExit("PRESENCE_OPT_IN_ALREADY_EXISTS")
 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL

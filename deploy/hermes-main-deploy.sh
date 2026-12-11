@@ -92,6 +92,43 @@ gc_hash() {
   result=$(sha256sum -- "$1") || die "GC hash failed"
   printf '%s' "${result%% *}"
 }
+gc_prior_checked=no
+gc_prior_state_hash=""
+gc_prior_receipt_hash=""
+verify_gc_receipt_mode() {
+  local receipt="$1" count
+  count=$(grep -c '^[[:space:]]*GC_MODE' "$receipt" || true)
+  case "$count" in
+    0)
+      # A legacy receipt carries no evidence of the prior mode. Only the exact
+      # recognized disabled module establishes a safe effective mode.
+      [[ "$gc_mode" == owner_disabled_pinned ]] || die "legacy GC mode unverified"
+      ;;
+    1)
+      if grep -Fxq 'GC_MODE=owner_disabled_pinned' "$receipt"; then
+        [[ "$gc_mode" == owner_disabled_pinned ]] || die "GC receipt mode mismatch"
+      elif grep -Fxq 'GC_MODE=source' "$receipt"; then
+        # The owner may have disabled GC after an ordinary release. This
+        # stricter transition is allowed only for the exact pinned stub.
+        [[ "$gc_mode" == source || "$gc_mode" == owner_disabled_pinned ]] ||
+          die "GC receipt mode mismatch"
+      else
+        die "GC receipt mode mismatch"
+      fi
+      ;;
+    *) die "ambiguous GC receipt mode" ;;
+  esac
+}
+verify_prior_gc_receipt_unchanged() {
+  [[ "$gc_prior_checked" == yes ]] || return 0
+  verify_gc_file "$state"
+  verify_gc_dir "$base/releases"
+  verify_gc_dir "$old_release"
+  verify_gc_file "$old_receipt"
+  [[ "$(gc_hash "$state")" == "$gc_prior_state_hash" &&
+     "$(gc_hash "$old_receipt")" == "$gc_prior_receipt_hash" ]] ||
+    die "GC state changed during check"
+}
 verify_gc_dir "$base"
 [[ ! -L "$base/scripts" ]] || die "unsafe scripts directory"
 if [[ -d "$base/scripts" ]]; then verify_gc_dir "$base/scripts"; fi
@@ -101,26 +138,36 @@ if [[ -e "$gc_path" || -L "$gc_path" ]]; then
   gc_before=$(gc_hash "$gc_path")
   if [[ "$gc_before" == "$owner_disabled_gc_sha256" ]]; then
     gc_mode=owner_disabled_pinned
-  else
-    [[ -f "$state" && ! -L "$state" ]] || die "GC baseline unavailable"
-    verify_gc_file "$state"
-    old_sha=$(cat "$state")
-    [[ "$old_sha" =~ ^[a-f0-9]{40}$ ]] || die "invalid prior release SHA"
-    old_release="$base/releases/main-$old_sha"
-    verify_gc_dir "$base/releases"
-    verify_gc_dir "$old_release"
+  fi
+elif [[ -e "$base/scripts" || -L "$base/scripts" || -e "$state" || -L "$state" ]]; then
+  die "installed GC module unavailable"
+fi
+
+# Check the previous receipt for every delivery, not only an idempotent retry.
+# A recorded owner-disabled mode can never become source through source deploy.
+if [[ -e "$state" || -L "$state" ]]; then
+  verify_gc_file "$state"
+  gc_prior_state_hash=$(gc_hash "$state")
+  old_sha=$(cat "$state")
+  [[ "$old_sha" =~ ^[a-f0-9]{40}$ ]] || die "invalid prior release SHA"
+  old_release="$base/releases/main-$old_sha"
+  old_receipt="$old_release/.deployment-receipt.txt"
+  verify_gc_dir "$base/releases"
+  verify_gc_dir "$old_release"
+  verify_gc_file "$old_receipt"
+  gc_prior_receipt_hash=$(gc_hash "$old_receipt")
+  grep -Fxq "SHA=$old_sha" "$old_receipt" || die "GC baseline receipt mismatch"
+  if [[ "$gc_mode" == source ]]; then
     verify_gc_dir "$old_release/scripts"
-    [[ -f "$old_release/.deployment-receipt.txt" &&
-       ! -L "$old_release/.deployment-receipt.txt" ]] || die "GC baseline receipt missing"
-    verify_gc_file "$old_release/.deployment-receipt.txt"
-    grep -Fxq "SHA=$old_sha" "$old_release/.deployment-receipt.txt" ||
-      die "GC baseline receipt mismatch"
     old_gc="$old_release/scripts/h01_docker_gc_safe.py"
     verify_gc_file "$old_gc"
     [[ "$gc_before" == "$(gc_hash "$old_gc")" ]] || die "unrecognized GC drift"
   fi
-elif [[ -e "$base/scripts" || -L "$base/scripts" || -e "$state" || -L "$state" ]]; then
-  die "installed GC module unavailable"
+  verify_gc_receipt_mode "$old_receipt"
+  gc_prior_checked=yes
+  verify_prior_gc_receipt_unchanged
+elif [[ "$gc_present" == yes && "$gc_mode" == source ]]; then
+  die "GC baseline unavailable"
 fi
 
 if [[ -r "$state" && "$(cat "$state")" == "$sha" && \
@@ -129,30 +176,12 @@ if [[ -r "$state" && "$(cat "$state")" == "$sha" && \
       grep -Fxq "SHA=$sha" "$base/releases/main-$sha/.deployment-receipt.txt" && \
       systemctl is-active --quiet hermes-control-center.service && \
       [[ "$(curl -fsS --max-time 5 --noproxy '*' --max-redirs 0 --write-out '%{http_code}' http://127.0.0.1:9133/healthz 2>/dev/null)" == ok200 ]]; then
-  # A previous success is not current proof: check the effective GC file,
-  # its trusted receipt and the recorded mode before returning success.
-  verify_gc_file "$state"
-  verify_gc_dir "$base/releases"
-  verify_gc_dir "$base/releases/main-$sha"
-  receipt="$base/releases/main-$sha/.deployment-receipt.txt"
-  verify_gc_file "$receipt"
-  gc_receipt_before=$(gc_hash "$receipt")
-  gc_receipt_modes=$(grep -c '^[[:space:]]*GC_MODE' "$receipt" || true)
-  case "$gc_receipt_modes" in
-    0)
-      # Legacy receipts do not record a mode. Only the exact known
-      # owner-disabled module proves the intended protection in that case.
-      [[ "$gc_mode" == owner_disabled_pinned ]] || die "legacy GC mode unverified"
-      ;;
-    1)
-      grep -Fxq "GC_MODE=$gc_mode" "$receipt" || die "GC receipt mode mismatch"
-      ;;
-    *) die "ambiguous GC receipt mode" ;;
-  esac
+  # The effective GC file and the validated prior receipt must still match.
+  [[ "$gc_prior_checked" == yes && "$old_sha" == "$sha" ]] || die "GC baseline unavailable"
+  verify_prior_gc_receipt_unchanged
   verify_gc_dir "$base/scripts"
   verify_gc_file "$gc_path"
-  [[ "$(gc_hash "$gc_path")" == "$gc_before" &&
-     "$(gc_hash "$receipt")" == "$gc_receipt_before" ]] || die "GC state changed during check"
+  [[ "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC state changed during check"
   echo "ALREADY_DEPLOYED=$sha"
   exit 0
 fi
@@ -292,12 +321,14 @@ done
 [[ -f "$work/src/scripts/h01_docker_gc_safe.py" &&
    ! -L "$work/src/scripts/h01_docker_gc_safe.py" ]] || die "release GC module unavailable"
 [[ ! -e "$release" && ! -e "$ui_release" ]] || die "release path already exists"
+verify_prior_gc_receipt_unchanged
 mv -T -- "$work/src" "$release"
 release_created=yes
 mkdir -m 0700 "$backup"
 for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins; do
   cp -a -- "$release/$m" "$base/.incoming-$short-$m"
   if [[ "$m" == scripts ]]; then
+    verify_prior_gc_receipt_unchanged
     if [[ "$gc_present" == yes ]]; then
       verify_gc_file "$gc_path"
       [[ "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC changed during deploy"
