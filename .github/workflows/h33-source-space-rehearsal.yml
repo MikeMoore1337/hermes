@@ -14,10 +14,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     steps:
-      - name: Check out the public source revision under rehearsal
+      - name: Check out the exact handler fix under rehearsal
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 497e6a8cc55cb6552ba9b9df53b529d2aaf99cd9
+          ref: 434371d1010deaf5f9a6577c06f1e8848074c3b3
+          fetch-depth: 3
           persist-credentials: false
 
       - name: Measure source layout and run the offline suite with bounded scratch
@@ -25,15 +26,20 @@ jobs:
         run: |
           set -Eeuo pipefail
           [[ "$GITHUB_EVENT_NAME" == pull_request && "$RUNNER_ENVIRONMENT" == github-hosted ]]
-          release=497e6a8cc55cb6552ba9b9df53b529d2aaf99cd9
+          release=434371d1010deaf5f9a6577c06f1e8848074c3b3
+          baseline=497e6a8cc55cb6552ba9b9df53b529d2aaf99cd9
           [[ "$(git rev-parse HEAD)" == "$release" ]]
           archive="$RUNNER_TEMP/hermes-source-space.tar.gz"
           git archive --format=tar.gz --output="$archive" "$release"
-          sudo -n bash -s -- "$archive" "$release" <<'LAB'
+          baseline_handler="$RUNNER_TEMP/hermes-source-baseline.sh"
+          git show "$baseline:deploy/hermes-main-deploy.sh" >"$baseline_handler"
+          sudo -n bash -s -- "$archive" "$release" "$baseline_handler" <<'LAB'
           set -Eeuo pipefail
           umask 077
           archive="$1"
           release="$2"
+          baseline_handler="$3"
+          systemctl --version | sed -n '1p'
           [[ "$EUID" == 0 && "$release" =~ ^[a-f0-9]{40}$ ]]
           [[ "$(stat -c %s "$archive")" -le 30000000 ]]
           gzip -t "$archive"
@@ -60,17 +66,45 @@ jobs:
           tar -xzf "$lab/source.tar.gz" -C "$lab/src" --no-same-owner --no-same-permissions
           printf '%s  %s\n' \
             58e3e83b5e35a73f0b8e2ac6717797ba6e316ef6c18859da43f88f34bf9dbf99 \
-            "$lab/src/deploy/hermes-main-deploy.sh" | sha256sum -c
+            "$baseline_handler" | sha256sum -c
           chmod -R a+rX,go-w "$lab/src"
 
+          # The production handler remains inert. Exercise only its isolated
+          # validation function against this disposable runner.
+          new_handler="$lab/src/deploy/hermes-main-deploy.sh"
+          bash -n "$baseline_handler"
+          bash -n "$new_handler"
+          for version in baseline new; do
+            handler="$baseline_handler"
+            if [[ "$version" == new ]]; then handler="$new_handler"; fi
+            sed -n '/^isolated_python() {$/,/^}$/p' "$handler" >"$lab/$version-function.sh"
+            grep -Fxq 'isolated_python() {' "$lab/$version-function.sh"
+            bash -n "$lab/$version-function.sh"
+          done
+
+          work="$lab"
+          die() { printf '%s\n' "$*" >&2; exit 1; }
+          cat >"$lab/baseline-probe.py" <<'BASELINE'
+          import os
+
+          home = os.environ["HOME"]
+          filesystem = os.statvfs(home)
+          capacity = filesystem.f_blocks * filesystem.f_frsize
+          print("SOURCE_REHEARSAL_BASELINE_HOME_BOUNDED=" + ("yes" if capacity <= 64 << 20 else "no"))
+          BASELINE
+          chmod 0644 "$lab/baseline-probe.py"
+          (
+            source "$lab/baseline-function.sh"
+            isolated_python --full-unit-suite "$lab/baseline-probe.py" >"$lab/baseline.log"
+          )
+          grep -Fx 'SOURCE_REHEARSAL_BASELINE_HOME_BOUNDED=no' "$lab/baseline.log"
+          source "$lab/new-function.sh"
           cat >"$lab/measure.py" <<'PYTHON'
           import os
           import subprocess
           import sys
 
-          limits = {"/tmp": 128 << 20, "/var/tmp": 128 << 20}
-          if sys.argv[1] == "full":
-              limits[os.environ["HOME"]] = 64 << 20
+          limits = {"/tmp": 128 << 20, "/var/tmp": 128 << 20, os.environ["HOME"]: 64 << 20}
           filesystems = set()
           for path, limit in limits.items():
               observed = os.statvfs(path)
@@ -88,7 +122,7 @@ jobs:
               return total
 
           peak = usage()
-          with subprocess.Popen([sys.executable, *sys.argv[2:]]) as child:
+          with subprocess.Popen([sys.executable, *sys.argv[1:]]) as child:
               while child.poll() is None:
                   try:
                       child.wait(timeout=0.1)
@@ -99,40 +133,12 @@ jobs:
           raise SystemExit(child.returncode)
           PYTHON
           chmod 0644 "$lab/measure.py"
-          [[ "$(id -u nobody)" == 65534 && "$(id -g nobody)" == 65534 ]]
 
-          run_check() {
-            local kind="$1"
-            shift
-            local limit=240
-            local restrict_suid=yes
-            local scratch="/tmp:rw,nosuid,nodev,size=128M,mode=1777 /var/tmp:rw,nosuid,nodev,size=128M,mode=1777"
-            # The rehearsal uses explicit private mounts for both temporary
-            # directories. DynamicUser would imply PrivateTmp and mask them.
-            local -a identity=(-p DynamicUser=no -p User=65534 -p Group=65534
-                              -p CapabilityBoundingSet=)
-            local -a environment=()
-            if [[ "$kind" == full ]]; then
-              limit=540
-              restrict_suid=no
-              scratch+=" /var/cache/hermes-ci-source-budget:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534"
-              identity+=(-p CacheDirectory=hermes-ci-source-budget -p CacheDirectoryMode=0700)
-              environment=(-E HOME=/var/cache/hermes-ci-source-budget)
-            fi
-            systemd-run --wait --collect --pipe --quiet \
-              "${identity[@]}" -p "WorkingDirectory=$lab/src" -p "RestrictSUIDSGID=$restrict_suid" \
-              -p PrivateNetwork=yes -p NoNewPrivileges=yes -p ProtectSystem=strict \
-              -p ProtectHome=yes -p PrivateTmp=no -p PrivateDevices=yes \
-              -p MemoryMax=1G -p TasksMax=128 -p "RuntimeMaxSec=$limit" \
-              -p "TemporaryFileSystem=$scratch" -E PYTHONDONTWRITEBYTECODE=1 \
-              "${environment[@]}" /usr/bin/python3 -B "$lab/measure.py" "$kind" "$@"
-          }
-
-          run_check quick scripts/validate_repo.py
-          run_check quick scripts/check_policy_index.py
-          run_check quick scripts/check_markdown_links.py
-          if ! run_check full -m unittest discover -s tests -q > "$lab/tests.log" 2>&1; then
-            grep -E '^(FAIL:|ERROR:|FAILED|Ran |SOURCE_REHEARSAL_|scratch filesystem|OK)' "$lab/tests.log" | tail -25
+          isolated_python scripts/validate_repo.py
+          isolated_python scripts/check_policy_index.py
+          isolated_python scripts/check_markdown_links.py
+          if ! isolated_python --full-unit-suite "$lab/measure.py" -m unittest discover -s tests -q > "$lab/tests.log" 2>&1; then
+            grep -E '^(FAIL:|ERROR:|FAILED|Ran |SOURCE_REHEARSAL_|scratch filesystem|FULL_SUITE_SCRATCH_INVALID|OK)' "$lab/tests.log" | tail -25
             exit 1
           fi
           grep -Eq '^OK( \(skipped=[0-9]+\))?$' "$lab/tests.log"
