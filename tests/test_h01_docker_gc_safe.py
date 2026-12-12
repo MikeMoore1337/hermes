@@ -23,6 +23,35 @@ class H01GCProtectionTests(unittest.TestCase):
                               Path(directory.name).resolve() / "h454-rollback-gc.json")
         policy.start()
         self.addCleanup(policy.stop)
+        active = patch.object(gc.paired, "ACTIVE_POLICY",
+                              Path(directory.name).resolve() / "h33-wss-active.json")
+        active.start()
+        self.addCleanup(active.stop)
+        host_guard = patch.object(gc.paired, "require_no_host_cutover_pending")
+        host_guard.start()
+        self.addCleanup(host_guard.stop)
+
+    def test_unresolved_host_cutover_blocks_legacy_and_paired_before_image_or_pruning(self):
+        root, hostname = self.host()
+        with root, hostname, patch.object(gc.paired, "require_no_host_cutover_pending",
+                                           side_effect=gc.paired.Blocked("HOST_CUTOVER_PENDING")), \
+                patch.object(gc, "protected_identity") as pin, \
+                patch.object(gc.paired, "load_policy") as policy, \
+                patch.object(gc.subprocess, "run") as child:
+            with self.assertRaisesRegex(gc.GCBlocked, "paired_gc_host_cutover_pending"):
+                gc.run_gc(apply=True)
+        pin.assert_not_called()
+        policy.assert_not_called()
+        child.assert_not_called()
+
+    def test_active_pin_opt_in_never_uses_legacy_gc_without_paired_policy(self):
+        root, hostname = self.host()
+        with root, hostname, patch.object(gc, "safe_image", return_value="sha256:" + "a" * 64), \
+                patch.object(gc.paired, "active_pins_path", return_value=Path("/synthetic/active/pins.json")), \
+                patch.object(gc.subprocess, "run") as child:
+            with self.assertRaisesRegex(gc.GCBlocked, "paired_policy_required_for_active_pins"):
+                gc.run_gc(apply=True)
+            child.assert_not_called()
 
     def test_unreadable_policy_never_falls_back_to_legacy_gc(self):
         root, hostname = self.host()
@@ -73,40 +102,33 @@ class H01GCProtectionTests(unittest.TestCase):
                 gc.run_gc(apply=True)
         child.assert_not_called()
 
-    def test_gc_preserves_bounded_policy_image_label(self):
+    def test_legacy_apply_is_blocked_without_paired_policy(self):
         root, hostname = self.host()
         image = "sha256:" + "a" * 64
         with root, hostname, patch.object(gc, "safe_image", return_value=image) as check, \
                 patch.object(gc.subprocess, "run", return_value=Mock(returncode=0)) as child:
-            result = gc.run_gc(apply=True)
-        self.assertEqual(result["status"], "GC_PASS")
-        self.assertEqual(check.call_count, 2)
-        self.assertEqual(child.call_count, 3)
-        self.assertEqual(child.call_args_list[-1].args[0], gc.GC_JOBS[-1][1])
-        self.assertEqual(gc.GC_JOBS[-1][1], (
-            "docker", "image", "prune", "-af", "--filter", "until=168h",
-            "--filter", "label!=hermes.native.tool.policy=bounded-v0222",
-        ))
-        # No unfenced image-prune command is permitted.
-        for name, args in gc.GC_JOBS:
-            if args[:3] == ("docker", "image", "prune"):
-                self.assertIn(gc.PROTECTED_POLICY_LABEL, args)
+            with self.assertRaisesRegex(gc.GCBlocked, "paired_policy_required_for_apply"):
+                gc.run_gc(apply=True)
+        check.assert_called_once()
+        child.assert_not_called()
 
-    def test_failed_prior_stage_never_runs_image_prune(self):
+    def test_failed_paired_gc_never_runs_legacy_prune(self):
         root, hostname = self.host()
         with root, hostname, patch.object(gc, "safe_image", return_value="sha256:" + "a" * 64), \
-                patch.object(gc.subprocess, "run", side_effect=[
-                    Mock(returncode=0), Mock(returncode=1),
-                ]) as child:
-            with self.assertRaisesRegex(gc.GCBlocked, "builder_failed"):
+                patch.object(gc.paired, "load_policy", return_value=gc.paired.EXPECTED_POLICY), \
+                patch.object(gc.paired, "run", side_effect=gc.paired.Blocked("TEST_HOLD")), \
+                patch.object(gc.subprocess, "run") as child:
+            with self.assertRaisesRegex(gc.GCBlocked, "paired_gc_test_hold"):
                 gc.run_gc(apply=True)
-        self.assertEqual(child.call_count, 2)
+        child.assert_not_called()
 
     def test_after_gc_image_must_still_match_exact_digest(self):
         root, hostname = self.host()
         with root, hostname, patch.object(gc, "safe_image", side_effect=[
                     "sha256:" + "a" * 64, "sha256:" + "b" * 64,
-                ]), patch.object(gc.subprocess, "run", return_value=Mock(returncode=0)):
+                ]), patch.object(gc.paired, "load_policy", return_value=gc.paired.EXPECTED_POLICY), \
+                patch.object(gc.paired, "run", return_value={"removed_pairs": 1}), \
+                patch.object(gc.subprocess, "run", return_value=Mock(returncode=0)):
             with self.assertRaisesRegex(gc.GCBlocked, "h01_image_changed_after_gc"):
                 gc.run_gc(apply=True)
 
@@ -115,12 +137,13 @@ class H01GCProtectionTests(unittest.TestCase):
         wrapper = path.read_text(encoding="utf-8")
         self.assertIn("set -euo pipefail", wrapper)
         self.assertIn("cd /opt/hermes-agent-owner", wrapper)
-        self.assertIn("scripts.h01_docker_gc_safe --apply", wrapper)
+        self.assertIn("scripts.h01_docker_gc_safe --scheduled", wrapper)
+        self.assertNotIn("--apply", wrapper)
         self.assertNotIn("docker image prune", wrapper)
         self.assertNotIn("docker system prune", wrapper)
 
 
-    def test_explicit_verified_archive_allows_same_existing_gc_policy(self):
+    def test_verified_archive_allows_preview_but_not_legacy_apply(self):
         root, hostname = self.host()
         image = "sha256:" + "a" * 64
         with root, hostname, patch.object(gc, "safe_image",
@@ -130,11 +153,10 @@ class H01GCProtectionTests(unittest.TestCase):
             self.assertEqual(gc.run_gc(), {"status": "DRY_RUN",
                              "pin": "ARCHIVED_VERIFIED", "mutated": False})
             child.assert_not_called()
-            self.assertEqual(gc.run_gc(apply=True), {"status": "GC_PASS",
-                             "pin": "ARCHIVED_VERIFIED", "mutated": True})
-        self.assertEqual(archive.call_count, 3)
-        self.assertEqual([call.args[0] for call in child.call_args_list],
-                         [args for _, args in gc.GC_JOBS])
+            with self.assertRaisesRegex(gc.GCBlocked, "paired_policy_required_for_apply"):
+                gc.run_gc(apply=True)
+        self.assertEqual(archive.call_count, 2)
+        child.assert_not_called()
 
     def test_invalid_installed_pin_never_falls_back_to_archive(self):
         root, hostname = self.host()
@@ -152,6 +174,8 @@ class H01GCProtectionTests(unittest.TestCase):
                 side_effect=H01Denied("patched_image_not_verified")), \
                 patch.object(gc, "verify_archived_pin", side_effect=[
                     "sha256:" + "a" * 64, gc.GCBlocked("h01_archive_hash_mismatch")]), \
+                patch.object(gc.paired, "load_policy", return_value=gc.paired.EXPECTED_POLICY), \
+                patch.object(gc.paired, "run", return_value={"removed_pairs": 1}), \
                 patch.object(gc.subprocess, "run", return_value=Mock(returncode=0)):
             with self.assertRaisesRegex(gc.GCBlocked, "h01_image_missing_after_gc"):
                 gc.run_gc(apply=True)

@@ -453,7 +453,14 @@ class GitHubRealCheckoutBundleSmoke(unittest.TestCase):
 
     def test_actual_checkout_exact_sha_build_and_verify_both_target_bundles(self):
         root = Path(os.environ["GITHUB_WORKSPACE"])
-        expected_sha = os.environ["GITHUB_SHA"]
+        # Pull-request GITHUB_SHA is GitHub's temporary merge commit. The
+        # quality workflow explicitly checks out the PR head instead.
+        if (os.environ.get("HERMES_CI_EXACT_PR_HEAD") == "1"
+                and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"):
+            event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+            expected_sha = event["pull_request"]["head"]["sha"]
+        else:
+            expected_sha = os.environ["GITHUB_SHA"]
         actual_sha = subprocess.run(
             ["git", "--no-replace-objects", "-C", str(root),
              "rev-parse", "HEAD"],

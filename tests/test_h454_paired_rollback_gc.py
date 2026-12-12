@@ -34,6 +34,36 @@ def fixture():
     return items, pins
 
 
+def recovery_fixture():
+    result = {}
+    for index, (name, (cid, image, network)) in enumerate(gc.REQUIRED_RECOVERY_CONTAINERS.items(), 1):
+        item = container(name, 10000 + index, network=network)
+        item.update(id=cid, image=image)
+        result[name] = item
+    return result
+
+
+class RecoveryAnchorTests(TestCase):
+    def test_exact_stopped_anchors_and_images_are_required(self):
+        items = recovery_fixture()
+        refs = set(gc.CAPACITY_RECOVERY_ANCHORS | gc.CURRENT_CUTOVER_ANCHORS)
+        gc.require_recovery_anchors(items, refs)
+        name = next(iter(items))
+        for field, value in (("id", "0" * 64), ("image", "sha256:" + "0" * 64),
+                             ("status", "running"), ("running", True), ("restarting", True),
+                             ("readonly", False), ("network", "bridge")):
+            broken = {key: dict(item) for key, item in items.items()}
+            broken[name][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(gc.Blocked, "RECOVERY_ANCHOR_DRIFT"):
+                gc.require_recovery_anchors(broken, refs)
+        broken = dict(items)
+        del broken[name]
+        with self.assertRaisesRegex(gc.Blocked, "RECOVERY_ANCHOR_DRIFT"):
+            gc.require_recovery_anchors(broken, refs)
+        with self.assertRaisesRegex(gc.Blocked, "RECOVERY_ANCHOR_UNPROTECTED"):
+            gc.require_recovery_anchors(items, refs - {name})
+
+
 class RetentionTests(TestCase):
     def selected(self, items, pins, refs=None):
         return [p["suffix"] for p in gc.plan(items, pins, refs or set(), NOW)[0]]
@@ -65,10 +95,21 @@ class RetentionTests(TestCase):
 
     def test_unknown_anchors_and_candidates_never_in_scope(self):
         for name in ("stage1-rollback","native3-v2-rollback","native3-rollback",
-                     "native-status-rollback","personal-foo-candidate","other-rollback"):
+                     "native-status-rollback","personal-foo-candidate","other-rollback",
+                     "personal-1035-rollback"):
             self.assertFalse(gc.in_scope(name), name)
         self.assertTrue(gc.in_scope("personal-new-release-rollback"))
         self.assertTrue(gc.in_scope("root-1021-rollback"))
+
+    def test_capacity_history_pair_is_not_selected_even_without_pin_reference(self):
+        items, pins = fixture()
+        for prefix in (gc.RELAY, gc.PROXY):
+            old_name = prefix + "-h454-personal-fixture-6-rollback"
+            new_name = prefix + "-h454-personal-1035-rollback"
+            item = items.pop(old_name)
+            item["name"] = new_name
+            items[new_name] = item
+        self.assertNotIn("personal-1035-rollback", self.selected(items, pins))
 
     def test_shared_image_pin_does_not_prevent_retiring_unpinned_objects(self):
         items,pins=fixture()
@@ -91,6 +132,15 @@ class RetentionTests(TestCase):
 
 
 class ImageTests(TestCase):
+    def test_expired_scheduled_scope_refuses_before_exact_image_removal(self):
+        image = "sha256:" + "a" * 64
+        with patch.object(gc, "docker", return_value='["' + image + '",[],{}]') as command:
+            guard = Mock(side_effect=h01.GCBlocked("scheduled_approval_outside_window"))
+            with self.assertRaisesRegex(h01.GCBlocked, "scheduled_approval_outside_window"):
+                gc.maybe_remove_image(image, {}, set(), before_delete=guard)
+        command.assert_called_once_with("image", "inspect", "--format", gc.IMAGE_FORMAT, image)
+        guard.assert_called_once_with()
+
     def test_exact_unreferenced_hermes_image_only(self):
         image="sha256:"+"a"*64
         with patch.object(gc,"docker",side_effect=[
@@ -117,7 +167,7 @@ class ImageTests(TestCase):
                 self.assertFalse(gc.maybe_remove_image(image,{},set()))
                 command.assert_called_once()
 
-    def test_opt_in_gc_uses_no_global_image_prune(self):
+    def test_opt_in_gc_uses_no_global_image_or_builder_prune(self):
         with patch.object(h01.os,"geteuid",return_value=0), \
                 patch.object(h01.socket,"gethostname",return_value=h01.TARGET_HOST), \
                 patch.object(h01,"protected_identity",return_value=("ARCHIVED_VERIFIED","sha256:"+"c"*64)), \
@@ -126,8 +176,44 @@ class ImageTests(TestCase):
                 patch.object(h01.subprocess,"run",return_value=Mock(returncode=0)) as command:
             self.assertEqual(h01.run_gc(apply=True)["paired_gc"]["removed_pairs"],1)
             pairs.assert_called_once_with(apply=True)
-            command.assert_called_once()
-            self.assertEqual(command.call_args.args[0],h01.GC_JOBS[1][1])
+            command.assert_not_called()
+
+    def test_h01_wrapper_forwards_exact_approved_pair(self):
+        items, pins = fixture()
+        candidates, _ = gc.plan(items, pins, set(), NOW)
+        approved = [gc.pair_identity(candidates[0])]
+        with patch.object(h01.os, "geteuid", return_value=0), \
+                patch.object(h01.socket, "gethostname", return_value=h01.TARGET_HOST), \
+                patch.object(h01, "protected_identity", return_value=("VERIFIED", "sha256:" + "c" * 64)), \
+                patch.object(gc, "require_no_host_cutover_pending"), \
+                patch.object(gc, "load_policy", return_value=gc.EXPECTED_POLICY), \
+                patch.object(gc, "run", return_value={"removed_pairs": 1}) as pairs:
+            self.assertEqual(h01.run_gc(apply=True, approved_pairs=approved)["status"], "GC_PASS")
+        pairs.assert_called_once_with(apply=True, approved_pairs=approved)
+
+    def test_h01_wrapper_rejects_unscoped_paired_apply(self):
+        with patch.object(h01.os, "geteuid", return_value=0), \
+                patch.object(h01.socket, "gethostname", return_value=h01.TARGET_HOST), \
+                patch.object(h01, "protected_identity", return_value=("VERIFIED", "sha256:" + "c" * 64)), \
+                patch.object(gc, "require_no_host_cutover_pending"), \
+                patch.object(gc, "load_policy", return_value=gc.EXPECTED_POLICY), \
+                patch.object(gc, "docker") as docker:
+            with self.assertRaisesRegex(h01.GCBlocked, "paired_gc_exact_approval_required"):
+                h01.run_gc(apply=True)
+        docker.assert_not_called()
+
+    def test_h01_cli_preserves_all_five_approved_identity_fields(self):
+        import contextlib
+        import io
+        items, pins = fixture()
+        candidates, _ = gc.plan(items, pins, set(), NOW)
+        approved = gc.pair_identity(candidates[0])
+        argv = ["h01-gc", "--apply", "--approved-pair", *approved]
+        with patch("sys.argv", argv), \
+                patch.object(h01, "run_gc", return_value={"status": "GC_PASS"}) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(h01.main(), 0)
+        run.assert_called_once_with(apply=True, approved_pairs=[list(approved)])
 
 
     def test_pinned_tag_blocks_removal_even_without_a_container(self):
@@ -137,6 +223,47 @@ class ImageTests(TestCase):
         with patch.object(gc,"docker",return_value=json.dumps([image,[tag],{}])) as command:
             self.assertFalse(gc.maybe_remove_image(image,{}, {tag}))
             command.assert_called_once()
+
+
+class ApprovalScopeTests(TestCase):
+    def test_paired_cli_never_bypasses_h01_wrapper_for_apply(self):
+        import contextlib
+        import io
+        output = io.StringIO()
+        with patch.object(gc.sys, "argv", ["gc", "--apply"]), \
+                patch.object(gc, "run") as run, contextlib.redirect_stdout(output):
+            self.assertEqual(gc.main(), 2)
+        run.assert_not_called()
+        self.assertIn('"reason": "H01_WRAPPER_REQUIRED"', output.getvalue())
+
+    def test_apply_requires_exact_scope_before_policy_or_docker(self):
+        with patch.object(gc.os, "geteuid", return_value=0), \
+                patch.object(gc.socket, "gethostname", return_value=gc.HOST), \
+                patch.object(gc, "load_policy") as policy, patch.object(gc, "docker") as docker:
+            with self.assertRaisesRegex(gc.Blocked, "EXACT_APPROVAL_REQUIRED"):
+                gc.run(apply=True)
+        policy.assert_not_called()
+        docker.assert_not_called()
+
+    def test_exact_subset_and_changed_or_duplicate_identity(self):
+        items, pins = fixture()
+        candidates, _ = gc.plan(items, pins, set(), NOW)
+        first = gc.pair_identity(candidates[0])
+        self.assertEqual(gc.select_approved(candidates, [first]), [candidates[0]])
+        changed = list(first)
+        changed[1] = "a" * 64
+        with self.assertRaisesRegex(gc.Blocked, "APPROVAL_SCOPE_DRIFT"):
+            gc.select_approved(candidates, [changed])
+        with self.assertRaisesRegex(gc.Blocked, "APPROVAL_SCOPE_INVALID"):
+            gc.select_approved(candidates, [first, first])
+        with self.assertRaisesRegex(gc.Blocked, "APPROVAL_SCOPE_INVALID"):
+            gc.select_approved(candidates, [])
+        recent_relay = items[gc.RELAY + "-h454-personal-fixture-1-rollback"]
+        recent_proxy = items[gc.PROXY + "-h454-personal-fixture-1-rollback"]
+        recent = ("personal-fixture-1-rollback", recent_relay["id"], recent_proxy["id"],
+                  recent_relay["image"], recent_proxy["image"])
+        with self.assertRaisesRegex(gc.Blocked, "APPROVAL_SCOPE_DRIFT"):
+            gc.select_approved(candidates, [recent])
 
 
 class StorageProtectionTests(TestCase):
@@ -150,15 +277,24 @@ class StorageProtectionTests(TestCase):
 
 
 class ApplyTests(TestCase):
-    def execute(self, *, apply=True, fail_after_proxy=False):
+    def execute(self, *, apply=True, fail_after_proxy=False, approved_count=None, scope_drift=False,
+                anchor_drift_after_proxy=False):
         from contextlib import ExitStack, nullcontext
         from pathlib import Path
         import tempfile
 
         items,pins=fixture()
+        items.update(recovery_fixture())
         for c in items.values():
             old=datetime.fromisoformat(c["finished"])
             c["finished"]=(datetime.now(timezone.utc)-(NOW-old)).isoformat()
+        refs = set(gc.CAPACITY_RECOVERY_ANCHORS | gc.CURRENT_CUTOVER_ANCHORS)
+        candidates, _ = gc.plan(items, pins, refs, datetime.now(timezone.utc))
+        approved = [gc.pair_identity(pair) for pair in candidates[:approved_count]]
+        if scope_drift:
+            last = list(approved[-1])
+            last[1] = "a" * 64
+            approved[-1] = tuple(last)
         commands=[]
         markers=[]
         temp=tempfile.TemporaryDirectory()
@@ -179,46 +315,68 @@ class ApplyTests(TestCase):
             if fail_after_proxy and target["name"].startswith(gc.RELAY+"-h454-"):
                 raise gc.Blocked("DOCKER_COMMAND_FAILED")
             del items[target["name"]]
+            if anchor_drift_after_proxy and target["name"].startswith(gc.PROXY+"-h454-"):
+                del items[next(iter(gc.REQUIRED_RECOVERY_CONTAINERS))]
             return target["id"]
         with ExitStack() as stack:
             for name,value in [("STATE",root),("load_policy",Mock(return_value=gc.EXPECTED_POLICY)),
                     ("locked",Mock(side_effect=lambda **kw:nullcontext())),
-                    ("protected_refs",Mock(return_value=(pins,set()))),
+                    ("protected_refs",Mock(return_value=(pins,refs))),
                     ("inventory",Mock(side_effect=lambda:dict(items))),
                     ("pending",pending),("docker",docker),
                     ("maybe_remove_image",Mock(return_value=False))]:
                 stack.enter_context(patch.object(gc,name,value))
             stack.enter_context(patch.object(gc.os,"geteuid",return_value=0))
             stack.enter_context(patch.object(gc.socket,"gethostname",return_value=gc.HOST))
+            if scope_drift:
+                with self.assertRaisesRegex(gc.Blocked, "APPROVAL_SCOPE_DRIFT"):
+                    gc.run(apply=True, approved_pairs=approved)
+                self.assertEqual(commands, [])
+                self.assertEqual(markers, [])
+                return
             if fail_after_proxy:
                 with self.assertRaisesRegex(gc.Blocked,"DOCKER_COMMAND_FAILED"):
-                    gc.run(apply=True)
+                    gc.run(apply=True, approved_pairs=approved)
                 self.assertTrue((root/"pending.json").is_file())
                 before=len(commands)
                 with self.assertRaisesRegex(gc.Blocked,"PREVIOUS_GC_INTERRUPTED"):
-                    gc.run(apply=True)
+                    gc.run(apply=True, approved_pairs=approved)
                 self.assertEqual(len(commands),before)
                 self.assertIn(gc.RELAY+"-h454-personal-fixture-6-rollback",items)
                 self.assertNotIn(gc.PROXY+"-h454-personal-fixture-6-rollback",items)
                 return
-            result=gc.run(apply=apply)
+            if anchor_drift_after_proxy:
+                with self.assertRaisesRegex(gc.Blocked, "RECOVERY_ANCHOR_DRIFT"):
+                    gc.run(apply=True, approved_pairs=approved)
+                self.assertEqual(len(commands), 1)
+                self.assertTrue((root/"pending.json").is_file())
+                return
+            result=gc.run(apply=apply, approved_pairs=approved if apply else None)
         self.assertIn(gc.RELAY,items)
         self.assertIn(gc.PROXY,items)
         if not apply:
             self.assertEqual(commands,[])
             self.assertEqual(markers,[])
             self.assertEqual(result["removed_pairs"],0)
+            self.assertEqual(result["candidate_identities"], [gc.pair_identity(pair) for pair in candidates])
         else:
-            self.assertEqual(result["removed_pairs"],3)
-            self.assertEqual(len(commands),6)
+            count = len(approved)
+            self.assertEqual(result["removed_pairs"],count)
+            self.assertEqual(len(commands),2*count)
             self.assertEqual([x[2] for x in commands],[
-                f"{n:064x}" for n in (16,6,15,5,14,4)])
+                f"{n:064x}" for n in (16,6,15,5,14,4)][:2*count])
             self.assertFalse((root/"pending.json").exists())
-            self.assertEqual(len(markers),3)
-            self.assertEqual(len(items),8)
+            self.assertEqual(len(markers),count)
+            self.assertEqual(len(items),19-2*count)
 
     def test_apply_removes_proxy_before_relay_without_force(self):
         self.execute()
+
+    def test_apply_retains_unapproved_pairs(self):
+        self.execute(approved_count=1)
+
+    def test_one_changed_approved_pair_blocks_before_any_removal(self):
+        self.execute(scope_drift=True)
 
     def test_read_only_plan_never_writes_or_deletes(self):
         self.execute(apply=False)
@@ -226,8 +384,44 @@ class ApplyTests(TestCase):
     def test_partial_removal_stops_and_persists_marker(self):
         self.execute(fail_after_proxy=True)
 
+    def test_anchor_drift_after_proxy_removal_blocks_relay_and_keeps_journal(self):
+        self.execute(anchor_drift_after_proxy=True)
+
 
 class WrapperFailureTests(TestCase):
+    def test_capacity_marker_blocks_protected_refs_even_without_host_markers(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pins = root / "pins"
+            approvals = root / "approvals"
+            pins.mkdir()
+            approvals.mkdir()
+            (pins / "capacity-1031-cutover.pending").write_bytes(b"CAPACITY_1031\n")
+            with patch.object(gc, "PIN_ROOT", pins), \
+                    patch.object(gc, "APPROVAL_ROOT", approvals), \
+                    patch.object(gc, "private_dir"), \
+                    patch.object(gc, "require_no_host_cutover_pending"):
+                with self.assertRaisesRegex(gc.Blocked, "^ROLLOUT_PENDING$"):
+                    gc.protected_refs()
+
+    def test_paired_apply_does_not_prune_shared_builder_or_images(self):
+        report = {"status": "APPLIED", "removed_pairs": 1}
+        with patch.object(h01.os, "geteuid", return_value=0), \
+                patch.object(h01.socket, "gethostname", return_value=h01.TARGET_HOST), \
+                patch.object(h01, "protected_identity", return_value=("ARCHIVED_VERIFIED", "sha256:" + "c" * 64)) as pin, \
+                patch.object(gc, "load_policy", return_value=gc.EXPECTED_POLICY), \
+                patch.object(gc, "run", return_value=report) as paired, \
+                patch.object(h01.subprocess, "run") as child:
+            result = h01.run_gc(apply=True)
+        self.assertEqual(result["paired_gc"], report)
+        self.assertEqual(result["status"], "GC_PASS")
+        self.assertEqual(pin.call_count, 2)
+        paired.assert_called_once_with(apply=True)
+        child.assert_not_called()
+
     def test_pair_refusal_is_reported_without_builder_or_image_prune(self):
         with patch.object(h01.os,"geteuid",return_value=0), \
                 patch.object(h01.socket,"gethostname",return_value=h01.TARGET_HOST), \
