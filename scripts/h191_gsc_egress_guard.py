@@ -703,14 +703,28 @@ def upgrade_unit(uid: int, gid: int) -> None:
 def _automatic_refresh_gate() -> None:
     """An on-demand guard may update pins while the daily timer is enabled.
 
-    The GSC process itself must not be running. During a systemd dependency
-    transaction GSC may be 'activating' with MainPID=0 while waiting for us.
+    The collector may be waiting in the same start transaction, or remain
+    failed from an earlier run until the guard dependency succeeds.
     """
-    state = _run(["systemctl", "show", "-P", "ActiveState", UNIT],
-                 timeout=SYSTEMD_TIMEOUT)
-    mainpid = _run(["systemctl", "show", "-P", "MainPID", UNIT],
-                   timeout=SYSTEMD_TIMEOUT)
-    if state not in ("inactive", "activating") or mainpid != "0":
+    values = _run(
+        ["systemctl", "show",
+         "--property=LoadState,ActiveState,SubState,MainPID,ControlPID,ControlGroup",
+         UNIT],
+        timeout=SYSTEMD_TIMEOUT,
+    )
+    fields = dict(line.split("=", 1) for line in values.splitlines() if "=" in line)
+    state = fields.get("ActiveState")
+    terminal_failure = (
+        state == "failed"
+        and fields.get("SubState") == "failed"
+        and fields.get("ControlGroup") == ""
+    )
+    if (
+        fields.get("LoadState") != "loaded"
+        or fields.get("MainPID") != "0"
+        or fields.get("ControlPID") != "0"
+        or (state not in ("inactive", "activating") and not terminal_failure)
+    ):
         raise GuardError("automatic_refresh_gsc_not_quiescent")
 
 
