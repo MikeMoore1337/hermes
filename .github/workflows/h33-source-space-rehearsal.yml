@@ -45,9 +45,26 @@ jobs:
           gzip -t "$archive"
           embedded=$(gzip -dc "$archive" | (git get-tar-commit-id && cat >/dev/null))
           [[ "$embedded" == "$release" ]]
-          lab=$(mktemp -d /opt/hermes-ci-source-space.XXXXXXXX)
-          trap '[[ "$lab" =~ ^/opt/hermes-ci-source-space\.[A-Za-z0-9]{8}$ ]] && rm -rf -- "$lab"' EXIT
+          lab=$(mktemp -d /var/cache/hermes-ci-source-space.XXXXXXXX)
+          trap '[[ "$lab" =~ ^/var/cache/hermes-ci-source-space\.[A-Za-z0-9]{8}$ ]] && rm -rf -- "$lab"' EXIT
           chmod 0755 "$lab"
+          python3 -B - "$lab" <<'ANCESTORS'
+          from pathlib import Path
+          import stat
+          import sys
+
+          def protected(path):
+              return all(
+                  stat.S_ISDIR(node.lstat().st_mode)
+                  and node.lstat().st_uid == 0
+                  and not node.lstat().st_mode & 0o022
+                  for node in (path, *path.parents)
+              )
+
+          print("SOURCE_REHEARSAL_RUNNER_OPT_ANCESTORS_PROTECTED=" + str(protected(Path("/opt"))).lower())
+          if not protected(Path(sys.argv[1])):
+              raise SystemExit("test lab has a writable or redirected ancestor")
+          ANCESTORS
           install -m 0600 "$archive" "$lab/source.tar.gz"
           mkdir "$lab/src"
           python3 -B - "$lab/source.tar.gz" <<'TAR_CHECK'
