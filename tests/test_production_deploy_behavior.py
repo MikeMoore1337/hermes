@@ -567,28 +567,44 @@ if "unittest" in sys.argv:
         for args in calls:
             for flag in ("PrivateNetwork=yes", "NoNewPrivileges=yes",
                          "ProtectSystem=strict", "ProtectHome=yes",
-                         "PrivateTmp=yes", "PrivateDevices=yes",
-                         "MemoryMax=1G", "TasksMax=128"):
+                         "PrivateDevices=yes", "MemoryMax=1G", "TasksMax=128"):
                 self.assertIn(flag, args)
             self.assertNotIn("User=root", args)
         for args in calls[:3]:
             self.assertIn("DynamicUser=yes", args)
+            self.assertIn("PrivateTmp=yes", args)
             self.assertNotIn("User=65534", args)
+            self.assertFalse(any(x.startswith(("TemporaryFileSystem=", "HOME=")) for x in args))
         full = calls[3]
-        self.assertIn("DynamicUser=no", full)
-        self.assertIn("User=65534", full)
-        self.assertIn("Group=65534", full)
-        self.assertIn("RestrictSUIDSGID=no", full)
-        self.assertIn("CapabilityBoundingSet=", full)
-        self.assertIn("RuntimeMaxSec=540", full)
-        self.assertIn("CacheDirectory=hermes-main-deploy-tests", full)
-        self.assertIn("CacheDirectoryMode=0700", full)
-        self.assertIn("TemporaryFileSystem=/var/cache/hermes-main-deploy-tests:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534", full)
-        self.assertIn("HOME=/var/cache/hermes-main-deploy-tests", full)
-        for args in calls[:3]:
-            self.assertNotIn("CacheDirectory=hermes-main-deploy-tests", args)
-            self.assertNotIn("HOME=/var/cache/hermes-main-deploy-tests", args)
-            self.assertFalse(any(x.startswith("TemporaryFileSystem=") for x in args))
+        for flag in ("DynamicUser=no", "User=65534", "Group=65534",
+                     "RestrictSUIDSGID=no", "CapabilityBoundingSet=", "PrivateTmp=no",
+                     "RuntimeMaxSec=540"):
+            self.assertIn(flag, full)
+        self.assertFalse(any(x.startswith("CacheDirectory") for x in full))
+        home = Path(next(x.removeprefix("HOME=") for x in full if x.startswith("HOME=")))
+        self.assertEqual(home.parent.parent, self.base / "releases")
+        self.assertEqual(home.name, "test-home")
+        self.assertIn(
+            "TemporaryFileSystem=/tmp:rw,nosuid,nodev,size=128M,mode=1777 "
+            "/var/tmp:rw,nosuid,nodev,size=128M,mode=1777 "
+            f"{home}:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534",
+            full,
+        )
+
+        python = full.index("/usr/bin/python3")
+        self.assertEqual(full[python + 1], "-c")
+        self.assertEqual(full[python + 3:], ["-m", "unittest", "discover", "-s", "tests", "-q"])
+        # A normal directory must fail before any candidate Python runs.
+        no_mount = subprocess.run(
+            ["/usr/bin/python3", "-c", full[python + 2], "-c", "raise SystemExit(73)"],
+            env=dict(os.environ, HOME=str(self.dir)),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(no_mount.returncode, 1)
+        self.assertIn("FULL_SUITE_SCRATCH_INVALID", no_mount.stderr)
+
     def test_immediate_ready_and_exact_receipt(self):
         r = self.deploy()
         self.assertEqual(r.returncode, 0, r.stderr.decode())
