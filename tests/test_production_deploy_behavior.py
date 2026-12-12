@@ -4,6 +4,7 @@ Synthetic git archive, fake systemd and HTTP adapter; no VPS, production credent
 or privileged operations. CI runs this test on Linux.
 """
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -108,8 +109,10 @@ if "--write-out" in args:
     print(code, end="")
 """)
         executable(self.bin / "systemctl", """#!/usr/bin/env python3
-import os, pathlib, sys
+import json, os, pathlib, sys
 a = sys.argv[1:]
+with open(os.environ["MOCK_SYSTEMCTL_CALLS"], "a", encoding="utf-8") as calls:
+    calls.write(json.dumps(a) + "\\n")
 if a[:2] == ["is-active", "--quiet"]:
     name = a[2]
     if name == "hermes-control-center.service":
@@ -163,7 +166,8 @@ if "unittest" in sys.argv:
                    MOCK_RESTART_COUNT=str(self.dir / "restart-count"),
                    MOCK_STOP_AT=str(stop_at), MOCK_CLOCK=str(self.clock),
                    MOCK_GC_MUTATE=str(self.base / "scripts" / "h01_docker_gc_safe.py") if mutate_gc else "",
-                   MOCK_SYSTEMD_ARGS=str(self.dir / "systemd-args.jsonl"))
+                   MOCK_SYSTEMD_ARGS=str(self.dir / "systemd-args.jsonl"),
+                   MOCK_SYSTEMCTL_CALLS=str(self.dir / "systemctl-calls.jsonl"))
         return subprocess.run(["bash", str(self.script)], input=self.data if data is None else data,
                               capture_output=True, env=env, timeout=30)
 
@@ -204,6 +208,128 @@ if "unittest" in sys.argv:
         result = subprocess.run([sys.executable, "-B", str(target)], capture_output=True, timeout=3)
         self.assertEqual(result.returncode, 78)
         self.assertEqual(result.stdout.strip(), b"legacy_gc_disabled_by_owner")
+
+    def test_committed_release_can_be_forward_fixed_with_security_invariants(self):
+        disabled = SYNTHETIC_GC_DISABLED
+        target = self._seed_gc(disabled)
+        self._allow_synthetic_owner_disabled(disabled)
+        repo = self.dir / "fixture"
+        protected = (
+            "scripts/h15_brc_harden_relay.py",
+            "ops_watch/device_fabric_alerts.py",
+            "deploy/hermes-h01-ops-agent.timer",
+        )
+        expected = {}
+        for name in protected:
+            expected[name] = (ROOT / name).read_bytes()
+            destination = repo / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(expected[name])
+
+        symptom = repo / "ops_watch" / "forward-recovery-fixture.txt"
+        symptom.write_text("degraded\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "--", *protected,
+                        "ops_watch/forward-recovery-fixture.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "degraded release"],
+                       check=True)
+
+        def snapshot():
+            sha = subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            data = subprocess.check_output(
+                ["git", "-C", str(repo), "archive", "--format=tar.gz", sha])
+            return sha, data, hashlib.sha256(data).hexdigest()
+
+        first_sha, first_data, first_digest = snapshot()
+        first = self.deploy(sha=first_sha, data=first_data, digest=first_digest)
+        self.assertEqual(first.returncode, 0, first.stderr.decode(errors="replace"))
+        self.assertEqual(self.state.read_text().strip(), first_sha)
+        self.assertEqual((self.base / "ops_watch" /
+                          "forward-recovery-fixture.txt").read_text(), "degraded\n")
+        self._assert_owner_disabled(target)
+        first_release = self.base / "releases" / ("main-" + first_sha)
+        first_receipt = (first_release / ".deployment-receipt.txt").read_bytes()
+
+        symptom.write_text("candidate\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "--",
+                        "ops_watch/forward-recovery-fixture.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "failed forward candidate"],
+                       check=True)
+        failed_sha, failed_data, failed_digest = snapshot()
+        failed = self.deploy(http="ERR", sha=failed_sha, data=failed_data,
+                             digest=failed_digest)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(b"health readiness timed out", failed.stderr)
+        self.assertEqual(self.state.read_text().strip(), first_sha)
+        self.assertEqual((first_release / ".deployment-receipt.txt").read_bytes(),
+                         first_receipt)
+        self.assertFalse((self.base / "releases" / ("main-" + failed_sha)).exists())
+        self.assertEqual((self.ui / "current").resolve(),
+                         self.ui / "releases" / ("main-" + first_sha))
+        self.assertEqual((self.base / "ops_watch" /
+                          "forward-recovery-fixture.txt").read_text(), "degraded\n")
+        for name in protected[:2]:
+            self.assertEqual((self.base / name).read_bytes(), expected[name])
+        self.assertEqual((first_release / protected[2]).read_bytes(), expected[protected[2]])
+        self._assert_owner_disabled(target)
+
+        symptom.write_text("recovered\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "--",
+                        "ops_watch/forward-recovery-fixture.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "forward fix"],
+                       check=True)
+        fixed_sha, fixed_data, fixed_digest = snapshot()
+        self.assertNotEqual(first_sha, fixed_sha)
+        changed = subprocess.check_output(
+            ["git", "-C", str(repo), "diff", "--name-only", first_sha, fixed_sha],
+            text=True).splitlines()
+        self.assertEqual(changed, ["ops_watch/forward-recovery-fixture.txt"])
+
+        fixed = self.deploy(sha=fixed_sha, data=fixed_data, digest=fixed_digest)
+        self.assertEqual(fixed.returncode, 0, fixed.stderr.decode(errors="replace"))
+        self.assertEqual(self.state.read_text().strip(), fixed_sha)
+        self.assertEqual((self.base / "ops_watch" /
+                          "forward-recovery-fixture.txt").read_text(), "recovered\n")
+        self._assert_owner_disabled(target)
+        for name in protected[:2]:
+            self.assertEqual((self.base / name).read_bytes(), expected[name])
+        fixed_release = self.base / "releases" / ("main-" + fixed_sha)
+        self.assertEqual((fixed_release / protected[2]).read_bytes(), expected[protected[2]])
+        self.assertEqual((self.ui / "current").resolve(),
+                         self.ui / "releases" / ("main-" + fixed_sha))
+        receipt = dict(line.split("=", 1) for line in
+                       (fixed_release / ".deployment-receipt.txt").read_text().splitlines())
+        self.assertEqual(receipt["SHA"], fixed_sha)
+        self.assertEqual(receipt["GC_MODE"], "owner_disabled_pinned")
+        self.assertEqual(Path(receipt["PREVIOUS_UI"]),
+                         self.ui / "releases" / ("main-" + first_sha))
+        backup = Path(receipt["BACKUP"])
+        self.assertEqual((backup / "scripts" / target.name).read_bytes(), disabled)
+        self.assertEqual((backup / protected[1]).read_bytes(), expected[protected[1]])
+
+        replay = self.deploy(sha=first_sha, data=first_data, digest=first_digest)
+        self.assertNotEqual(replay.returncode, 0)
+        self.assertIn(b"release path already exists", replay.stderr)
+        self.assertEqual(self.state.read_text().strip(), fixed_sha)
+        self.assertEqual((self.base / "ops_watch" /
+                          "forward-recovery-fixture.txt").read_text(), "recovered\n")
+        self.assertEqual((self.ui / "current").resolve(),
+                         self.ui / "releases" / ("main-" + fixed_sha))
+        for name in protected[:2]:
+            self.assertEqual((self.base / name).read_bytes(), expected[name])
+        self._assert_owner_disabled(target)
+
+        calls = [json.loads(line) for line in
+                 (self.dir / "systemctl-calls.jsonl").read_text().splitlines()]
+        changed_units = [args for args in calls if args and args[0] in
+                         {"start", "stop", "restart", "reload", "enable", "disable",
+                          "mask", "unmask", "daemon-reload", "reset-failed"}]
+        self.assertEqual(changed_units, [
+            ["restart", "hermes-control-center.service"],
+            ["restart", "hermes-control-center.service"],
+            ["restart", "hermes-control-center.service"],
+            ["restart", "hermes-control-center.service"],
+        ])
 
     def test_owner_disabled_gc_survives_successful_source_update(self):
         old = SYNTHETIC_GC_DISABLED
