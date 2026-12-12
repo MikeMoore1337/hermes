@@ -1,0 +1,160 @@
+name: Hermes source space rehearsal (isolated CI)
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/h33-source-space-rehearsal.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  source-space:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - name: Check out the public source revision under rehearsal
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: 497e6a8cc55cb6552ba9b9df53b529d2aaf99cd9
+          persist-credentials: false
+
+      - name: Measure source layout and run the offline suite with bounded scratch
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          release=497e6a8cc55cb6552ba9b9df53b529d2aaf99cd9
+          [[ "$(git rev-parse HEAD)" == "$release" ]]
+          archive="$RUNNER_TEMP/hermes-source-space.tar.gz"
+          git archive --format=tar.gz --output="$archive" "$release"
+          sudo -n bash -s -- "$archive" "$release" <<'LAB'
+          set -Eeuo pipefail
+          umask 077
+          archive="$1"
+          release="$2"
+          [[ "$EUID" == 0 && "$release" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$(stat -c %s "$archive")" -le 30000000 ]]
+          gzip -t "$archive"
+          embedded=$(set +o pipefail; gzip -dc "$archive" | git get-tar-commit-id)
+          [[ "$embedded" == "$release" ]]
+          lab=$(mktemp -d /opt/hermes-ci-source-space.XXXXXXXX)
+          trap '[[ "$lab" =~ ^/opt/hermes-ci-source-space\.[A-Za-z0-9]{8}$ ]] && rm -rf -- "$lab"' EXIT
+          chmod 0755 "$lab"
+          install -m 0600 "$archive" "$lab/source.tar.gz"
+          mkdir "$lab/src"
+          python3 -B - "$lab/source.tar.gz" <<'TAR_CHECK'
+          import sys
+          import tarfile
+          from pathlib import PurePosixPath
+
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              entries = archive.getmembers()
+              assert entries and sum(entry.size for entry in entries) <= 200_000_000
+              for entry in entries:
+                  path = PurePosixPath(entry.name)
+                  assert not path.is_absolute() and ".." not in path.parts
+                  assert entry.isfile() or entry.isdir()
+          TAR_CHECK
+          tar -xzf "$lab/source.tar.gz" -C "$lab/src" --no-same-owner --no-same-permissions
+          printf '%s  %s\n' \
+            58e3e83b5e35a73f0b8e2ac6717797ba6e316ef6c18859da43f88f34bf9dbf99 \
+            "$lab/src/deploy/hermes-main-deploy.sh" | sha256sum -c
+          chmod -R a+rX,go-w "$lab/src"
+
+          cat >"$lab/measure.py" <<'PYTHON'
+          import os
+          import subprocess
+          import sys
+
+          limits = {"/tmp": 128 << 20, "/var/tmp": 128 << 20}
+          if sys.argv[1] == "full":
+              limits[os.environ["HOME"]] = 64 << 20
+          filesystems = set()
+          for path, limit in limits.items():
+              observed = os.statvfs(path)
+              device = os.stat(path).st_dev
+              if not 0 < observed.f_blocks * observed.f_frsize <= limit or device in filesystems:
+                  raise SystemExit("scratch filesystem is missing, unbounded or shared")
+              filesystems.add(device)
+
+          def usage():
+              total = 0
+              for path in limits:
+                  stats = os.statvfs(path)
+                  total += (stats.f_blocks - stats.f_bfree) * stats.f_frsize
+              return total
+
+          peak = usage()
+          with subprocess.Popen([sys.executable, *sys.argv[2:]]) as child:
+              while child.poll() is None:
+                  try:
+                      child.wait(timeout=0.1)
+                  except subprocess.TimeoutExpired:
+                      pass
+                  peak = max(peak, usage())
+          print(f"SOURCE_REHEARSAL_SCRATCH_PEAK_BYTES={peak}", flush=True)
+          raise SystemExit(child.returncode)
+          PYTHON
+          chmod 0644 "$lab/measure.py"
+          [[ "$(id -u nobody)" == 65534 && "$(id -g nobody)" == 65534 ]]
+
+          run_check() {
+            local kind="$1"
+            shift
+            local limit=240
+            local scratch="/tmp:rw,nosuid,nodev,size=128M,mode=1777 /var/tmp:rw,nosuid,nodev,size=128M,mode=1777"
+            local -a identity=(-p DynamicUser=yes)
+            local -a environment=()
+            if [[ "$kind" == full ]]; then
+              limit=540
+              scratch+=" /var/cache/hermes-ci-source-budget:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534"
+              identity=(-p DynamicUser=no -p User=65534 -p Group=65534 -p RestrictSUIDSGID=no
+                        -p CapabilityBoundingSet= -p CacheDirectory=hermes-ci-source-budget -p CacheDirectoryMode=0700)
+              environment=(-E HOME=/var/cache/hermes-ci-source-budget)
+            fi
+            systemd-run --wait --collect --pipe --quiet \
+              "${identity[@]}" -p "WorkingDirectory=$lab/src" \
+              -p PrivateNetwork=yes -p NoNewPrivileges=yes -p ProtectSystem=strict \
+              -p ProtectHome=yes -p PrivateTmp=yes -p PrivateDevices=yes \
+              -p MemoryMax=1G -p TasksMax=128 -p "RuntimeMaxSec=$limit" \
+              -p "TemporaryFileSystem=$scratch" -E PYTHONDONTWRITEBYTECODE=1 \
+              "${environment[@]}" /usr/bin/python3 -B "$lab/measure.py" "$kind" "$@"
+          }
+
+          run_check quick scripts/validate_repo.py
+          run_check quick scripts/check_policy_index.py
+          run_check quick scripts/check_markdown_links.py
+          if ! run_check full -m unittest discover -s tests -q > "$lab/tests.log" 2>&1; then
+            grep -E '^(FAIL:|ERROR:|FAILED|Ran |SOURCE_REHEARSAL_|scratch filesystem|OK)' "$lab/tests.log" | tail -25
+            exit 1
+          fi
+          grep -Eq '^OK( \(skipped=[0-9]+\))?$' "$lab/tests.log"
+          grep -E '^(Ran [0-9]+ tests|OK|SOURCE_REHEARSAL_SCRATCH_PEAK_BYTES=)' "$lab/tests.log"
+
+          mkdir "$lab/active" "$lab/ui"
+          for module in ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins; do
+            cp -a -- "$lab/src/$module" "$lab/active/"
+          done
+          cp -a -- "$lab/src/control_center" "$lab/src/research_scout" "$lab/ui/"
+          footprint=$(du --summarize --block-size=1 "$lab" | cut -f1)
+          archive_allocated=$(du --block-size=1 "$lab/source.tar.gz" | cut -f1)
+          allocation_unit=$(stat -f -c %S "$lab")
+          archive_cap_allocated=$(( (30000001 + allocation_unit - 1) / allocation_unit * allocation_unit ))
+          layout_at_archive_cap=$((footprint - archive_allocated + archive_cap_allocated))
+
+          # Allow one comparable corrective release while the first release is
+          # retained. Existing backup moves on the target filesystem are renames.
+          per_release=$((128 * 1024 * 1024))
+          frozen_layout_allowance=$((2 * per_release))
+          scratch_limit=$((320 * 1024 * 1024))
+          operational_allowance=$((448 * 1024 * 1024))
+          [[ "$layout_at_archive_cap" -le "$per_release" ]]
+          printf 'SOURCE_REHEARSAL_ARCHIVE_BYTES=%s\n' "$(stat -c %s "$archive")"
+          printf 'SOURCE_REHEARSAL_LAYOUT_AT_ARCHIVE_CAP_BYTES=%s\n' "$layout_at_archive_cap"
+          printf 'SOURCE_REHEARSAL_TWO_RELEASE_LAYOUT_ALLOWANCE_BYTES=%s\n' "$frozen_layout_allowance"
+          printf 'SOURCE_REHEARSAL_SCRATCH_LIMIT_BYTES=%s\n' "$scratch_limit"
+          printf 'SOURCE_REHEARSAL_PLANNING_ENVELOPE_BYTES=%s\n' \
+            "$((frozen_layout_allowance + scratch_limit + operational_allowance))"
+          LAB
