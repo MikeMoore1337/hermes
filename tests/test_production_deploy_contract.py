@@ -68,7 +68,7 @@ class MainDeployContractTests(unittest.TestCase):
         # DynamicUser implicitly installs RestrictSUIDSGID which blocks
         # openat2 with ENOSYS on systemd. Keep DynamicUser for fast checks;
         # the full kernel-backed suite runs as unprivileged uid/gid 65534.
-        self.assertIn("local sandbox_identity=(-p DynamicUser=yes)", script)
+        self.assertIn("local -a sandbox_identity=(-p DynamicUser=yes)", script)
         self.assertIn('if [[ "${1:-}" == "--full-unit-suite" ]]; then', script)
         self.assertIn('id -u nobody 2>/dev/null)', script)
         self.assertIn('id -g nobody 2>/dev/null)', script)
@@ -81,12 +81,14 @@ class MainDeployContractTests(unittest.TestCase):
             "MemoryMax=1G", "TasksMax=128",
         ):
             self.assertIn(protection, script)
-        self.assertIn("-p CacheDirectory=hermes-main-deploy-tests", script)
-        self.assertIn("-p CacheDirectoryMode=0700", script)
-        self.assertIn("-p TemporaryFileSystem=/var/cache/hermes-main-deploy-tests:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534", script)
-        self.assertIn('sandbox_environment=(-E HOME=/var/cache/hermes-main-deploy-tests)', script)
-        self.assertNotIn("HOME=/run/hermes-main-deploy-tests", script)
-        self.assertIn('"${sandbox_environment[@]}" /usr/bin/python3 "$@"', script)
+        self.assertIn('local test_home="$work/test-home"', script)
+        self.assertIn('mkdir -m 0700 -- "$test_home" || return 1', script)
+        self.assertIn('sandbox_environment=(-E "HOME=$test_home")', script)
+        self.assertIn('-p "TemporaryFileSystem=/tmp:', script)
+        self.assertIn('$test_home:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534', script)
+        self.assertNotIn("-p CacheDirectory=", script)
+        self.assertIn("FULL_SUITE_SCRATCH_INVALID", script)
+        self.assertIn('"${sandbox_environment[@]}" /usr/bin/python3 "${python_args[@]}"', script)
         self.assertIn("OFFLINE_UNIT_SUITE_FAILED_OR_TIMED_OUT", script)
         self.assertNotIn("SystemCallFilter=~openat2", script)
         self.assertNotIn("skipUnless(os.environ", script)
