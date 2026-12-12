@@ -37,7 +37,7 @@ jobs:
           [[ "$EUID" == 0 && "$release" =~ ^[a-f0-9]{40}$ ]]
           [[ "$(stat -c %s "$archive")" -le 30000000 ]]
           gzip -t "$archive"
-          embedded=$(set +o pipefail; gzip -dc "$archive" | git get-tar-commit-id)
+          embedded=$(gzip -dc "$archive" | (git get-tar-commit-id && cat >/dev/null))
           [[ "$embedded" == "$release" ]]
           lab=$(mktemp -d /opt/hermes-ci-source-space.XXXXXXXX)
           trap '[[ "$lab" =~ ^/opt/hermes-ci-source-space\.[A-Za-z0-9]{8}$ ]] && rm -rf -- "$lab"' EXIT
@@ -75,8 +75,9 @@ jobs:
           for path, limit in limits.items():
               observed = os.statvfs(path)
               device = os.stat(path).st_dev
-              if not 0 < observed.f_blocks * observed.f_frsize <= limit or device in filesystems:
-                  raise SystemExit("scratch filesystem is missing, unbounded or shared")
+              capacity = observed.f_blocks * observed.f_frsize
+              if not 0 < capacity <= limit or device in filesystems:
+                  raise SystemExit(f"scratch filesystem {path} is missing, unbounded or shared: {capacity} bytes")
               filesystems.add(device)
 
           def usage():
@@ -104,20 +105,24 @@ jobs:
             local kind="$1"
             shift
             local limit=240
+            local restrict_suid=yes
             local scratch="/tmp:rw,nosuid,nodev,size=128M,mode=1777 /var/tmp:rw,nosuid,nodev,size=128M,mode=1777"
-            local -a identity=(-p DynamicUser=yes)
+            # The rehearsal uses explicit private mounts for both temporary
+            # directories. DynamicUser would imply PrivateTmp and mask them.
+            local -a identity=(-p DynamicUser=no -p User=65534 -p Group=65534
+                              -p CapabilityBoundingSet=)
             local -a environment=()
             if [[ "$kind" == full ]]; then
               limit=540
+              restrict_suid=no
               scratch+=" /var/cache/hermes-ci-source-budget:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534"
-              identity=(-p DynamicUser=no -p User=65534 -p Group=65534 -p RestrictSUIDSGID=no
-                        -p CapabilityBoundingSet= -p CacheDirectory=hermes-ci-source-budget -p CacheDirectoryMode=0700)
+              identity+=(-p CacheDirectory=hermes-ci-source-budget -p CacheDirectoryMode=0700)
               environment=(-E HOME=/var/cache/hermes-ci-source-budget)
             fi
             systemd-run --wait --collect --pipe --quiet \
-              "${identity[@]}" -p "WorkingDirectory=$lab/src" \
+              "${identity[@]}" -p "WorkingDirectory=$lab/src" -p "RestrictSUIDSGID=$restrict_suid" \
               -p PrivateNetwork=yes -p NoNewPrivileges=yes -p ProtectSystem=strict \
-              -p ProtectHome=yes -p PrivateTmp=yes -p PrivateDevices=yes \
+              -p ProtectHome=yes -p PrivateTmp=no -p PrivateDevices=yes \
               -p MemoryMax=1G -p TasksMax=128 -p "RuntimeMaxSec=$limit" \
               -p "TemporaryFileSystem=$scratch" -E PYTHONDONTWRITEBYTECODE=1 \
               "${environment[@]}" /usr/bin/python3 -B "$lab/measure.py" "$kind" "$@"
