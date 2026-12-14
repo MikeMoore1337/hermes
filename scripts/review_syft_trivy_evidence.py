@@ -19,7 +19,9 @@ IMAGE = (
 SCHEMA = "hermes-h18-scan-evidence-v1"
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?\Z")
-MAX_BYTES = 12_000_000
+# Syft 1.57.2 produced a 23,066,567-byte native report for this image.
+# Keep a finite per-report limit; the manifest has a separate 16 KiB limit.
+MAX_BYTES = 32_000_000
 MANIFEST_KEYS = {
     "schema", "image", "platform", "syft_sha256", "trivy_sha256",
     "syft_version", "trivy_version", "trivy_db_sha256",
