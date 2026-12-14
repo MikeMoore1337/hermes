@@ -491,25 +491,69 @@ class H191GoogleEgressGuardTests(TestCase):
         self.assertEqual(events, ["restore"])
 
     def test_automatic_refresh_allows_timer_active_only_without_gsc_pid(self):
+        idle = "LoadState=loaded\nMainPID=0\nControlPID=0"
         expected = [
-            ["systemctl", "show", "-P", "ActiveState", guard.UNIT],
-            ["systemctl", "show", "-P", "MainPID", guard.UNIT],
+            "systemctl", "show",
+            "--property=LoadState,ActiveState,SubState,MainPID,ControlPID,ControlGroup",
+            guard.UNIT,
         ]
         for state in ("inactive", "activating"):
             with self.subTest(state=state), mock.patch.object(
-                guard, "_run", side_effect=[state, "0"]
+                guard, "_run", return_value=f"{idle}\nActiveState={state}"
             ) as runner:
                 guard._automatic_refresh_gate()
-                self.assertEqual([args.args[0] for args in runner.call_args_list], expected)
-        for state, pid in (("active", "0"), ("failed", "0"),
-                           ("activating", "1234"), ("inactive", "42")):
-            with self.subTest(state=state, pid=pid), mock.patch.object(
-                guard, "_run", side_effect=[state, pid]
+                runner.assert_called_once_with(expected, timeout=guard.SYSTEMD_TIMEOUT)
+
+    def test_automatic_refresh_rejects_non_quiescent_or_unknown_collectors(self):
+        baseline = {
+            "LoadState": "loaded",
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "MainPID": "0",
+            "ControlPID": "0",
+            "ControlGroup": "",
+        }
+        for changed in (
+            {"ActiveState": "active"},
+            {"ActiveState": "deactivating"},
+            {"SubState": "auto-restart"},
+            {"ActiveState": "activating", "MainPID": "1234"},
+            {"ActiveState": "inactive", "MainPID": "1234"},
+            {"ControlPID": "42"},
+            {"ControlGroup": "/system.slice/hermes-gsc-readonly.service"},
+            {"ControlGroup": None},
+            {"LoadState": "not-found"},
+        ):
+            observed = "\n".join(
+                f"{key}={value}"
+                for key, value in (baseline | changed).items()
+                if value is not None
+            )
+            with self.subTest(changed=changed), mock.patch.object(
+                guard, "_run", return_value=observed
             ):
                 with self.assertRaisesRegex(
                     guard.GuardError, "automatic_refresh_gsc_not_quiescent"
                 ):
                     guard._automatic_refresh_gate()
+
+    def test_automatic_refresh_allows_terminal_failed_without_cgroup(self):
+        properties = {
+            "LoadState": "loaded",
+            "ActiveState": "failed",
+            "SubState": "failed",
+            "MainPID": "0",
+            "ControlPID": "0",
+            "ControlGroup": "",
+        }
+
+        def show(command, **_kwargs):
+            if "-P" in command:
+                return properties[command[3]]
+            return "\n".join(f"{key}={value}" for key, value in properties.items())
+
+        with mock.patch.object(guard, "_run", side_effect=show):
+            guard._automatic_refresh_gate()
 
     def test_automatic_refresh_uses_quiescence_gate_not_disabled_timer(self):
         with mock.patch.object(guard, "_automatic_refresh_gate") as gate, \
@@ -531,12 +575,10 @@ class H191GoogleEgressGuardTests(TestCase):
         calls = []
 
         def run(parts, **_kwargs):
-            if parts == ["systemctl", "show", "-P", "ActiveState", guard.UNIT]:
+            if parts[:2] == ["systemctl", "show"] and parts[-1] == guard.UNIT:
                 calls.append("gsc_state")
-                return "activating"
-            if parts == ["systemctl", "show", "-P", "MainPID", guard.UNIT]:
-                calls.append("gsc_pid")
-                return "0"
+                return ("LoadState=loaded\nActiveState=activating\nSubState=start\n"
+                        "MainPID=0\nControlPID=0\nControlGroup=")
             if parts[:3] == ["nft", "-c", "-f"]:
                 calls.append("nft_check")
                 return ""
@@ -564,7 +606,6 @@ class H191GoogleEgressGuardTests(TestCase):
             self.assertEqual(guard.refresh_pins(UID, GID, automatic=True), "UPDATED")
             self.assertEqual(write.call_count, 2)
         self.assertEqual(calls.count("gsc_state"), 2)
-        self.assertEqual(calls.count("gsc_pid"), 2)
         self.assertLess(calls.index("nft_apply"), calls.index("reload"))
 
 

@@ -249,40 +249,64 @@ done
 chmod 0755 "$work" "$work/src"
 chmod -R a+rX,go-w "$work/src"
 isolated_python() {
-  # Short prechecks still use DynamicUser=yes. The full suite tests the real
-  # kernel openat2 confinement. On systemd, DynamicUser implies
-  # RestrictSUIDSGID=yes, whose seccomp filter returns ENOSYS for openat2.
-  # Run ONLY that suite as the standard unprivileged nobody identity, while
-  # retaining all other isolation. Untrusted source Python never runs as root.
+  # Short checks retain DynamicUser. The full suite needs the real openat2
+  # syscall, which RestrictSUIDSGID blocks when DynamicUser is enabled.
   local runtime_max_sec=240
-  local sandbox_identity=(-p DynamicUser=yes)
-  local sandbox_environment=()
+  local -a sandbox_identity=(-p DynamicUser=yes)
+  local -a sandbox_scratch=(-p PrivateTmp=yes)
+  local -a sandbox_environment=()
+  local -a python_args=("$@")
   if [[ "${1:-}" == "--full-unit-suite" ]]; then
+    shift
     runtime_max_sec=540
     [[ "$(id -u nobody 2>/dev/null)" == 65534 &&
        "$(id -g nobody 2>/dev/null)" == 65534 ]] ||
       die "non-root unit-test identity unavailable"
-    # The nobody account's /nonexistent home is unavailable. Synthetic
-    # native manifest roots must also avoid forbidden /run and /var/lib.
-    # Create a protected /var/cache mountpoint under systemd management,
-    # then overlay it with a *private, bounded tmpfs* for this one process.
-    # Neither the fixture files nor the synthetic bearer persist on the host.
-    # The empty systemd-managed cache directory is the only retained inode.
+
+    # A CacheDirectory on the same path can mask TemporaryFileSystem.
+    # A root-owned mountpoint in this deployment's work directory needs
+    # no persistent directory or writable bind mount from the host.
+    local test_home="$work/test-home"
+    mkdir -m 0700 -- "$test_home" || return 1
     sandbox_identity=(-p DynamicUser=no -p User=65534 -p Group=65534
-                      -p RestrictSUIDSGID=no -p CapabilityBoundingSet=
-                      -p CacheDirectory=hermes-main-deploy-tests
-                      -p CacheDirectoryMode=0700
-                      -p TemporaryFileSystem=/var/cache/hermes-main-deploy-tests:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534)
-    sandbox_environment=(-E HOME=/var/cache/hermes-main-deploy-tests)
-    shift
+                      -p RestrictSUIDSGID=no -p CapabilityBoundingSet=)
+    sandbox_scratch=(-p PrivateTmp=no
+                     -p "TemporaryFileSystem=/tmp:rw,nosuid,nodev,size=128M,mode=1777 /var/tmp:rw,nosuid,nodev,size=128M,mode=1777 $test_home:rw,nosuid,nodev,size=64M,mode=0700,uid=65534,gid=65534")
+    sandbox_environment=(-E "HOME=$test_home")
+    python_args=(-c '
+import os
+import stat
+import sys
+
+home = os.environ["HOME"]
+mounts = set()
+with open("/proc/self/mountinfo", encoding="utf-8") as mountinfo:
+    for line in mountinfo:
+        mount, details = line.split(" - ", 1)
+        if details.split()[0] == "tmpfs":
+            mounts.add(mount.split()[4])
+devices = set()
+for path, limit in (("/tmp", 128 << 20), ("/var/tmp", 128 << 20), (home, 64 << 20)):
+    if path not in mounts:
+        raise SystemExit("FULL_SUITE_SCRATCH_INVALID")
+    info = os.statvfs(path)
+    device = os.stat(path).st_dev
+    if not 0 < info.f_blocks * info.f_frsize <= limit or device in devices:
+        raise SystemExit("FULL_SUITE_SCRATCH_INVALID")
+    devices.add(device)
+owner = os.stat(home)
+if (owner.st_uid, owner.st_gid, stat.S_IMODE(owner.st_mode)) != (65534, 65534, 0o700):
+    raise SystemExit("FULL_SUITE_SCRATCH_INVALID")
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+' "$@")
   fi
   systemd-run --wait --collect --pipe --quiet \
     "${sandbox_identity[@]}" -p "WorkingDirectory=$work/src" \
     -p PrivateNetwork=yes -p NoNewPrivileges=yes \
-    -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
+    -p ProtectSystem=strict -p ProtectHome=yes "${sandbox_scratch[@]}" \
     -p PrivateDevices=yes -p MemoryMax=1G -p TasksMax=128 \
     -p "RuntimeMaxSec=$runtime_max_sec" -E PYTHONDONTWRITEBYTECODE=1 \
-    "${sandbox_environment[@]}" /usr/bin/python3 "$@"
+    "${sandbox_environment[@]}" /usr/bin/python3 "${python_args[@]}"
 }
 isolated_python scripts/validate_repo.py || die "repo validation failed"
 isolated_python scripts/check_policy_index.py || die "policy check failed"
@@ -294,7 +318,7 @@ isolated_python scripts/check_markdown_links.py || die "markdown links failed"
 # On failure, print only allowlisted unittest summary lines: the arbitrary
 # fixture stdout/HTTP payload stays in the root-only on-host test log.
 isolated_python --full-unit-suite -m unittest discover -s tests -q > "$work/tests.log" 2>&1 || {
-  grep -E '^(FAIL:|ERROR:|FAILED|Ran [0-9]+ tests|OK( |$))' "$work/tests.log" |
+  grep -E '^(FAIL:|ERROR:|FAILED|Ran [0-9]+ tests|OK( |$)|FULL_SUITE_SCRATCH_INVALID$)' "$work/tests.log" |
     tail -20 >&2 || :
   echo "OFFLINE_UNIT_SUITE_FAILED_OR_TIMED_OUT" >&2
   die "non-root offline tests failed"

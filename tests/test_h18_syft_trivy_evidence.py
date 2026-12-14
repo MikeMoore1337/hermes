@@ -191,6 +191,27 @@ class ScannerEvidenceTest(unittest.TestCase):
             with self.assertRaises(review.ScanEvidenceDenied):
                 review._read(original, max_bytes=4)
 
+    def test_large_native_report_is_read_but_oversized_input_is_denied(self):
+        # Syft 1.57.2 produced a 23,066,567-byte native report for v0.22.2.
+        info, syft, trivy = payload("CRITICAL")
+        syft["synthetic_padding"] = "x" * 23_066_567
+        encoded_syft = json.dumps(syft, sort_keys=True).encode()
+        info["syft_sha256"] = hashlib.sha256(encoded_syft).hexdigest()
+        with tempfile.TemporaryDirectory() as td:
+            paths = [Path(td) / name for name in ("manifest.json", "syft.json", "trivy.json")]
+            paths[0].write_bytes(json.dumps(info).encode())
+            paths[1].write_bytes(encoded_syft)
+            paths[2].write_bytes(json.dumps(trivy, sort_keys=True).encode())
+            args = ["--execute", "--manifest", str(paths[0]),
+                    "--syft-json", str(paths[1]), "--trivy-json", str(paths[2])]
+            with patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(review.main(args), 2)
+                self.assertEqual(json.loads(output.getvalue())["status"], "HIGH_CVE_REVIEW")
+            with paths[1].open("wb") as oversized:
+                oversized.truncate(32_000_001)
+            with self.assertRaisesRegex(review.ScanEvidenceDenied, "missing_or_oversized_evidence"):
+                review._read(paths[1])
+
 
 if __name__ == "__main__":
     unittest.main()

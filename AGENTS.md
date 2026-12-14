@@ -47,6 +47,41 @@ New repository uses `main`. For future changes: Issue -> short-lived branch -> P
 
 A task is complete only when its acceptance checks actually pass and the report distinguishes implemented, verified, blocked, not started, and production delivered.
 
+## Mandatory local artifact closeout
+
+- Before starting, check disk free space and `git worktree list`. Reuse the correct
+  clean worktree and existing compatible dependencies rather than cloning or
+  installing again. Keep one task-specific temporary location separate from
+  evidence, deliverables, logs, backups and recovery data.
+- At task closeout (including interrupted work), review the exact paths created
+  or owned by the task. After consumers exit, remove proven reproducible temporary
+  builds, dependency copies and caches that are no longer needed. Preserve
+  acceptance evidence, review logs, owner deliverables, backups, recovery,
+  unique commits, local changes and active/unresolved work. Never use age or size
+  alone as proof that historical data is disposable.
+- For a whole worktree, verify the Issue is complete, HEAD is reachable from a
+  freshly verified remote `main` branch, tracked/untracked/ignored
+  status is clean and no consumer is using it. Use `git worktree remove`
+  without force; do not delete branches, use broad `git clean`, or prune
+  unverified worktrees. If access, ownership, links or dependencies are uncertain,
+  keep the data and report why.
+- Measure free space before and after cleanup and report removed items and any
+  retained blockers. If a single task is expected to retain more than 5 GiB
+  or free space is below 50 GiB, minimize/reuse temporary data and report
+  the exception before further bulk generation. These are local advisory
+  thresholds, not a new delivery gate.
+- The closeout review and safe cleanup are required when applicable. A blocked
+  cleanup is a warning, not a reason to block delivery. No new controller,
+  unattended destructive hook, blanket delete authorization or production
+  permission is introduced. Existing approval rules remain authoritative.
+
+For disposable VM labs, keep the latest accepted image and its configuration,
+receipts and required dependencies. Verify VMDK parent/extent and VM configuration
+references and stop consumers before removing superseded disk copies; do not
+remove source media, protected backups or acceptance evidence merely to reclaim space.
+Use a single working image where feasible. This policy does not bypass the native
+Windows approval rules above or authorize resident runtime changes.
+
 ## Ownership and contracts
 
 - YFC remains owner of the canonical news source registry, editorial validation, intake schemas, fitness/medical claims and publication approval. Do not move or replicate canonical state during bootstrap.
