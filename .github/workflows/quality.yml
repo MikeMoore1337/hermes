@@ -118,6 +118,11 @@ jobs:
         shell: bash
         run: |
           sudo -n env HERMES_CI_OVERLAY_FIXTURE=1 GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" PYTHONDONTWRITEBYTECODE=1 python3 tests/h33_root_contracts/test_h33_overlay_origin_fixture.py -v
+      - name: H-33 synthetic Docker rootfs export evidence (isolated CI only)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          env HERMES_CI_ROOTFS_FIXTURE=1 PYTHONDONTWRITEBYTECODE=1 python3 tests/h33_root_contracts/test_h33_cold_rootfs_docker_fixture.py -v
       - name: Preserve sanitized benchmark reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
