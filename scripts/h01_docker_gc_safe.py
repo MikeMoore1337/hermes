@@ -1,12 +1,13 @@
 """H-01 #33: preserve the exact bounded agent image during Docker garbage collection.
 
-Replacement for the *existing* VPS docker-gc job, not a scheduler or installer.
-By default this is read-only. Only an separately owner-approved on-host
-installation may invoke --apply from the existing docker-gc.service.
+Replacement for the existing VPS docker-gc job. The default is read-only.
+Scheduled apply uses a single-use approval for a specific batch and window.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -15,26 +16,21 @@ import re
 import socket
 import stat
 import subprocess
-import sys
 import time
 
 from scripts.h01_ops_agent_service import CONFIG, H01Denied, IMAGE_PATTERN, safe_image
+from scripts import h33_wss_release as release
+from scripts.h33_wss_transaction import Hold
 from scripts import h454_paired_rollback_gc as paired
 
 TARGET_HOST = "vps1777112993"
 ARCHIVE_RECEIPT = Path("/etc/hermes-agent/h01-gc-archive.json")
 ARCHIVE_ROOT = Path("/root")
+DEPLOY_LOCK = Path("/run/lock/hermes-main-deploy.lock")
+SCHEDULED_APPROVAL = Path("/etc/hermes-agent/h454-rollback-gc-batch.json")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 IMAGE_ID = re.compile(r"sha256:[a-f0-9]{64}\Z")
-PROTECTED_POLICY_LABEL = "label!=hermes.native.tool.policy=bounded-v0222"
-GC_JOBS = (
-    ("rollback", (sys.executable, "/usr/local/sbin/hermes-docker-rollback-gc.py", "--apply")),
-    ("builder", ("docker", "builder", "prune", "-af", "--filter", "until=168h")),
-    ("images", (
-        "docker", "image", "prune", "-af", "--filter", "until=168h",
-        "--filter", PROTECTED_POLICY_LABEL,
-    )),
-)
+RELEASE_SHA = re.compile(r"[a-f0-9]{40}\Z")
 
 
 class GCBlocked(ValueError):
@@ -153,41 +149,52 @@ def protected_identity() -> tuple[str, str]:
         raise GCBlocked("h01_image_pin_not_verified") from None
 
 
-def run_gc(*, apply: bool = False) -> dict[str, object]:
+def require_target_host() -> None:
     if os.geteuid() != 0 or socket.gethostname() != TARGET_HOST:
         raise GCBlocked("wrong_host_or_privilege")
+
+
+def run_gc(*, apply: bool = False, approved_pairs=None, before_delete=None) -> dict[str, object]:
+    require_target_host()
+    try:
+        # This must precede both legacy and paired GC, even when the pinned
+        # H-01 image has subsequently been restored.
+        paired.require_no_host_cutover_pending()
+    except paired.Blocked as exc:
+        raise GCBlocked("paired_gc_" + str(exc).lower()) from None
     before = protected_identity()
     try:
         policy = paired.load_policy()
         if policy is not None:
-            report = paired.run(apply=apply)
+            options = {}
+            if approved_pairs is not None:
+                options["approved_pairs"] = approved_pairs
+            if before_delete is not None:
+                options["before_delete"] = before_delete
+            report = paired.run(apply=apply, **options)
             if not apply:
                 return {"status": "DRY_RUN", "pin": before[0], "mutated": False,
                         "paired_gc": report}
-            # Scoped policy replaces old generic rollback and image pruning.
-            # Builder cache is still cleaned with the existing seven-day filter.
-            jobs = (GC_JOBS[1],)
         else:
+            if approved_pairs is not None:
+                raise GCBlocked("paired_policy_required_for_approval")
+            # An active alternate WSS pin root must never fall back to the
+            # legacy broad GC path if the paired retention policy is absent.
+            if paired.active_pins_path() is not None:
+                raise GCBlocked("paired_policy_required_for_active_pins")
             report = None
             if not apply:
                 return {"status": "DRY_RUN", "pin": before[0], "mutated": False}
-            jobs = GC_JOBS
+            # The legacy jobs include broad pruning and cannot honor the
+            # owner's exact per-pair deletion approval.
+            raise GCBlocked("paired_policy_required_for_apply")
+    except GCBlocked:
+        raise
     except paired.Blocked as exc:
         raise GCBlocked("paired_gc_" + str(exc).lower()) from None
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         raise GCBlocked("paired_gc_failed") from None
 
-    for name, command in jobs:
-        try:
-            process = subprocess.run(
-                command, capture_output=False,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                check=False, timeout=75,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            raise GCBlocked(name + "_execution_unavailable") from None
-        if process.returncode != 0:
-            raise GCBlocked(name + "_failed")
     try:
         after = protected_identity()
     except (H01Denied, OSError, ValueError):
@@ -200,14 +207,119 @@ def run_gc(*, apply: bool = False) -> dict[str, object]:
     return result
 
 
+@contextmanager
+def locked_deploy_for_schedule():
+    fd = os.open(DEPLOY_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        def verify_lock():
+            info, named = os.fstat(fd), DEPLOY_LOCK.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
+                    or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)):
+                raise GCBlocked("scheduled_deploy_lock_changed")
+        verify_lock()
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        verify_lock()
+        yield verify_lock
+    finally:
+        os.close(fd)
+
+
+def read_scheduled_approval():
+    try:
+        SCHEDULED_APPROVAL.lstat()
+    except FileNotFoundError:
+        return None
+    approval = paired.private_json(SCHEDULED_APPROVAL, mode=0o600)
+    if (type(approval) is not dict
+            or set(approval) != {"schema", "release_sha", "not_before", "expires", "approved_pairs"}
+            or type(approval["schema"]) is not int or approval["schema"] != 1
+            or not isinstance(approval["release_sha"], str)
+            or RELEASE_SHA.fullmatch(approval["release_sha"]) is None
+            or type(approval["not_before"]) is not int or type(approval["expires"]) is not int
+            or not 0 < approval["not_before"] < approval["expires"]):
+        raise GCBlocked("scheduled_approval_invalid")
+    approval["approved_pairs"] = sorted(paired.approval_identities(approval["approved_pairs"]))
+    return approval
+
+
+def scheduled_claim(approval):
+    encoded = json.dumps(approval, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return paired.STATE / ("scheduled-" + hashlib.sha256(encoded.encode("ascii")).hexdigest() + ".attempted")
+
+
+def claim_schedule(path):
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    paired.private_dir(path.parent, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(b"attempted\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    paired.sync_dir(path.parent)
+
+
+def run_scheduled_gc() -> dict[str, object]:
+    require_target_host()
+    try:
+        # Established order: main deploy lock, then the paired GC upgrade/pins locks.
+        with locked_deploy_for_schedule() as verify_lock:
+            approval = read_scheduled_approval()
+            reason = "absent"
+            if approval is not None:
+                claim = scheduled_claim(approval)
+                try:
+                    claim.lstat()
+                except FileNotFoundError:
+                    now = time.time()
+                    reason = ("not_yet_valid" if now < approval["not_before"] else
+                              "expired" if now >= approval["expires"] else None)
+                else:
+                    reason = "already_attempted"
+            if reason is not None:
+                preview = run_gc()
+                if "paired_gc" not in preview:
+                    raise GCBlocked("scheduled_paired_policy_required")
+                return {**preview, "schedule_approval": reason}
+
+            release.verify(approval["release_sha"])
+            claimed = False
+
+            def authorize_delete():
+                nonlocal claimed
+                verify_lock()
+                if read_scheduled_approval() != approval:
+                    raise GCBlocked("scheduled_approval_changed")
+                if not approval["not_before"] <= time.time() < approval["expires"]:
+                    raise GCBlocked("scheduled_approval_outside_window")
+                if not claimed:
+                    claim_schedule(claim)
+                    claimed = True
+
+            result = run_gc(apply=True, approved_pairs=approval["approved_pairs"],
+                            before_delete=authorize_delete)
+            release.verify(approval["release_sha"])
+            return {**result, "schedule_approval": "attempted"}
+    except GCBlocked:
+        raise
+    except (paired.Blocked, Hold, OSError, TypeError, ValueError, subprocess.SubprocessError):
+        raise GCBlocked("scheduled_approval_or_lock_unavailable") from None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Owner-gated H-01-safe Docker GC")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--dry-run", action="store_true")
     group.add_argument("--apply", action="store_true")
+    group.add_argument("--scheduled", action="store_true")
+    parser.add_argument("--approved-pair", action="append", nargs=5,
+                        metavar=("SUFFIX", "RELAY_ID", "PROXY_ID", "RELAY_IMAGE", "PROXY_IMAGE"),
+                        help="exact owner-approved pair identity; repeat for each pair")
     args = parser.parse_args()
     try:
-        result = run_gc(apply=args.apply)
+        if args.scheduled and args.approved_pair is not None:
+            raise GCBlocked("scheduled_cli_approval_refused")
+        result = run_scheduled_gc() if args.scheduled else run_gc(apply=args.apply, approved_pairs=args.approved_pair)
     except GCBlocked as exc:
         print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, sort_keys=True))
         return 2
