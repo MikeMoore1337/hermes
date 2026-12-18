@@ -1,12 +1,21 @@
 // Synthetic policy-only CI. No UAC, live worker, host files, network, or SCM.
 using System.Text.Json;
+using System.Diagnostics;
+using System.ComponentModel;
 
 namespace HermesCommander.NativeService.Tests;
 
 internal static class CiReceiptTests
 {
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--service-fixture")
+            return ServiceIdentityProbe.Start(args[1..]);
+        if (args is ["--job-fixture-hold"])
+        {
+            Thread.Sleep(15000);
+            return 0;
+        }
         const string sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         string service = new('b', 64);
         string worker = new('c', 64);
@@ -77,6 +86,37 @@ internal static class CiReceiptTests
         string duplicateLocal = JsonSerializer.Serialize(local).Replace("\"source_sha\":", "\"source_sha\":\"bad\",\"source_sha\":");
         if (NativeWorkerSupervisor.ReceiptMatches(System.Text.Encoding.UTF8.GetBytes(duplicateLocal), sha, service, worker, true)) return 11;
         Console.WriteLine("H454_WIN32_PERSONAL_RELEASE_RECEIPT=PASS");
+        if (!NativeWorkerSupervisor.ContainServiceProcess()) return 12;
+        var executable = Environment.ProcessPath ?? throw new InvalidOperationException();
+        var children = new List<Process>();
+        try
+        {
+            // Three total job members: this fixture and two frozen-worker
+            // equivalents. A fourth member must be rejected by the kernel.
+            for (int i = 0; i < 2; i++)
+                children.Add(Process.Start(new ProcessStartInfo(executable, "--job-fixture-hold")
+                    { UseShellExecute = false }) ?? throw new InvalidOperationException());
+            try
+            {
+                var extra = Process.Start(new ProcessStartInfo(executable, "--job-fixture-hold")
+                    { UseShellExecute = false });
+                if (extra is not null) children.Add(extra);
+                return 13;
+            }
+            catch (Win32Exception error) when (error.NativeErrorCode is 5 or 1816)
+            {
+                Console.WriteLine("H454_WIN32_NATIVE_JOB_PROCESS_LIMIT=PASS");
+            }
+        }
+        finally
+        {
+            foreach (Process child in children)
+            {
+                if (!child.HasExited) child.Kill();
+                child.WaitForExit(5000);
+                child.Dispose();
+            }
+        }
         // Invalid fields never permit worker launch; no test executable
         // can ever invoke NativeWorkerSupervisor.TryLaunch.
         Console.WriteLine("H454_WIN32_SIGNED_RELEASE_RECEIPT=PASS");

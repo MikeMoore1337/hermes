@@ -15,9 +15,11 @@ device ID or callback may be supplied on the public CLI.
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
 from ctypes import wintypes
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -27,9 +29,11 @@ import time
 from typing import Any, Callable
 
 from device_fabric.native_brc_status import PUBLIC, status_provider
-from device_fabric.windows_native_dpapi import unseal_for_current_user
+from device_fabric.native_brc_enrollment import Paired
+from device_fabric import windows_native_dpapi as dpapi
 from device_fabric.windows_native_reenrollment import (
     PrivateWindowsSession, parse_local_session, run_once as read_session,
+    SCHEMA, RELAY, MAX_BEARER_LIFETIME_SECONDS,
 )
 
 SERVICE_ACCOUNT = r"NT SERVICE\HermesCommanderNative"
@@ -85,6 +89,8 @@ def service_sid_verified() -> bool:
         advapi.LookupAccountNameW.restype = wintypes.BOOL
         advapi.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         advapi.EqualSid.restype = wintypes.BOOL
+        advapi.IsTokenRestricted.argtypes = [wintypes.HANDLE]
+        advapi.IsTokenRestricted.restype = wintypes.BOOL
         if not advapi.OpenProcessToken(
             kernel.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token),
         ):
@@ -118,7 +124,31 @@ def service_sid_verified() -> bool:
             domain, ctypes.byref(domain_chars), ctypes.byref(sid_type),
         ):
             return False
-        return bool(advapi.EqualSid(current_sid, expected_sid))
+        if not (advapi.EqualSid(current_sid, expected_sid)
+                and advapi.IsTokenRestricted(token)):
+            return False
+        # TokenRestrictedSids is a TOKEN_GROUPS structure. Require the exact
+        # service SID in the restricting list, not just any restricted token.
+        class RestrictedGroups(ctypes.Structure):
+            _fields_ = [("count", wintypes.DWORD),
+                        ("first", _SidAndAttributes)]
+
+        size = wintypes.DWORD(0)
+        advapi.GetTokenInformation(token, 11, None, 0, ctypes.byref(size))
+        if not ctypes.sizeof(RestrictedGroups) <= size.value <= 65536:
+            return False
+        groups = ctypes.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(
+            token, 11, groups, size, ctypes.byref(size),
+        ):
+            return False
+        count = ctypes.cast(groups, ctypes.POINTER(RestrictedGroups)).contents.count
+        offset = RestrictedGroups.first.offset
+        if not 0 < count <= (size.value - offset) // ctypes.sizeof(_SidAndAttributes):
+            return False
+        entries = (_SidAndAttributes * count).from_buffer(groups, offset)
+        return any(entry.sid and advapi.EqualSid(entry.sid, expected_sid)
+                   for entry in entries)
     except Exception:
         return False
     finally:
@@ -127,6 +157,84 @@ def service_sid_verified() -> bool:
                 kernel.CloseHandle(token)
         except Exception:
             pass
+
+
+def _service_entropy(*, manifest_sha256: str, device_id: str) -> bytes:
+    # Separate the service envelope from the owner-session READ envelope.
+    return hashlib.sha256(
+        b"H454\0NATIVE_SCM_SERVICE\0V1\0" +
+        dpapi._entropy(manifest_sha256=manifest_sha256, device_id=device_id)
+    ).digest()
+
+
+def seal_service_bearer(bearer: str, *, manifest_sha256: str, device_id: str) -> bytes:
+    """Provisioning primitive for the verified restricted service identity."""
+    if not service_sid_verified() or type(bearer) is not str or not dpapi.TOKEN.fullmatch(bearer):
+        raise Win32WorkerDenied("native_win32_worker_denied")
+    try:
+        return dpapi._crypt(bearer.encode("ascii"), _service_entropy(
+            manifest_sha256=manifest_sha256, device_id=device_id), decrypt=False)
+    except Exception:
+        raise Win32WorkerDenied("native_win32_worker_denied") from None
+
+
+def unseal_service_bearer(sealed: bytes, *, manifest_sha256: str, device_id: str) -> str:
+    if (not service_sid_verified() or type(sealed) is not bytes
+        or not 32 <= len(sealed) <= dpapi.MAX_CIPHERTEXT):
+        raise Win32WorkerDenied("native_win32_worker_denied")
+    try:
+        value = dpapi._crypt(sealed, _service_entropy(
+            manifest_sha256=manifest_sha256, device_id=device_id), decrypt=True).decode("ascii")
+        if not dpapi.TOKEN.fullmatch(value):
+            raise ValueError()
+        return value
+    except Exception:
+        raise Win32WorkerDenied("native_win32_worker_denied") from None
+
+
+def prepare_service_device_config(
+    manifest: bytes, paired: Paired, *, expected_release: str, expires_at: int,
+) -> bytes:
+    """Construct protected state in the actual SCM identity after enrollment.
+
+    The trusted local provisioner must obtain the authenticated pairing,
+    publish the encrypted result with an administrator-owned read-only DACL,
+    and keep the existing identity available until acceptance. No disk or
+    relay mutation occurs here.
+    """
+    try:
+        if (not service_sid_verified() or type(manifest) is not bytes
+            or not 0 < len(manifest) <= MAX_MANIFEST or type(paired) is not Paired
+            or paired.target != "windows"
+            or paired.ws_url not in (RELAY, "wss://mcp.mikemoore.top/ws")
+            or type(expires_at) is not int
+            or not 0 < expires_at - time.time() <= MAX_BEARER_LIFETIME_SECONDS):
+            raise ValueError()
+        digest = hashlib.sha256(manifest).hexdigest()
+        fields = {
+            "schema": SCHEMA, "target": "windows", "release_sha": expected_release,
+            "manifest_sha256": digest, "device_id": paired.device_id,
+            "relay_url": RELAY, "expires_at": expires_at,
+            "sealed_bearer_b64": base64.b64encode(bytes(32)).decode("ascii"),
+        }
+
+        def encoded() -> bytes:
+            return json.dumps(fields, ensure_ascii=True, sort_keys=True,
+                              separators=(",", ":"), allow_nan=False).encode("ascii")
+
+        # Reject malformed or mismatched manifests and device identities
+        # before DPAPI receives plaintext.
+        parse_local_session(manifest, encoded(), expected_release=expected_release,
+                            expected_manifest_sha256=digest)
+        sealed = seal_service_bearer(paired.token, manifest_sha256=digest,
+                                     device_id=paired.device_id)
+        fields["sealed_bearer_b64"] = base64.b64encode(sealed).decode("ascii")
+        result = encoded()
+        parse_local_session(manifest, result, expected_release=expected_release,
+                            expected_manifest_sha256=digest)
+        return result
+    except Exception:
+        raise Win32WorkerDenied("native_win32_worker_denied") from None
 
 
 def _private_file(path: Path, limit: int) -> bytes:
@@ -165,7 +273,7 @@ def run_trusted_once(
     connector: Callable[..., Any] | None = None,
     sid_gate: Callable[[], bool] = service_sid_verified,
     source_reader: Callable[[Path, int], bytes] = _private_file,
-    unseal: Callable[..., str] = unseal_for_current_user,
+    unseal: Callable[..., str] = unseal_service_bearer,
     owner_status: Callable[..., Callable[[], bool]] = status_provider,
     on_verified_welcome: Callable[[], None] | None = None,
 ) -> str:

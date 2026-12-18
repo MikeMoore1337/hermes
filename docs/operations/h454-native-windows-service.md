@@ -203,3 +203,23 @@ paths, reparse and rename races, process containment, and actual native
 MCP behavior. A separately reviewed provisioning and rollback transaction
 must preserve the existing owner-session reader and previous release until
 the replacement is accepted. No live change follows from this source gate.
+
+The worker checks the actual restricting SID list and requires the exact
+service SID before any protected-state or DPAPI read. Its credential
+envelope uses a dedicated SCM domain and DPAPI CurrentUser. The
+`prepare_service_device_config` primitive validates the pinned manifest,
+fresh owner-paired device and expiry before sealing. The older owner-session
+envelope cannot be admitted by this worker. A local privileged provisioner
+still has to transfer an authenticated pairing to the service identity over
+a protected channel and persist the encrypted result with the approved DACL;
+the primitive does not provide that operator or authorize enrollment.
+
+Before launching the frozen worker, SCM attaches its own process to a
+Windows Job with kill-on-close, a three-process limit (SCM plus the
+PyInstaller launcher and interpreter), and a 512 MiB aggregate memory limit.
+Breakaway is disabled. A failure to configure or join the Job prevents launch.
+The disposable SCM CI fixture exercises a real restricted virtual service
+account, read-only and denied synthetic files, service DPAPI round-trip and
+cross-identity denial. This does not establish access to every original
+project descendant, the production credential transfer, or owner-host
+rollback and live revocation.

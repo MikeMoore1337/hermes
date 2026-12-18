@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Runtime.InteropServices;
 
 namespace HermesCommander.NativeService;
 
@@ -25,6 +26,79 @@ internal static class NativeWorkerSupervisor
         RegexOptions.CultureInvariant);
     private static readonly Regex Thumbprint = new("^[0-9A-Fa-f]{40}$",
         RegexOptions.CultureInvariant);
+
+    // The service and the PyInstaller launcher/worker share one non-breakaway
+    // job. The handle is intentionally retained until service process exit.
+    private static IntPtr serviceJob;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicJobLimits
+    {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr MinWorkingSet, MaxWorkingSet;
+        public uint ActiveProcesses;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperations, WriteOperations, OtherOperations;
+        public ulong ReadBytes, WriteBytes, OtherBytes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedJobLimits
+    {
+        public BasicJobLimits Basic;
+        public IoCounters Io;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObjectW(IntPtr attributes, string? name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(
+        IntPtr job, int informationClass, ref ExtendedJobLimits limits, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    internal static bool ContainServiceProcess()
+    {
+        if (!OperatingSystem.IsWindows() || serviceJob != IntPtr.Zero) return false;
+        IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) return false;
+        try
+        {
+            var limits = new ExtendedJobLimits
+            {
+                Basic = new BasicJobLimits
+                {
+                    // ACTIVE_PROCESS | JOB_MEMORY | KILL_ON_JOB_CLOSE.
+                    // No BREAKAWAY_OK or SILENT_BREAKAWAY_OK.
+                    Flags = 0x8 | 0x200 | 0x2000,
+                    ActiveProcesses = 3,
+                },
+                JobMemory = (UIntPtr)(512UL * 1024 * 1024),
+            };
+            if (!SetInformationJobObject(job, 9, ref limits,
+                    (uint)Marshal.SizeOf<ExtendedJobLimits>()) ||
+                !AssignProcessToJobObject(job, GetCurrentProcess()))
+                return false;
+            serviceJob = job;
+            job = IntPtr.Zero;
+            return true;
+        }
+        finally
+        {
+            if (job != IntPtr.Zero) CloseHandle(job);
+        }
+    }
 
     internal static bool ReceiptMatches(
         byte[] data, string revision,
@@ -162,6 +236,7 @@ internal static class NativeWorkerSupervisor
             settings.Environment["PYTHONNOUSERSITE"] = "1";
             settings.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
 
+            if (!ContainServiceProcess()) return null;
             child = Process.Start(settings);
             if (child is not null)
                 child.BeginErrorReadLine(); // discard private error messages
