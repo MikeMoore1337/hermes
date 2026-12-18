@@ -34,6 +34,11 @@ internal static class NativeAclFixture
             using var user = WindowsIdentity.GetCurrent();
             SecurityIdentifier sid = user.User ??
                 throw new InvalidOperationException("NO_TEST_SID");
+            Require(NativeHostAdmission.IsExplicitAccessDenial(true, 5), "ACCESS_DENIED_REFUSED");
+            foreach (int error in new[] { 0, 2, 3, 32, 87 })
+                Require(!NativeHostAdmission.IsExplicitAccessDenial(true, error), "UNRELATED_OPEN_FAILURE_ACCEPTED");
+            Require(!NativeHostAdmission.IsExplicitAccessDenial(false, 5), "SUCCESSFUL_WRITE_OPEN_ACCEPTED");
+            Require(!NativeHostAdmission.HasRestrictedServiceToken(), "NON_SERVICE_TOKEN_ACCEPTED");
             DirectorySecurity baseline = SafeAcl(sid);
             Require(NativeHostAdmission.RestrictedDaclForIdentity(
                 baseline, sid), "SAFE_READ_REFUSED");

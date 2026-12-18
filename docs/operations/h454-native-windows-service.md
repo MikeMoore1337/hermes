@@ -178,3 +178,28 @@ receipt format does not create, provision, pair or start the service: a trusted
 administrator must establish and verify the build inputs, ACLs, state and
 service identity. Native Windows enrollment, DPAPI provisioning, recovery
 and original-host end-to-end tests remain unverified.
+
+## #371 restricted runtime admission
+
+The live owner-session READ worker was observed with an unrestricted
+owner token and write access to project files. Use the existing SCM
+candidate for a separate least-privilege deployment. Before provisioning,
+the administrator must configure the disabled service with
+`sc.exe sidtype HermesCommanderNative restricted` and independently
+verify the service account, service DACL and actual token. This command is
+a proposed operation for separate approval, not an instruction to run it now.
+
+The admission gate rejects a service token without restricting SIDs or
+with enabled administrator membership. A denied kernel open counts as
+write denial only for ERROR_ACCESS_DENIED, not sharing violations, missing
+paths, or unexpected I/O errors. Directory probes include extended attributes
+and deletion of children. These checks cover selected roots and binaries;
+a write-restricted service SID alone does not enforce a complete read
+boundary or all descendant ACLs.
+
+Before any activation, verify protected installation/state, a service-bound
+DPAPI credential, fixed read-only descendants, denied synthetic outside
+paths, reparse and rename races, process containment, and actual native
+MCP behavior. A separately reviewed provisioning and rollback transaction
+must preserve the existing owner-session reader and previous release until
+the replacement is accepted. No live change follows from this source gate.

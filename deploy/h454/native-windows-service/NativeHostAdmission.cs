@@ -23,6 +23,9 @@ internal static class NativeHostAdmission
         @"D:\Pet-projects\second-brain-workspace\second-brain",
     ];
     private const uint FILE_READ_ATTRIBUTES = 0x00000080;
+    private const uint FILE_WRITE_EA = 0x00000010;
+    private const uint FILE_DELETE_CHILD = 0x00000040;
+    private const int ERROR_ACCESS_DENIED = 5;
     private const uint FILE_ADD_FILE = 0x00000002;
     private const uint FILE_ADD_SUBDIRECTORY = 0x00000004;
     private const uint FILE_WRITE_ATTRIBUTES = 0x00000100;
@@ -40,6 +43,24 @@ internal static class NativeHostAdmission
     private static extern SafeFileHandle OpenRoot(
         string path, uint desiredAccess, uint shareMode, IntPtr sec,
         uint creation, uint flags, IntPtr template);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool IsTokenRestricted(SafeAccessTokenHandle token);
+
+    internal static bool HasRestrictedServiceToken()
+    {
+        try
+        {
+            if (!MatchesServiceUser()) return false;
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            return IsTokenRestricted(identity.AccessToken)
+                && !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
+    internal static bool IsExplicitAccessDenial(bool invalidHandle, int error) =>
+        invalidHandle && error == ERROR_ACCESS_DENIED;
 
     private static SecurityIdentifier ExpectedSid()
     {
@@ -181,13 +202,14 @@ internal static class NativeHostAdmission
             uint[] writes =
             [
                 FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
-                FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER,
+                FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER,
             ];
             foreach (uint requested in writes)
             {
                 using SafeFileHandle forbiddenWrite = OpenRoot(root, requested,
                     SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING, FLAGS, IntPtr.Zero);
-                if (!forbiddenWrite.IsInvalid)
+                int error = Marshal.GetLastWin32Error();
+                if (!IsExplicitAccessDenial(forbiddenWrite.IsInvalid, error))
                     return false;
             }
             return true;
@@ -197,7 +219,7 @@ internal static class NativeHostAdmission
 
     internal static bool OriginalRootsAreKernelReadOnly()
     {
-        return MatchesServiceUser() && Roots.All(ReadWithoutWrite);
+        return HasRestrictedServiceToken() && Roots.All(ReadWithoutWrite);
     }
 
     // In-memory DACL policy is separately exercised by real Windows ACL
@@ -317,12 +339,13 @@ internal static class NativeHostAdmission
             if (read.IsInvalid) return false;
             foreach (uint right in new uint[]
                 { FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
-                  FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER })
+                  FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER })
             {
                 using SafeFileHandle writable = OpenRoot(path, right,
                     SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING,
                     FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-                if (!writable.IsInvalid) return false;
+                int error = Marshal.GetLastWin32Error();
+                if (!IsExplicitAccessDenial(writable.IsInvalid, error)) return false;
             }
             return true;
         }
