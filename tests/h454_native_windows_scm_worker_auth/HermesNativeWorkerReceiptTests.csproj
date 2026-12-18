@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs"/>
+    <Compile Include="ServiceIdentityProbe.cs"/>
     <Compile Include="../../deploy/h454/native-windows-service/NativeWorkerSupervisor.cs" Link="NativeWorkerSupervisor.cs"/>
     <Compile Include="../../deploy/h454/native-windows-service/NativeHostAdmission.cs" Link="NativeHostAdmission.cs"/>
   </ItemGroup>

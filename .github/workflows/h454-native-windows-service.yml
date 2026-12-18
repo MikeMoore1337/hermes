@@ -126,3 +126,136 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_SCM_CLEANUP_DENIED' }
             }
           }
+      - name: Prove restricted virtual service identity, NTFS and DPAPI on disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'HermesCommanderNative'
+          $root = Join-Path $env:RUNNER_TEMP 'h371-native-service-probe'
+          $exe = (Resolve-Path 'tests/h454_native_windows_scm_worker_auth/bin/Release/net10.0-windows/HermesNativeWorkerReceiptTests.exe').Path
+          $python = (Get-Command python.exe).Source
+          $probe = (Resolve-Path 'tests/h454_native_windows_scm_worker_auth/probe_service.py').Path
+          if ((Test-Path -LiteralPath $root) -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) {
+            throw 'H371_FIXTURE_COLLISION'
+          }
+          $created = $false
+          try {
+            $binary = '"' + $exe + '" --service-fixture "' + $python + '" "' + $probe + '" "' + $root + '"'
+            & sc.exe create $name binPath= $binary start= disabled type= own obj= "NT SERVICE\HermesCommanderNative" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_CREATE_DENIED' }
+            $created = $true
+            & sc.exe sidtype $name restricted | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SIDTYPE_DENIED' }
+            $sid = ([System.Security.Principal.NTAccount]::new("NT SERVICE\HermesCommanderNative")).Translate([System.Security.Principal.SecurityIdentifier]).Value
+            $service = "*$sid"
+            # Derive the deterministic package SID without creating an
+            # owner profile. Only the disposable service fixture creates it.
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Security.Principal;
+          public static class H371PackageSid {
+            [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+            static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+            [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
+            public static string Read() {
+              IntPtr sid;
+              if (DeriveAppContainerSidFromAppContainerName("HermesCommanderNativeRead", out sid) != 0 || sid == IntPtr.Zero)
+                throw new InvalidOperationException();
+              try { return new SecurityIdentifier(sid).Value; }
+              finally { FreeSid(sid); }
+            }
+          }
+          '@
+            $package = '*' + [H371PackageSid]::Read()
+            foreach ($leaf in @('read', 'outside', 'receipt', 'app-temp')) {
+              New-Item -ItemType Directory -Path (Join-Path $root $leaf) -Force | Out-Null
+            }
+            [IO.File]::WriteAllBytes((Join-Path $root 'read/sample.txt'), [Text.Encoding]::ASCII.GetBytes('public fixture'))
+            [IO.File]::WriteAllBytes((Join-Path $root 'outside/sample.txt'), [Text.Encoding]::ASCII.GetBytes('synthetic denied fixture'))
+            # Only these disposable test paths are changed. Give the service
+            # traversal on the parent, read on one leaf and write on receipt.
+            foreach ($entry in @(
+              @{ Path=$root; Grant="${service}:(RX)" },
+              @{ Path=(Join-Path $root 'read'); Grant="${service}:(OI)(CI)(RX)" },
+              @{ Path=(Join-Path $root 'outside'); Grant=$null },
+              @{ Path=(Join-Path $root 'receipt'); Grant="${service}:(OI)(CI)(M)" },
+              @{ Path=(Join-Path $root 'app-temp'); Grant="${service}:(OI)(CI)(M)" }
+            )) {
+              & icacls.exe $entry.Path /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-18:(OI)(CI)(F)' | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_ACL_DENIED' }
+              if ($entry.Grant) {
+                & icacls.exe $entry.Path /grant:r $entry.Grant | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SERVICE_ACL_DENIED' }
+              }
+            }
+            foreach ($entry in @(
+              @{ Path=$root; Grant="${package}:(RX)" },
+              @{ Path=(Join-Path $root 'read'); Grant="${package}:(OI)(CI)(RX)" },
+              @{ Path=(Join-Path $root 'app-temp'); Grant="${package}:(OI)(CI)(M)" }
+            )) {
+              & icacls.exe $entry.Path /grant:r $entry.Grant | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_ACL_DENIED' }
+            }
+            & icacls.exe (Join-Path $root 'app-temp') /setintegritylevel '(OI)(CI)L' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_INTEGRITY_DENIED' }
+            # Read/execute on the minimal source modules and installed Python
+            # is required only on the fresh hosted runner. No owner paths.
+            foreach ($path in @($env:GITHUB_WORKSPACE, (Join-Path $env:GITHUB_WORKSPACE 'tests'))) {
+              & icacls.exe $path /grant:r "${package}:(RX)" | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SOURCE_TRAVERSE_DENIED' }
+            }
+            foreach ($path in @(
+              (Split-Path -Parent $python),
+              (Join-Path $env:GITHUB_WORKSPACE 'device_fabric'),
+              (Join-Path $env:GITHUB_WORKSPACE 'scripts'),
+              (Join-Path $env:GITHUB_WORKSPACE 'control_center'),
+              (Split-Path -Parent $probe)
+            )) {
+              & icacls.exe $path /grant:r "${package}:(OI)(CI)(RX)" /T /Q | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_EXEC_DENIED' }
+            }
+            & sc.exe config $name start= demand | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_DEMAND_DENIED' }
+            $PSNativeCommandUseErrorActionPreference = $false
+            & sc.exe start $name *> $null
+            $actual = $null
+            for ($attempt=0; $attempt -lt 130; $attempt++) {
+              Start-Sleep -Milliseconds 500
+              $actual = Get-CimInstance Win32_Service -Filter "Name='$name'"
+              if ($actual.State -eq 'Stopped' -and
+                  ($actual.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $root 'receipt/synthetic-envelope.bin')))) { break }
+            }
+            if ($actual.State -ne 'Stopped' -or $actual.ExitCode -ne 0 -or
+                -not (Test-Path -LiteralPath (Join-Path $root 'receipt/synthetic-envelope.bin'))) {
+              $stage = Join-Path $root 'receipt/fixture-stage.txt'
+              if(Test-Path -LiteralPath $stage) { Get-Content -LiteralPath $stage }
+              throw "H371_FIXTURE_FAILED_STATE=$($actual.State)_CODE=$($actual.ExitCode)_SPECIFIC=$($actual.ServiceSpecificExitCode)"
+            }
+            $env:H371_SYNTHETIC_ENVELOPE = Join-Path $root 'receipt/synthetic-envelope.bin'
+            @'
+          import hashlib, os
+          from pathlib import Path
+          from scripts import h454_native_win32_worker as worker
+          from tests.test_h454_windows_native_reenrollment import DEVICE, manifest
+          sealed = Path(os.environ["H371_SYNTHETIC_ENVELOPE"]).read_bytes()
+          entropy = worker._service_entropy(manifest_sha256=hashlib.sha256(manifest()).hexdigest(), device_id=DEVICE)
+          try:
+              worker.dpapi._crypt(sealed, entropy, decrypt=True)
+          except worker.dpapi.NativeDpapiDenied:
+              print("H371_OWNER_DPAPI_CROSS_IDENTITY=DENIED")
+          else:
+              raise SystemExit(2)
+          '@ | python -B -
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_OWNER_UNSEAL_NOT_DENIED' }
+            Write-Output 'H371_RESTRICTED_SERVICE_NTFS_DPAPI_FIXTURE=PASS'
+            Write-Output 'H371_APPCONTAINER_READ_PIPE_FIXTURE=PASS'
+          } finally {
+            if ($created) {
+              & sc.exe stop $name *> $null
+              & sc.exe config $name start= disabled | Out-Null
+              & sc.exe delete $name | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_CLEANUP_DENIED' }
+            }
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          }
