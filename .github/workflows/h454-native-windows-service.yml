@@ -148,7 +148,27 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SIDTYPE_DENIED' }
             $sid = ([System.Security.Principal.NTAccount]::new("NT SERVICE\HermesCommanderNative")).Translate([System.Security.Principal.SecurityIdentifier]).Value
             $service = "*$sid"
-            foreach ($leaf in @('read', 'outside', 'receipt')) {
+            # Derive the deterministic package SID without creating an
+            # owner profile. Only the disposable service fixture creates it.
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Security.Principal;
+          public static class H371PackageSid {
+            [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+            static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+            [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
+            public static string Read() {
+              IntPtr sid;
+              if (DeriveAppContainerSidFromAppContainerName("HermesCommanderNativeRead", out sid) != 0 || sid == IntPtr.Zero)
+                throw new InvalidOperationException();
+              try { return new SecurityIdentifier(sid).Value; }
+              finally { FreeSid(sid); }
+            }
+          }
+          '@
+            $package = '*' + [H371PackageSid]::Read()
+            foreach ($leaf in @('read', 'outside', 'receipt', 'app-temp')) {
               New-Item -ItemType Directory -Path (Join-Path $root $leaf) -Force | Out-Null
             }
             [IO.File]::WriteAllBytes((Join-Path $root 'read/sample.txt'), [Text.Encoding]::ASCII.GetBytes('public fixture'))
@@ -159,7 +179,8 @@ jobs:
               @{ Path=$root; Grant="${service}:(RX)" },
               @{ Path=(Join-Path $root 'read'); Grant="${service}:(OI)(CI)(RX)" },
               @{ Path=(Join-Path $root 'outside'); Grant=$null },
-              @{ Path=(Join-Path $root 'receipt'); Grant="${service}:(OI)(CI)(M)" }
+              @{ Path=(Join-Path $root 'receipt'); Grant="${service}:(OI)(CI)(M)" },
+              @{ Path=(Join-Path $root 'app-temp'); Grant="${service}:(OI)(CI)(M)" }
             )) {
               & icacls.exe $entry.Path /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-18:(OI)(CI)(F)' | Out-Null
               if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_ACL_DENIED' }
@@ -168,12 +189,38 @@ jobs:
                 if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SERVICE_ACL_DENIED' }
               }
             }
+            foreach ($entry in @(
+              @{ Path=$root; Grant="${package}:(RX)" },
+              @{ Path=(Join-Path $root 'read'); Grant="${package}:(OI)(CI)(RX)" },
+              @{ Path=(Join-Path $root 'app-temp'); Grant="${package}:(OI)(CI)(M)" }
+            )) {
+              & icacls.exe $entry.Path /grant:r $entry.Grant | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_ACL_DENIED' }
+            }
+            & icacls.exe (Join-Path $root 'app-temp') /setintegritylevel '(OI)(CI)L' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_INTEGRITY_DENIED' }
+            # Read/execute on the minimal source modules and installed Python
+            # is required only on the fresh hosted runner. No owner paths.
+            foreach ($path in @($env:GITHUB_WORKSPACE, (Join-Path $env:GITHUB_WORKSPACE 'tests'))) {
+              & icacls.exe $path /grant:r "${package}:(RX)" | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SOURCE_TRAVERSE_DENIED' }
+            }
+            foreach ($path in @(
+              (Split-Path -Parent $python),
+              (Join-Path $env:GITHUB_WORKSPACE 'device_fabric'),
+              (Join-Path $env:GITHUB_WORKSPACE 'scripts'),
+              (Join-Path $env:GITHUB_WORKSPACE 'control_center'),
+              (Split-Path -Parent $probe)
+            )) {
+              & icacls.exe $path /grant:r "${package}:(OI)(CI)(RX)" /T /Q | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_EXEC_DENIED' }
+            }
             & sc.exe config $name start= demand | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_DEMAND_DENIED' }
             $PSNativeCommandUseErrorActionPreference = $false
             & sc.exe start $name *> $null
             $actual = $null
-            for ($attempt=0; $attempt -lt 65; $attempt++) {
+            for ($attempt=0; $attempt -lt 130; $attempt++) {
               Start-Sleep -Milliseconds 500
               $actual = Get-CimInstance Win32_Service -Filter "Name='$name'"
               if ($actual.State -eq 'Stopped' -and
@@ -200,6 +247,7 @@ jobs:
           '@ | python -B -
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_OWNER_UNSEAL_NOT_DENIED' }
             Write-Output 'H371_RESTRICTED_SERVICE_NTFS_DPAPI_FIXTURE=PASS'
+            Write-Output 'H371_APPCONTAINER_READ_PIPE_FIXTURE=PASS'
           } finally {
             if ($created) {
               & sc.exe stop $name *> $null

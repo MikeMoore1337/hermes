@@ -90,6 +90,23 @@ internal static class NativeAclFixture
             Require(!NativeHostAdmission.InstallDaclForIdentity(installForeign, sid), "INSTALL_WORLD_WRITE_ALLOWED");
             Require(!NativeHostAdmission.InstallDaclForIdentity(inherited, sid), "INSTALL_INHERITANCE_ALLOWED");
             Require(!NativeHostAdmission.InstallDaclForIdentity(foreignOwner, sid), "INSTALL_FOREIGN_OWNER_ALLOWED");
+            var package = new SecurityIdentifier("S-1-15-2-123456789");
+            Require(!NativeHostAdmission.InstallDaclForIdentity(install, sid, package),
+                "INSTALL_PACKAGE_MISSING_ALLOWED");
+            var packageInstall = SafeAcl(sid);
+            packageInstall.AddAccessRule(new FileSystemAccessRule(
+                package, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            Require(NativeHostAdmission.InstallDaclForIdentity(packageInstall, sid, package),
+                "INSTALL_PACKAGE_READ_REFUSED");
+            packageInstall.AddAccessRule(new FileSystemAccessRule(
+                package, FileSystemRights.WriteData, AccessControlType.Allow));
+            Require(!NativeHostAdmission.InstallDaclForIdentity(packageInstall, sid, package),
+                "INSTALL_PACKAGE_WRITE_ALLOWED");
+            var credential = SafeAcl(sid);
+            credential.AddAccessRule(new FileSystemAccessRule(
+                package, FileSystemRights.Read, AccessControlType.Allow));
+            Require(!NativeHostAdmission.RestrictedDaclForIdentity(credential, sid),
+                "CREDENTIAL_PACKAGE_READ_ALLOWED");
             // PyInstaller's private Temp is the ONLY writable service
             // folder. Validate protected DACL, owner and exact principals.
             var privateTemp = SafeAcl(sid);
@@ -97,6 +114,17 @@ internal static class NativeAclFixture
                 sid, FileSystemRights.Write, AccessControlType.Allow));
             Require(NativeHostAdmission.WritableWorkerTempDaclForIdentity(
                 privateTemp, sid), "SAFE_TEMP_WRITE_REFUSED");
+            Require(!NativeHostAdmission.WritableWorkerTempDaclForIdentity(privateTemp, sid, package),
+                "READER_TEMP_PACKAGE_MISSING_ALLOWED");
+            var readerTemp = SafeAcl(sid);
+            readerTemp.AddAccessRule(new FileSystemAccessRule(
+                sid, FileSystemRights.Write, AccessControlType.Allow));
+            readerTemp.AddAccessRule(new FileSystemAccessRule(
+                package, FileSystemRights.Read | FileSystemRights.Write, AccessControlType.Allow));
+            Require(NativeHostAdmission.WritableWorkerTempDaclForIdentity(readerTemp, sid, package),
+                "READER_TEMP_PACKAGE_WRITE_REFUSED");
+            Require(!NativeHostAdmission.WritableWorkerTempDaclForIdentity(readerTemp, sid),
+                "PRIVATE_TEMP_PACKAGE_ACCESS_ALLOWED");
             Require(!NativeHostAdmission.WritableWorkerTempDaclForIdentity(
                 SafeAcl(sid), sid), "TEMP_MISSING_WRITE_ALLOWED");
             var writeOnlyTemp = new DirectorySecurity();

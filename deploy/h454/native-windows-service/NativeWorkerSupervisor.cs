@@ -82,7 +82,8 @@ internal static class NativeWorkerSupervisor
                     // ACTIVE_PROCESS | JOB_MEMORY | KILL_ON_JOB_CLOSE.
                     // No BREAKAWAY_OK or SILENT_BREAKAWAY_OK.
                     Flags = 0x8 | 0x200 | 0x2000,
-                    ActiveProcesses = 3,
+                    // SCM, frozen transport parent/child, frozen file parent/child.
+                    ActiveProcesses = 5,
                 },
                 JobMemory = (UIntPtr)(512UL * 1024 * 1024),
             };

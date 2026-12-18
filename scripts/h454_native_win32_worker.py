@@ -28,9 +28,11 @@ import sys
 import time
 from typing import Any, Callable
 
-from device_fabric.native_brc_status import PUBLIC, status_provider
+from device_fabric.native_brc_status import PUBLIC
 from device_fabric.native_brc_enrollment import Paired
 from device_fabric import windows_native_dpapi as dpapi
+from device_fabric import native_private_tls as private_tls
+from device_fabric import windows_native_read_pipe as read_pipe
 from device_fabric.windows_native_reenrollment import (
     PrivateWindowsSession, parse_local_session, run_once as read_session,
     SCHEMA, RELAY, MAX_BEARER_LIFETIME_SECONDS,
@@ -40,6 +42,8 @@ SERVICE_ACCOUNT = r"NT SERVICE\HermesCommanderNative"
 STATE = Path(r"C:\ProgramData\HermesCommanderNative")
 MANIFEST = STATE / "manifest.json"
 CONFIG = STATE / "device.json"
+CA = STATE / "ca.crt"
+CA_PIN = STATE / "ca.sha256"
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
 MAX_MANIFEST = 8192
@@ -94,6 +98,12 @@ def service_sid_verified() -> bool:
         if not advapi.OpenProcessToken(
             kernel.GetCurrentProcess(), TOKEN_QUERY, ctypes.byref(token),
         ):
+            return False
+        is_container = wintypes.DWORD()
+        returned = wintypes.DWORD()
+        if (not advapi.GetTokenInformation(token, 29, ctypes.byref(is_container),
+                                           ctypes.sizeof(is_container), ctypes.byref(returned))
+            or is_container.value != 0):
             return False
 
         size = wintypes.DWORD(0)
@@ -245,7 +255,7 @@ def _private_file(path: Path, limit: int) -> bytes:
     the unprivileged native service threat boundary.
     """
     try:
-        if path not in (MANIFEST, CONFIG):
+        if path not in (MANIFEST, CONFIG, CA, CA_PIN):
             raise Win32WorkerDenied("native_win32_worker_denied")
         for ancestor in (path, path.parent, path.parent.parent):
             entry = ancestor.lstat()
@@ -274,8 +284,9 @@ def run_trusted_once(
     sid_gate: Callable[[], bool] = service_sid_verified,
     source_reader: Callable[[Path, int], bytes] = _private_file,
     unseal: Callable[..., str] = unseal_service_bearer,
-    owner_status: Callable[..., Callable[[], bool]] = status_provider,
+    owner_status: Callable[..., Callable[[], bool]] | None = None,
     on_verified_welcome: Callable[[], None] | None = None,
+    local_session_factory: Callable[[], Any] | None = None,
 ) -> str:
     """Execute bounded Win32 read via actual service ID + owner status.
 
@@ -285,7 +296,11 @@ def run_trusted_once(
     if (type(expected_release) is not str
         or SHA40.fullmatch(expected_release) is None
         or not all(callable(x) for x in
-            (sid_gate, source_reader, unseal, owner_status))
+            (sid_gate, source_reader, unseal))
+        or ((connector is None) != (owner_status is None))
+        or (connector is None and local_session_factory is None)
+        or (owner_status is not None and not callable(owner_status))
+        or (local_session_factory is not None and not callable(local_session_factory))
         or (connector is not None and not callable(connector))
         or (on_verified_welcome is not None and not callable(on_verified_welcome))):
         raise Win32WorkerDenied("native_win32_worker_denied")
@@ -309,6 +324,28 @@ def run_trusted_once(
             raise Win32WorkerDenied("native_win32_worker_denied")
         if sid_gate() is not True:
             raise Win32WorkerDenied("native_win32_worker_denied")
+        if connector is None:
+            # Use only the independently protected CA and exact existing
+            # loopback relay. No public DNS, ambient proxy or public fallback.
+            ca = source_reader(CA, private_tls.CA_MAX_BYTES)
+            pin = source_reader(CA_PIN, 64)
+            if (type(ca) is not bytes or type(pin) is not bytes
+                or hashlib.sha256(ca).hexdigest().encode("ascii") != pin
+                or ca.count(b"-----BEGIN CERTIFICATE-----") != 1
+                or not ca.startswith(b"-----BEGIN CERTIFICATE-----")
+                or not ca.rstrip().endswith(b"-----END CERTIFICATE-----")):
+                raise Win32WorkerDenied("native_win32_worker_denied")
+            private_tls._context(ca)
+            relay = private_tls.PrivateRelay("windows", expected_release,
+                                             private_tls.WINDOWS_LOOPBACK, ca)
+            from websockets.sync.client import connect
+            connector = private_tls.private_websocket_connector(relay, connect)
+
+            def owner_status(*, target, device_id, bearer, base_url):
+                if base_url != PUBLIC:
+                    raise Win32WorkerDenied("native_win32_worker_denied")
+                return lambda: private_tls.bearer_state(
+                    relay, target=target, device_id=device_id, bearer=bearer)
         bearer = unseal(
             candidate.sealed_bearer,
             manifest_sha256=digest, device_id=candidate.device_id,
@@ -321,10 +358,6 @@ def run_trusted_once(
         )
         if not callable(live) or live() is not True:
             raise Win32WorkerDenied("native_win32_worker_denied")
-        if connector is None:
-            from websockets.sync.client import connect
-            connector = connect
-
         def active() -> bool:
             return live() is True
 
@@ -342,6 +375,8 @@ def run_trusted_once(
         if on_verified_welcome is not None:
             options["on_verified_welcome"] = on_verified_welcome
             options["bounded_reconnect"] = True
+        if local_session_factory is not None:
+            options["local_session_factory"] = local_session_factory
         return read_session(candidate, **options)
     except Exception:
         raise Win32WorkerDenied("native_win32_worker_denied") from None
@@ -355,6 +390,12 @@ class _SafeParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str] | None = None) -> int:
+    actual_args = sys.argv[1:] if argv is None else argv
+    if actual_args == ["--isolated-read-stdio"]:
+        # This branch accepts no bearer, manifest, executable or root input.
+        if not read_pipe.verified_read_roots():
+            return 2
+        return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
     parser = _SafeParser(
         description="Hermes original Windows native owner-paired READ worker")
     parser.add_argument("--run-once", action="store_true")
@@ -362,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--release-sha", required=True)
     try:
         opts = parser.parse_args(argv)
-        if not opts.run_once:
+        if not opts.run_once or not opts.service_supervised:
             raise Win32WorkerDenied("native_win32_worker_denied")
         options = {}
         if opts.service_supervised:
@@ -370,7 +411,8 @@ def main(argv: list[str] | None = None) -> int:
             # owner status and an authenticated WSS welcome both pass.
             options["on_verified_welcome"] = lambda: print(
                 "H454_NATIVE_BRC_SESSION_READY=YES", flush=True)
-        run_trusted_once(expected_release=opts.release_sha, **options)
+        run_trusted_once(expected_release=opts.release_sha,
+                         local_session_factory=read_pipe.NativeReadPipe.launch, **options)
         return 0
     except Win32WorkerDenied:
         print("H454_NATIVE_WIN32_WORKER=DENIED", file=sys.stderr)

@@ -26,6 +26,7 @@ internal static class NativeHostAdmission
     private const uint FILE_WRITE_EA = 0x00000010;
     private const uint FILE_DELETE_CHILD = 0x00000040;
     private const int ERROR_ACCESS_DENIED = 5;
+    internal const string ReadProfile = "HermesCommanderNativeRead";
     private const uint FILE_ADD_FILE = 0x00000002;
     private const uint FILE_ADD_SUBDIRECTORY = 0x00000004;
     private const uint FILE_WRITE_ATTRIBUTES = 0x00000100;
@@ -46,6 +47,24 @@ internal static class NativeHostAdmission
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool IsTokenRestricted(SafeAccessTokenHandle token);
+
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    private static extern int DeriveAppContainerSidFromAppContainerName(
+        string name, out IntPtr sid);
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr FreeSid(IntPtr sid);
+
+    private static SecurityIdentifier? ExpectedReadSid()
+    {
+        IntPtr sid = IntPtr.Zero;
+        try
+        {
+            if (DeriveAppContainerSidFromAppContainerName(ReadProfile, out sid) != 0 ||
+                sid == IntPtr.Zero) return null;
+            return new SecurityIdentifier(sid);
+        }
+        finally { if (sid != IntPtr.Zero) FreeSid(sid); }
+    }
 
     internal static bool HasRestrictedServiceToken()
     {
@@ -181,6 +200,8 @@ internal static class NativeHostAdmission
             if (!RestrictedDacl(sec)) return false;
             return IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "manifest.json")))
                 && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "device.json")))
+                && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "ca.crt")))
+                && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "ca.sha256")))
                 && ReleaseReceiptPath(state.FullName) is not null;
         }
         catch { return false; }
@@ -225,7 +246,7 @@ internal static class NativeHostAdmission
     // In-memory DACL policy is separately exercised by real Windows ACL
     // APIs on disposable hosted CI before any owner-machine provisioning.
     internal static bool WritableWorkerTempDaclForIdentity(
-        DirectorySecurity sec, SecurityIdentifier serviceSid)
+        DirectorySecurity sec, SecurityIdentifier serviceSid, SecurityIdentifier? readSid = null)
     {
         try
         {
@@ -240,26 +261,37 @@ internal static class NativeHostAdmission
             if (owner != system && owner != admins) return false;
             bool serviceCanWrite = false;
             bool serviceCanRead = false;
+            bool readCanWrite = false;
+            bool readCanRead = false;
             foreach (FileSystemAccessRule rule in sec.GetAccessRules(
                 true, true, typeof(SecurityIdentifier)))
             {
                 string sid = ((SecurityIdentifier)rule.IdentityReference).Value;
                 if (rule.IsInherited || rule.AccessControlType != AccessControlType.Allow
-                    || (sid != system && sid != admins && sid != service))
+                    || (sid != system && sid != admins && sid != service && sid != readSid?.Value))
                     return false;
-                if (sid == service)
+                if (sid == service || sid == readSid?.Value)
                 {
                     if ((rule.FileSystemRights &
                         (FileSystemRights.ChangePermissions |
                          FileSystemRights.TakeOwnership)) != 0)
                         return false;
-                    if ((rule.FileSystemRights & FileSystemRights.WriteData) != 0)
-                        serviceCanWrite = true;
-                    if ((rule.FileSystemRights & FileSystemRights.ReadData) != 0)
-                        serviceCanRead = true;
+                    bool canWrite = (rule.FileSystemRights & FileSystemRights.WriteData) != 0;
+                    bool canRead = (rule.FileSystemRights & FileSystemRights.ReadData) != 0;
+                    if (sid == service)
+                    {
+                        serviceCanWrite |= canWrite;
+                        serviceCanRead |= canRead;
+                    }
+                    else
+                    {
+                        readCanWrite |= canWrite;
+                        readCanRead |= canRead;
+                    }
                 }
             }
-            return serviceCanWrite && serviceCanRead;
+            return serviceCanWrite && serviceCanRead &&
+                (readSid is null || (readCanWrite && readCanRead));
         }
         catch { return false; }
     }
@@ -281,12 +313,22 @@ internal static class NativeHostAdmission
                 return false;
             DirectorySecurity sec = FileSystemAclExtensions.GetAccessControl(
                 temp, AccessControlSections.Access | AccessControlSections.Owner);
-            return WritableWorkerTempDaclForIdentity(sec, ExpectedSid());
+            if (!WritableWorkerTempDaclForIdentity(sec, ExpectedSid())) return false;
+            DirectoryInfo readTemp = new(Path.Combine(Environment.GetFolderPath(
+                Environment.SpecialFolder.CommonApplicationData), "HermesCommanderNativeReadTemp"));
+            readTemp.Refresh();
+            if (!readTemp.Exists || (readTemp.Attributes & FileAttributes.ReparsePoint) != 0)
+                return false;
+            var readSid = ExpectedReadSid();
+            return readSid is not null && WritableWorkerTempDaclForIdentity(
+                FileSystemAclExtensions.GetAccessControl(readTemp,
+                    AccessControlSections.Access | AccessControlSections.Owner), ExpectedSid(), readSid);
         }
         catch { return false; }
     }
 
-    internal static bool InstallDaclForIdentity(FileSystemSecurity sec, SecurityIdentifier serviceSid)
+    internal static bool InstallDaclForIdentity(FileSystemSecurity sec, SecurityIdentifier serviceSid,
+        SecurityIdentifier? readSid = null)
     {
         try
         {
@@ -296,6 +338,7 @@ internal static class NativeHostAdmission
             var owner = sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
             if (owner is null || (owner.Value != system && owner.Value != admins)) return false;
             bool serviceRead = false;
+            bool readerRead = false;
             FileSystemRights unsafeRights = FileSystemRights.Write | FileSystemRights.Delete |
                 FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
                 FileSystemRights.TakeOwnership;
@@ -303,14 +346,18 @@ internal static class NativeHostAdmission
             {
                 string id = ((SecurityIdentifier)rule.IdentityReference).Value;
                 if (rule.IsInherited || rule.AccessControlType != AccessControlType.Allow ||
-                    (id != system && id != admins && id != serviceSid.Value)) return false;
-                if (id == serviceSid.Value)
+                    (id != system && id != admins && id != serviceSid.Value && id != readSid?.Value)) return false;
+                if (id == serviceSid.Value || id == readSid?.Value)
                 {
                     if ((rule.FileSystemRights & unsafeRights) != 0) return false;
-                    if ((rule.FileSystemRights & FileSystemRights.ReadData) != 0) serviceRead = true;
+                    if ((rule.FileSystemRights & FileSystemRights.ReadData) != 0)
+                    {
+                        if (id == serviceSid.Value) serviceRead = true;
+                        else readerRead = true;
+                    }
                 }
             }
-            return serviceRead;
+            return serviceRead && (readSid is null || readerRead);
         }
         catch { return false; }
     }
@@ -330,8 +377,10 @@ internal static class NativeHostAdmission
             string? parent = file.DirectoryName;
             if (parent is null || !ReadWithoutWrite(parent)) return false;
             var sections = AccessControlSections.Access | AccessControlSections.Owner;
-            if (!InstallDaclForIdentity(FileSystemAclExtensions.GetAccessControl(file, sections), ExpectedSid()) ||
-                !InstallDaclForIdentity(FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(parent), sections), ExpectedSid()))
+            var reader = ExpectedReadSid();
+            if (reader is null ||
+                !InstallDaclForIdentity(FileSystemAclExtensions.GetAccessControl(file, sections), ExpectedSid(), reader) ||
+                !InstallDaclForIdentity(FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(parent), sections), ExpectedSid(), reader))
                 return false;
             using SafeFileHandle read = OpenRoot(path, FILE_READ_ATTRIBUTES,
                 SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING,

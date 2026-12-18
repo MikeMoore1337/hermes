@@ -77,6 +77,28 @@ class NoHostWorkerSecurity(unittest.TestCase):
         self.assertTrue(read.call_args.kwargs["owner_pair_verified"]())
         self.assertFalse(read.call_args.kwargs["is_device_revoked"]())
 
+    def test_isolated_session_is_required_for_real_transport_and_passed_through(self):
+        factory = Mock()
+        with patch.object(worker, "read_session", return_value="idle_timeout") as read:
+            self.assertEqual(self.call(local_session_factory=factory), "idle_timeout")
+        self.assertIs(read.call_args.kwargs["local_session_factory"], factory)
+        self.source.reset_mock()
+        with self.assertRaises(worker.Win32WorkerDenied):
+            self.call(connector=None, owner_status=None)
+        self.source.assert_not_called()
+
+    def test_isolated_session_init_never_falls_back_to_inline_reader(self):
+        from scripts import h15_native_windows_outbound as outbound
+        session = Mock()
+        session.handle.side_effect = ValueError()
+        settings = outbound.Settings(admission.RELAY, DEVICE, BEARER)
+        with patch.object(outbound, "McpSession", side_effect=AssertionError("inline reader")):
+            with self.assertRaises(outbound.NativeTransportDenied):
+                outbound.run_session(settings, self.transport, fresh_native=True,
+                                     local_session_factory=lambda: session)
+        self.transport.assert_not_called()
+        session.close.assert_called_once()
+
     def test_missing_real_os_sid_refuses_without_reading_file_or_network(self):
         with patch.object(worker, "read_session") as session:
             with self.assertRaises(worker.Win32WorkerDenied):

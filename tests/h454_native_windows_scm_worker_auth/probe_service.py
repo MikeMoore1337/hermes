@@ -1,11 +1,16 @@
 """Disposable SCM fixture using synthetic files and a synthetic bearer."""
 import hashlib
+import base64
+import ctypes
+import json
 from pathlib import Path
 import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts import h454_native_win32_worker as worker
+from device_fabric import windows_native_read_pipe as pipe
+from device_fabric.windows_appcontainer_terminal import AppContainerTerminal
 from tests.test_h454_windows_native_reenrollment import BEARER, DEVICE, RELEASE, manifest
 
 
@@ -36,6 +41,43 @@ def main() -> int:
             return 5
         with (root / "receipt" / "synthetic-envelope.bin").open("xb") as stream:
             stream.write(candidate.sealed_bearer)
+        # Create a disposable package profile as the actual service account.
+        # The admin runner separately attaches RX and scratch ACLs to its SID.
+        userenv = ctypes.WinDLL("userenv", use_last_error=True)
+        userenv.CreateAppContainerProfile.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+        userenv.CreateAppContainerProfile.restype = ctypes.c_long
+        userenv.DeleteAppContainerProfile.argtypes = [ctypes.c_wchar_p]
+        userenv.DeleteAppContainerProfile.restype = ctypes.c_long
+        sid = ctypes.c_void_p()
+        if userenv.CreateAppContainerProfile(pipe.PROFILE, pipe.PROFILE, pipe.PROFILE,
+                                             None, 0, ctypes.byref(sid)) != 0:
+            return 7
+        channel = None
+        try:
+            child_path = str(Path(__file__).with_name("probe_appcontainer.py").resolve())
+            proc = AppContainerTerminal(
+                sid.value, str(root / "read"), application=sys.executable,
+                arguments=("-B", child_path, str(root)),
+                private_temp=str(root / "app-temp"))
+            channel = pipe.NativeReadPipe(proc)
+            init = channel.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {"protocolVersion": pipe.mcp.PROTOCOL, "capabilities": {},
+                           "clientInfo": {"name": "fixture", "version": "1"}}})
+            if "result" not in init:
+                return 8
+            result = channel.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "native_file_read", "arguments": {
+                    "project": "hermes", "relative": "sample.txt"}}})
+            data = json.loads(result["result"]["content"][0]["text"])
+            if data.get("status") != "ok" or base64.b64decode(data["data"]) != b"public fixture":
+                return 9
+        finally:
+            if channel is not None:
+                channel.close()
+            pipe._free_sid(sid)
+            userenv.DeleteAppContainerProfile(pipe.PROFILE)
         return 0
     except Exception:
         return 6

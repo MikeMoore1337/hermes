@@ -105,7 +105,11 @@ def _apis():
 class AppContainerTerminal:
     """One broker-owned shell and its job; no policy or installation implied."""
 
-    def __init__(self, appcontainer_sid: int, working_directory: str, *, command: str | None = None):
+    def __init__(self, appcontainer_sid: int, working_directory: str, *,
+                 command: str | None = None,
+                 application: str | None = None,
+                 arguments: tuple[str, ...] = (),
+                 private_temp: str | None = None):
         self._k = None
         self._process = self._input = self._output = self._job = None
         self.pid = 0
@@ -120,7 +124,13 @@ class AppContainerTerminal:
                 or type(working_directory) is not str or not os.path.isabs(working_directory)
                 or len(working_directory) > 2048 or "\x00" in working_directory
                 or (command is not None and (type(command) is not str or not 0 < len(command) <= 4096
-                                             or "\x00" in command))):
+                                             or "\x00" in command))
+                or (application is not None and (
+                    command is not None or not os.path.isabs(application)
+                    or "\x00" in application or not arguments
+                    or not all(type(arg) is str and "\x00" not in arg for arg in arguments)
+                    or private_temp is None or not os.path.isabs(private_temp)))
+                or (application is None and (arguments or private_temp is not None))):
                 raise ValueError()
             k, a = _apis()
             self._k = k
@@ -168,16 +178,27 @@ class AppContainerTerminal:
             shell = os.path.join(system_root, "System32", "cmd.exe")
             # cmd.exe parses /S /C itself; C-runtime quote escaping from
             # list2cmdline would change embedded quoted file paths.
-            arguments = (subprocess.list2cmdline([shell, "/d", "/q"]) if command is None else
-                         '"' + shell + '" /d /s /c "' + command + '"')
-            command_line = ctypes.create_unicode_buffer(arguments)
+            if application is not None:
+                # Trusted local caller supplies an exact executable. Remote
+                # file arguments never become command-line arguments.
+                executable = application
+                command_text = subprocess.list2cmdline([application, *arguments])
+            else:
+                executable = shell
+                command_text = (subprocess.list2cmdline([shell, "/d", "/q"]) if command is None else
+                                '"' + shell + '" /d /s /c "' + command + '"')
+            command_line = ctypes.create_unicode_buffer(command_text)
             names = ("SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "TEMP", "TMP")
+            values = {name: os.environ[name] for name in names if name in os.environ}
+            if application is not None:
+                values = {name: values[name] for name in ("SYSTEMROOT", "WINDIR") if name in values}
+                values.update(TEMP=private_temp, TMP=private_temp)
             environment = ctypes.create_unicode_buffer("\0".join(
-                name + "=" + os.environ[name] for name in names if name in os.environ) + "\0\0")
+                name + "=" + value for name, value in values.items()) + "\0\0")
             # CREATE_SUSPENDED ensures the shell cannot run before assignment
             # to the dedicated kill-on-close job and token verification.
             flags = 0x08000000 | 0x00080000 | 0x00000400 | 0x00000004
-            if not k.CreateProcessW(shell, command_line, None, None, True, flags, environment,
+            if not k.CreateProcessW(executable, command_line, None, None, True, flags, environment,
                                     working_directory, ctypes.byref(startup.startup), ctypes.byref(info)):
                 raise ValueError()
             self._process = info.process

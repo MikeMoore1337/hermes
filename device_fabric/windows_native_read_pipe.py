@@ -1,0 +1,172 @@
+"""Local credential-free READ process in a fixed zero-capability AppContainer."""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, MAX_WRITE, _apis
+from scripts import h15_native_windows_mcp_stdio as mcp
+from scripts import h15_native_windows_read as native
+
+PROFILE = "HermesCommanderNativeRead"
+SCRATCH = r"C:\ProgramData\HermesCommanderNativeReadTemp"
+STATE = r"C:\ProgramData\HermesCommanderNative\device.json"
+MAX_RESPONSE = 512 * 1024
+
+
+class NativeReadPipeDenied(ValueError):
+    """Sanitized denial; no paths, credentials or command output."""
+
+
+def _profile_sid():
+    userenv = ctypes.WinDLL("userenv", use_last_error=True)
+    userenv.DeriveAppContainerSidFromAppContainerName.argtypes = [
+        wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+    userenv.DeriveAppContainerSidFromAppContainerName.restype = ctypes.c_long
+    sid = ctypes.c_void_p()
+    if userenv.DeriveAppContainerSidFromAppContainerName(PROFILE, ctypes.byref(sid)) != 0 or not sid.value:
+        raise NativeReadPipeDenied("native_read_pipe_denied")
+    return sid
+
+
+def _free_sid(sid):
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.FreeSid.argtypes = [ctypes.c_void_p]
+    advapi.FreeSid.restype = ctypes.c_void_p
+    advapi.FreeSid(sid)
+
+
+def verified_read_token() -> bool:
+    """Require the actual package SID and no capabilities."""
+    token = wintypes.HANDLE()
+    sid = None
+    kernel = None
+    try:
+        kernel, advapi = _apis()
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, ctypes.byref(token)):
+            return False
+        is_container = wintypes.DWORD()
+        size = wintypes.DWORD()
+        if (not advapi.GetTokenInformation(token, 29, ctypes.byref(is_container),
+                                           ctypes.sizeof(is_container), ctypes.byref(size))
+            or is_container.value != 1):
+            return False
+        sid = _profile_sid()
+        advapi.GetTokenInformation(token, 31, None, 0, ctypes.byref(size))
+        if not ctypes.sizeof(ctypes.c_void_p) <= size.value <= 65536:
+            return False
+        raw = ctypes.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(token, 31, raw, size, ctypes.byref(size)):
+            return False
+        actual = ctypes.cast(raw, ctypes.POINTER(ctypes.c_void_p)).contents.value
+        if not actual or not advapi.EqualSid(sid, actual):
+            return False
+        advapi.GetTokenInformation(token, 30, None, 0, ctypes.byref(size))
+        if not 4 <= size.value <= 65536:
+            return False
+        capabilities = ctypes.create_string_buffer(size.value)
+        return bool(advapi.GetTokenInformation(token, 30, capabilities, size, ctypes.byref(size))
+                    and ctypes.cast(capabilities, ctypes.POINTER(wintypes.DWORD)).contents.value == 0)
+    except Exception:
+        return False
+    finally:
+        if token.value and kernel is not None:
+            kernel.CloseHandle(token)
+        if sid is not None:
+            _free_sid(sid)
+
+
+def _open_access(api, path, right: int) -> tuple[bool, int]:
+    handle = api.CreateFileW(path, right, 7, None, 3,
+                             native.FILE_FLAG_OPEN_REPARSE_POINT |
+                             native.FILE_FLAG_BACKUP_SEMANTICS, None)
+    error = ctypes.get_last_error()
+    if handle == ctypes.c_void_p(-1).value:
+        return False, error
+    api.CloseHandle(handle)
+    return True, 0
+
+
+def verified_read_roots() -> bool:
+    """Use actual kernel opens for positive READ and negative mutation probes."""
+    try:
+        if not verified_read_token():
+            return False
+        api = native._winapi()
+        for root in native.READ_ROOTS.values():
+            if not _open_access(api, root, native.FILE_READ_DATA)[0]:
+                return False
+            for right in (2, 4, 0x10, 0x40, 0x100, 0x10000, 0x40000, 0x80000):
+                if _open_access(api, root, right) != (False, 5):
+                    return False
+        # A protected and existing device credential must be inaccessible
+        # to the file process. Never read or decrypt its contents.
+        return _open_access(api, STATE, native.GENERIC_READ) == (False, 5)
+    except Exception:
+        return False
+
+
+class NativeReadPipe:
+    """Bounded MCP request/response transport. No relay state enters the pipe."""
+
+    def __init__(self, process):
+        self._process = process
+        self._buffer = bytearray()
+
+    @classmethod
+    def launch(cls):
+        if os.name != "nt" or not getattr(sys, "frozen", False):
+            raise NativeReadPipeDenied("native_read_pipe_denied")
+        sid = _profile_sid()
+        try:
+            executable = str(Path(sys.executable))
+            process = AppContainerTerminal(
+                sid.value, str(Path(executable).parent), application=executable,
+                arguments=("--isolated-read-stdio",), private_temp=SCRATCH)
+            return cls(process)
+        finally:
+            _free_sid(sid)
+
+    def handle(self, request: dict) -> dict:
+        try:
+            frame = json.dumps(request, ensure_ascii=True, separators=(",", ":"),
+                               allow_nan=False).encode("ascii") + b"\n"
+            if len(frame) > mcp.MAX_REQUEST_BYTES:
+                raise ValueError()
+            deadline = time.monotonic() + 15
+            for offset in range(0, len(frame), MAX_WRITE):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError()
+                self._process.write(frame[offset:offset + MAX_WRITE], timeout=min(remaining, 10))
+            while time.monotonic() < deadline:
+                marker = self._buffer.find(b"\n")
+                if marker >= 0:
+                    if marker > MAX_RESPONSE:
+                        raise ValueError()
+                    raw = bytes(self._buffer[:marker])
+                    del self._buffer[:marker + 1]
+                    result = json.loads(raw.decode("utf-8"), object_pairs_hook=mcp._unique_object)
+                    if (type(result) is not dict or result.get("jsonrpc") != "2.0"
+                        or result.get("id") != request.get("id")):
+                        raise ValueError()
+                    return result
+                chunk = self._process.read()
+                self._buffer.extend(chunk)
+                if len(self._buffer) > MAX_RESPONSE + 1 or self._process.poll() is not None:
+                    raise ValueError()
+                if not chunk:
+                    time.sleep(0.02)
+            raise ValueError()
+        except Exception:
+            self.close()
+            raise NativeReadPipeDenied("native_read_pipe_denied") from None
+
+    def close(self):
+        self._process.close()

@@ -222,6 +222,7 @@ def run_once(
     bounded_reconnect: bool = False,
     claim_call: Callable[[str], bool] | None = None,
     legacy_catalog: bool = False,
+    local_session_factory: Callable[[], Any] | None = None,
 ) -> str:
     """A single future host session, deliberately NOT exposed as CLI/service.
 
@@ -235,6 +236,7 @@ def run_once(
     )) or type(candidate) is not PrivateWindowsSession
         or (on_verified_welcome is not None and not callable(on_verified_welcome))
         or (claim_call is not None and (not callable(claim_call) or not bounded_reconnect))
+        or (local_session_factory is not None and not callable(local_session_factory))
         or type(bounded_reconnect) is not bool or type(legacy_catalog) is not bool
         or (legacy_catalog and not bounded_reconnect)):
         raise WindowsNativeIdentityDenied("native_win32_identity_denied")
@@ -266,13 +268,18 @@ def run_once(
                 options["claim_call"] = claim_call
             if legacy_catalog:
                 options["legacy_catalog"] = True
+            if local_session_factory is not None:
+                options["local_session_factory"] = local_session_factory
             return outbound.run_bounded_reconnect(settings, restricted_connector, **options)
+        options = {}
+        if local_session_factory is not None:
+            options["local_session_factory"] = local_session_factory
         if on_verified_welcome is not None:
             return outbound.run_session(
                 settings, restricted_connector, fresh_native=True,
-                on_verified_welcome=on_verified_welcome)
+                on_verified_welcome=on_verified_welcome, **options)
         return outbound.run_session(
-            settings, restricted_connector, fresh_native=True)
+            settings, restricted_connector, fresh_native=True, **options)
     except Exception:
         # A DPAPI, transport or kernel exception might contain token/path data.
         raise WindowsNativeIdentityDenied("native_win32_identity_denied") from None

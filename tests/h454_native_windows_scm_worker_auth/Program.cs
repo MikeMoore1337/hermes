@@ -91,9 +91,9 @@ internal static class CiReceiptTests
         var children = new List<Process>();
         try
         {
-            // Three total job members: this fixture and two frozen-worker
-            // equivalents. A fourth member must be rejected by the kernel.
-            for (int i = 0; i < 2; i++)
+            // Five total job members: this fixture and four frozen-worker
+            // equivalents. A sixth member must be rejected by the kernel.
+            for (int i = 0; i < 4; i++)
                 children.Add(Process.Start(new ProcessStartInfo(executable, "--job-fixture-hold")
                     { UseShellExecute = false }) ?? throw new InvalidOperationException());
             try

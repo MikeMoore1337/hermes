@@ -215,11 +215,36 @@ a protected channel and persist the encrypted result with the approved DACL;
 the primitive does not provide that operator or authorize enrollment.
 
 Before launching the frozen worker, SCM attaches its own process to a
-Windows Job with kill-on-close, a three-process limit (SCM plus the
-PyInstaller launcher and interpreter), and a 512 MiB aggregate memory limit.
+Windows Job with kill-on-close, a five-process limit (SCM plus two
+PyInstaller launcher/interpreter pairs), and a 512 MiB aggregate memory limit.
 Breakaway is disabled. A failure to configure or join the Job prevents launch.
 The disposable SCM CI fixture exercises a real restricted virtual service
 account, read-only and denied synthetic files, service DPAPI round-trip and
 cross-identity denial. This does not establish access to every original
 project descendant, the production credential transfer, or owner-host
 rollback and live revocation.
+
+The service transport broker and the file handler are separate processes.
+The broker uses the protected `ca.crt` and `ca.sha256` files in
+ProgramData/HermesCommanderNative to connect only through the existing
+private TLS loopback. Provision the exact already approved CA and hash;
+the broker has no public transport fallback. The credential-free file
+handler runs the existing bounded MCP stdio reader as the fixed,
+zero-capability `HermesCommanderNativeRead` AppContainer. It receives
+only JSON-RPC requests through inherited pipes. The broker fails closed
+before an authenticated welcome if the isolated reader cannot initialize.
+The file process verifies its actual package SID, root read and mutation
+rights, and denial of the protected device file without opening its data.
+
+An approved installation needs the AppContainer profile in the service
+identity, read/execute grants on the pinned binaries, a distinct
+administrator-owned low-integrity `C:\ProgramData\HermesCommanderNativeReadTemp`
+scratch directory writable by the service and package, and package RX
+only on approved source objects. Do not grant the package access to the
+private service state or Temp. Establish safe ACLs for protected
+descendants and newly created files; broad inherited package access on
+the whole workspace would invalidate this boundary. The fresh hosted
+Windows fixture tests the package on a disposable directory and synthetic
+credential. Owner-machine ACL/profile provisioning and a protected
+one-time transfer of a new owner-approved pairing still require a
+separately reviewed transaction.

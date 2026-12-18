@@ -45,7 +45,7 @@ internal static class ServiceIdentityProbe
     {
         IntPtr handle = Register(Name, Control, IntPtr.Zero);
         if (handle == IntPtr.Zero) return;
-        var status = new Status { Type = 0x10, State = 2, Checkpoint = 1, WaitHint = 30000 };
+        var status = new Status { Type = 0x10, State = 2, Checkpoint = 1, WaitHint = 65000 };
         if (!Report(handle, ref status)) return;
         uint result = 1;
         try
@@ -63,7 +63,7 @@ internal static class ServiceIdentityProbe
             start.ArgumentList.Add(command[2]);
             using Process? child = Process.Start(start);
             if (child is null) return;
-            if (!child.WaitForExit(25000))
+            if (!child.WaitForExit(60000))
             {
                 child.Kill(entireProcessTree: true);
                 child.WaitForExit(5000);
