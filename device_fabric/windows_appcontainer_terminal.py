@@ -22,6 +22,11 @@ MAX_READ = 65536
 class TerminalDenied(ValueError):
     """Constant error without commands, output or operating-system paths."""
 
+    def __init__(self, message="appcontainer_terminal_denied", *, stage=None, winerror=None):
+        super().__init__(message)
+        self.stage = stage
+        self.winerror = winerror
+
 
 class _Startup(ctypes.Structure):
     _fields_ = [("cb", wintypes.DWORD), ("reserved", wintypes.LPWSTR),
@@ -119,6 +124,7 @@ class AppContainerTerminal:
         info = _ProcessInfo()
         attributes = None
         initialized = False
+        stage = "arguments"
         try:
             if (type(appcontainer_sid) is not int or appcontainer_sid <= 0
                 or type(working_directory) is not str or not os.path.isabs(working_directory)
@@ -132,26 +138,32 @@ class AppContainerTerminal:
                     or private_temp is None or not os.path.isabs(private_temp)))
                 or (application is None and (arguments or private_temp is not None))):
                 raise ValueError()
+            stage = "apis"
             k, a = _apis()
             self._k = k
+            stage = "job_create"
             job = k.CreateJobObjectW(None, None)
             if not job:
                 raise ValueError()
             self._job = job
             limits = _Extended()
             limits.basic.flags = 0x2000  # kill all job members on last handle close
+            stage = "job_limits"
             if not k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
                 raise ValueError()
             read_in, write_in, read_out, write_out = (wintypes.HANDLE() for _ in range(4))
             security = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), None, True)
+            stage = "pipe_create"
             if not k.CreatePipe(ctypes.byref(read_in), ctypes.byref(write_in), ctypes.byref(security), 0):
                 raise ValueError()
             handles.extend((read_in, write_in))
             if not k.CreatePipe(ctypes.byref(read_out), ctypes.byref(write_out), ctypes.byref(security), 0):
                 raise ValueError()
             handles.extend((read_out, write_out))
+            stage = "pipe_inheritance"
             if not k.SetHandleInformation(write_in, 1, 0) or not k.SetHandleInformation(read_out, 1, 0):
                 raise ValueError()
+            stage = "attribute_list"
             size = ctypes.c_size_t()
             k.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
             if not 0 < size.value <= 65536:
@@ -162,6 +174,7 @@ class AppContainerTerminal:
             initialized = True
             cap = _Capabilities(appcontainer_sid, None, 0, 0)
             inherited = (wintypes.HANDLE * 2)(read_in, write_out)
+            stage = "security_capabilities"
             if (not k.UpdateProcThreadAttribute(attributes, 0, 0x00020009, ctypes.byref(cap),
                     ctypes.sizeof(cap), None, None)
                 or not k.UpdateProcThreadAttribute(attributes, 0, 0x00020002, inherited,
@@ -198,12 +211,15 @@ class AppContainerTerminal:
             # CREATE_SUSPENDED ensures the shell cannot run before assignment
             # to the dedicated kill-on-close job and token verification.
             flags = 0x08000000 | 0x00080000 | 0x00000400 | 0x00000004
+            stage = "create_process"
             if not k.CreateProcessW(executable, command_line, None, None, True, flags, environment,
                                     working_directory, ctypes.byref(startup.startup), ctypes.byref(info)):
                 raise ValueError()
             self._process = info.process
+            stage = "assign_job"
             if not k.AssignProcessToJobObject(job, info.process):
                 raise ValueError()
+            stage = "verify_token"
             token = wintypes.HANDLE()
             if not a.OpenProcessToken(info.process, 0x0008, ctypes.byref(token)):
                 raise ValueError()
@@ -225,6 +241,7 @@ class AppContainerTerminal:
                     raise ValueError()
             finally:
                 k.CloseHandle(token)
+            stage = "resume_thread"
             if k.ResumeThread(info.thread) == 0xFFFFFFFF:
                 raise ValueError()
             if info.pid <= 0:
@@ -234,8 +251,9 @@ class AppContainerTerminal:
             handles.remove(write_in)
             handles.remove(read_out)
         except Exception:
+            error = ctypes.get_last_error() if os.name == "nt" else None
             self.close()
-            raise TerminalDenied("appcontainer_terminal_denied") from None
+            raise TerminalDenied(stage=stage, winerror=error) from None
         finally:
             if self._k:
                 if info.thread:

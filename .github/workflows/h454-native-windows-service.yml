@@ -228,6 +228,8 @@ jobs:
             }
             if ($actual.State -ne 'Stopped' -or $actual.ExitCode -ne 0 -or
                 -not (Test-Path -LiteralPath (Join-Path $root 'receipt/synthetic-envelope.bin'))) {
+              $stage = Join-Path $root 'receipt/fixture-stage.txt'
+              if(Test-Path -LiteralPath $stage) { Get-Content -LiteralPath $stage }
               throw "H371_FIXTURE_FAILED_STATE=$($actual.State)_CODE=$($actual.ExitCode)_SPECIFIC=$($actual.ServiceSpecificExitCode)"
             }
             $env:H371_SYNTHETIC_ENVELOPE = Join-Path $root 'receipt/synthetic-envelope.bin'

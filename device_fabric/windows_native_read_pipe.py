@@ -22,6 +22,11 @@ MAX_RESPONSE = 512 * 1024
 class NativeReadPipeDenied(ValueError):
     """Sanitized denial; no paths, credentials or command output."""
 
+    def __init__(self, message="native_read_pipe_denied", *, stage=None, exit_code=None):
+        super().__init__(message)
+        self.stage = stage
+        self.exit_code = exit_code
+
 
 def _profile_sid():
     userenv = ctypes.WinDLL("userenv", use_last_error=True)
@@ -134,17 +139,20 @@ class NativeReadPipe:
             _free_sid(sid)
 
     def handle(self, request: dict) -> dict:
+        stage = "request_encode"
         try:
             frame = json.dumps(request, ensure_ascii=True, separators=(",", ":"),
                                allow_nan=False).encode("ascii") + b"\n"
             if len(frame) > mcp.MAX_REQUEST_BYTES:
                 raise ValueError()
             deadline = time.monotonic() + 15
+            stage = "request_write"
             for offset in range(0, len(frame), MAX_WRITE):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise ValueError()
                 self._process.write(frame[offset:offset + MAX_WRITE], timeout=min(remaining, 10))
+            stage = "response_read"
             while time.monotonic() < deadline:
                 marker = self._buffer.find(b"\n")
                 if marker >= 0:
@@ -152,6 +160,7 @@ class NativeReadPipe:
                         raise ValueError()
                     raw = bytes(self._buffer[:marker])
                     del self._buffer[:marker + 1]
+                    stage = "response_parse"
                     result = json.loads(raw.decode("utf-8"), object_pairs_hook=mcp._unique_object)
                     if (type(result) is not dict or result.get("jsonrpc") != "2.0"
                         or result.get("id") != request.get("id")):
@@ -165,8 +174,12 @@ class NativeReadPipe:
                     time.sleep(0.02)
             raise ValueError()
         except Exception:
+            try:
+                exit_code = self._process.poll()
+            except Exception:
+                exit_code = None
             self.close()
-            raise NativeReadPipeDenied("native_read_pipe_denied") from None
+            raise NativeReadPipeDenied(stage=stage, exit_code=exit_code) from None
 
     def close(self):
         self._process.close()
