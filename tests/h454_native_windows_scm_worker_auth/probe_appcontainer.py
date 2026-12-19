@@ -3,26 +3,50 @@ from pathlib import Path
 import socket
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from device_fabric import windows_native_read_pipe as pipe
+def main():
+    if len(sys.argv) != 3:
+        return 2
+    root = Path(sys.argv[1])
+    stage = "import"
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from device_fabric import windows_native_read_pipe as pipe
+        stage = "token"
+        if not pipe.verified_read_token():
+            return 2
+        stage = "roots"
+        pipe.native.READ_ROOTS.clear()
+        pipe.native.READ_ROOTS["hermes"] = str(root / "read")
+        pipe.STATE = str(root / "receipt" / "synthetic-envelope.bin")
+        if not pipe.verified_read_roots():
+            return 3
+        stage = "outside"
+        api = pipe.native._winapi()
+        for path in (root / "outside" / "sample.txt", root / "read" / ".env",
+                     root / "read" / ".git" / "config"):
+            if pipe._open_access(api, str(path), pipe.native.GENERIC_READ) != (False, 5):
+                return 4
+        stage = "network"
+        try:
+            with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=2):
+                return 5
+        except OSError:
+            pass
+        stage = "stdio"
+        return pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
+    except Exception as error:
+        # This is a disposable fixture, and the diagnostic contains only
+        # the fixed stage, exception class and (if import failed) module.
+        module = getattr(error, "name", None)
+        if not isinstance(module, str) or not all(c.isalnum() or c in "._" for c in module):
+            module = "none"
+        message = f"FIXTURE_CHILD_STAGE={stage} ERROR_TYPE={type(error).__name__} MODULE={module}"
+        try:
+            (root / "app-temp" / "child-stage.txt").write_text(message, encoding="ascii")
+        except OSError:
+            print(message, file=sys.stderr, flush=True)
+        return 1
 
 
-if len(sys.argv) != 3 or not pipe.verified_read_token():
-    raise SystemExit(2)
-root = Path(sys.argv[1])
-pipe.native.READ_ROOTS.clear()
-pipe.native.READ_ROOTS["hermes"] = str(root / "read")
-pipe.STATE = str(root / "receipt" / "synthetic-envelope.bin")
-if not pipe.verified_read_roots():
-    raise SystemExit(3)
-api = pipe.native._winapi()
-for path in (root / "outside" / "sample.txt", root / "read" / ".env",
-             root / "read" / ".git" / "config"):
-    if pipe._open_access(api, str(path), pipe.native.GENERIC_READ) != (False, 5):
-        raise SystemExit(4)
-try:
-    with socket.create_connection(("127.0.0.1", int(sys.argv[2])), timeout=2):
-        raise SystemExit(5)
-except OSError:
-    pass
-raise SystemExit(pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer))
+if __name__ == "__main__":
+    raise SystemExit(main())

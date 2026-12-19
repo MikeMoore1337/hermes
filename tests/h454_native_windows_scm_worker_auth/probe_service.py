@@ -6,6 +6,7 @@ import io
 import json
 import socket
 import struct
+import re
 from pathlib import Path
 import sys
 import time
@@ -17,11 +18,33 @@ from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, Te
 from tests.test_h454_windows_native_reenrollment import BEARER, DEVICE, RELEASE, manifest
 
 
+class FixtureProcess:
+    """Keep only a bounded diagnostic prefix from the synthetic child."""
+    def __init__(self, process):
+        self.process = process
+        self.diagnostic = bytearray()
+
+    def read(self):
+        data = self.process.read()
+        self.diagnostic.extend(data[:max(0, 2048 - len(self.diagnostic))])
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self.process, name)
+
+    def sanitized_error(self):
+        text = self.diagnostic.decode("utf-8", errors="replace")
+        # Only exception classes, module names and fixed stage codes.
+        markers = re.findall(r"(?:[A-Za-z]+Error|[A-Za-z]+Exception|FIXTURE_CHILD_[A-Z_]+)(?:[:=][ \t]*[A-Za-z0-9_.-]+)?", text)
+        return "|".join(markers[:8])
+
+
 def main() -> int:
     if len(sys.argv) != 2 or not worker.service_sid_verified():
         return 2
     root = Path(sys.argv[1])
     stage = "ntfs"
+    captured = None
     try:
         if (root / "read" / "sample.txt").read_bytes() != b"public fixture":
             return 3
@@ -79,7 +102,8 @@ def main() -> int:
                 sid.value, str(root / "read"), application=sys.executable,
                 arguments=("-B", child_path, str(root), str(port)),
                 private_temp=str(root / "app-temp"))
-            channel = pipe.NativeReadPipe(proc)
+            captured = FixtureProcess(proc)
+            channel = pipe.NativeReadPipe(captured)
             stage = "initialize"
             init = channel.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize",
                 "params": {"protocolVersion": pipe.mcp.PROTOCOL, "capabilities": {},
@@ -109,8 +133,17 @@ def main() -> int:
             f"APPCONTAINER_STAGE={error.stage} WINERROR={error.winerror}", encoding="ascii")
         return 10
     except pipe.NativeReadPipeDenied as error:
+        child_stage = root / "app-temp" / "child-stage.txt"
+        stage_note = ""
+        if child_stage.is_file():
+            with child_stage.open("r", encoding="ascii") as source:
+                stage_note = source.read(256)
+            if re.fullmatch(r"[A-Za-z0-9_.= -]+", stage_note) is None:
+                stage_note = "invalid"
         (root / "receipt" / "fixture-stage.txt").write_text(
-            f"READ_PIPE_STAGE={error.stage} CHILD_EXIT={error.exit_code}", encoding="ascii")
+            f"READ_PIPE_STAGE={error.stage} CHILD_EXIT={error.exit_code} "
+            f"CHILD_DIAGNOSTIC={captured.sanitized_error() if captured else 'none'} "
+            f"{stage_note}", encoding="ascii")
         return 11
     except Exception as error:
         (root / "receipt" / "fixture-stage.txt").write_text(
