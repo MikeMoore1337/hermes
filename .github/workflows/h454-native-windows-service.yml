@@ -12,6 +12,7 @@ on:
       - scripts/h371_native_windows_provision.py
       - tests/test_h371_native_windows_provision.py
       - device_fabric/windows_native_read_pipe.py
+      - device_fabric/windows_native_service_desktop.py
       - device_fabric/windows_appcontainer_terminal.py
       - scripts/h15_native_windows_outbound.py
       - device_fabric/windows_native_reenrollment.py

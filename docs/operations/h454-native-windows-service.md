@@ -234,6 +234,12 @@ only JSON-RPC requests through inherited pipes. The broker fails closed
 before an authenticated welcome if the isolated reader cannot initialize.
 The file process verifies its actual package SID, root read and mutation
 rights, and denial of the protected device file without opening its data.
+Session 0 startup uses a separate noninteractive desktop within the verified
+service-owned logon window station. Only that station receives the exact
+package SID and low mandatory label for the child lifetime. The broker's
+default desktop ACL is preserved, and the child must be denied access to
+that desktop. The broker restores and compares the original station DACL
+and label when the reader job closes. Interactive stations are ineligible.
 
 An approved installation needs the AppContainer profile in the service
 identity, read/execute grants on the pinned binaries, a distinct

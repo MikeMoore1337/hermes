@@ -10,6 +10,7 @@ import sys
 import time
 
 from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, MAX_WRITE, _apis
+from device_fabric.windows_native_service_desktop import ServiceReaderDesktop, verified_reader_desktop
 from scripts import h15_native_windows_mcp_stdio as mcp
 from scripts import h15_native_windows_read as native
 
@@ -164,8 +165,9 @@ def verified_frozen_scratch(expected: str) -> bool:
 class NativeReadPipe:
     """Bounded MCP request/response transport. No relay state enters the pipe."""
 
-    def __init__(self, process):
+    def __init__(self, process, desktop=None):
         self._process = process
+        self._desktop = desktop
         self._buffer = bytearray()
 
     @classmethod
@@ -173,12 +175,19 @@ class NativeReadPipe:
         if os.name != "nt" or not getattr(sys, "frozen", False):
             raise NativeReadPipeDenied("native_read_pipe_denied")
         sid = _profile_sid()
+        desktop = None
         try:
             executable = str(Path(sys.executable))
+            desktop = ServiceReaderDesktop(sid.value)
             process = AppContainerTerminal(
                 sid.value, str(Path(executable).parent), application=executable,
-                arguments=("--isolated-read-stdio",), private_temp=SCRATCH)
-            return cls(process)
+                arguments=("--isolated-read-stdio",), private_temp=SCRATCH,
+                desktop=desktop.path)
+            return cls(process, desktop)
+        except Exception:
+            if desktop is not None:
+                desktop.close()
+            raise
         finally:
             _free_sid(sid)
 
@@ -231,4 +240,13 @@ class NativeReadPipe:
             raise NativeReadPipeDenied(stage=stage, exit_code=exit_code) from None
 
     def close(self):
-        self._process.close()
+        try:
+            if self._desktop is not None and not self._process.terminate_confirmed():
+                raise NativeReadPipeDenied(stage="reader_job_termination")
+        finally:
+            try:
+                self._process.close()
+            finally:
+                if self._desktop is not None:
+                    desktop, self._desktop = self._desktop, None
+                    desktop.close()

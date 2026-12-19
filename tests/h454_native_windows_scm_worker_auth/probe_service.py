@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts import h454_native_win32_worker as worker
 from device_fabric import windows_native_read_pipe as pipe
 from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, TerminalDenied
+from device_fabric.windows_native_service_desktop import ServiceReaderDesktop, DesktopDenied
 from device_fabric.personal_replay import PersonalReplay
 from tests.test_h454_windows_native_reenrollment import BEARER, DEVICE, RELEASE, manifest
 
@@ -101,7 +102,7 @@ def probe_service_window_station(root: Path) -> None:
             raise ValueError("window_station_logon")
         # TOKEN_STATISTICS starts with TokenId, then AuthenticationId (LUID).
         low, high = struct.unpack_from("<II", statistics.raw, 8)
-        service_logon_station = name.value.casefold() == f"service-0x{high:x}-0x{low:x}$"
+        service_logon_station = name.value.casefold() == f"service-0x{high:x}-{low:x}$"
         readable = user.OpenWindowStationW(name.value, False, 0x20000)
         if readable:
             owner, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
@@ -190,6 +191,7 @@ def main() -> int:
         pipe.prepare_profile()
         sid = pipe._profile_sid()
         channel = None
+        desktop = None
         listener = None
         try:
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -213,12 +215,14 @@ def main() -> int:
                     receipt.write(f"H371_HEADLESS_STARTUP_STAGE={error.stage} WINERROR={error.winerror}\n")
             stage = "launch"
             child_path = str(root / "image" / "H371ReadFixture.exe")
+            desktop = ServiceReaderDesktop(sid.value)
             proc = AppContainerTerminal(
                 sid.value, str(root / "read"), application=child_path,
                 arguments=(str(root), str(port)),
-                private_temp=str(root / "app-temp"))
+                private_temp=str(root / "app-temp"), desktop=desktop.path)
             captured = FixtureProcess(proc)
-            channel = pipe.NativeReadPipe(captured)
+            channel = pipe.NativeReadPipe(captured, desktop)
+            desktop = None  # The channel owns the station restoration now.
             stage = "initialize"
             init = channel.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize",
                 "params": {"protocolVersion": pipe.mcp.PROTOCOL, "capabilities": {},
@@ -238,15 +242,23 @@ def main() -> int:
         finally:
             if listener is not None:
                 listener.close()
-            if channel is not None:
-                channel.close()
-            pipe._free_sid(sid)
-            userenv.DeleteAppContainerProfile(pipe.PROFILE)
+            try:
+                if channel is not None:
+                    channel.close()
+                if desktop is not None:
+                    desktop.close()
+            finally:
+                pipe._free_sid(sid)
+                userenv.DeleteAppContainerProfile(pipe.PROFILE)
         return 0
     except TerminalDenied as error:
         (root / "receipt" / "fixture-stage.txt").write_text(
             f"APPCONTAINER_STAGE={error.stage} WINERROR={error.winerror}", encoding="ascii")
         return 10
+    except DesktopDenied as error:
+        (root / "receipt" / "fixture-stage.txt").write_text(
+            f"DESKTOP_STAGE={error.stage}", encoding="ascii")
+        return 13
     except pipe.NativeReadPipeDenied as error:
         child_stage = root / "app-temp" / "child-stage.txt"
         stage_note = ""

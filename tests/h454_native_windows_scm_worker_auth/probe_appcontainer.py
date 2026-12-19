@@ -25,6 +25,9 @@ def main():
         stage = "scratch"
         if not pipe.verified_frozen_scratch(str(root / "app-temp")):
             return 6
+        stage = "desktop"
+        if not pipe.verified_reader_desktop():
+            return 7
         stage = "roots"
         pipe.native.READ_ROOTS.clear()
         pipe.native.READ_ROOTS["hermes"] = str(root / "read")

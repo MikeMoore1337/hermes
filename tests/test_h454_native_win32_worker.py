@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from device_fabric import windows_native_reenrollment as admission
+from device_fabric import windows_native_service_desktop as desktop
 from scripts import h454_native_win32_worker as worker
 from tests.test_h454_windows_native_reenrollment import (
     BEARER, DEVICE, RELEASE, SEALED, manifest, config,
@@ -307,6 +308,20 @@ class NoHostWorkerSecurity(unittest.TestCase):
 
 
 class Win32KernelIdentityNegative(unittest.TestCase):
+    def test_owner_token_cannot_modify_service_window_station(self):
+        with patch.object(desktop, "_apis") as apis:
+            with self.assertRaises(desktop.DesktopDenied) as error:
+                desktop.ServiceReaderDesktop(1)
+            self.assertEqual(error.exception.stage, "service_token")
+            apis.assert_not_called()
+
+    def test_reader_pipe_closes_process_before_restoring_station(self):
+        calls = Mock()
+        reader = worker.read_pipe.NativeReadPipe(calls.process, calls.desktop)
+        reader.close()
+        self.assertEqual([call[0] for call in calls.mock_calls],
+                         ["process.terminate_confirmed", "process.close", "desktop.close"])
+
     def test_disposable_runner_is_not_the_owner_service_identity(self):
         # The actual GitHub-hosted Windows user is NOT the target
         # NT SERVICE\\HermesCommanderNative. No token is provisioned.

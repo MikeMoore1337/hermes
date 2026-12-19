@@ -1,0 +1,264 @@
+"""Noninteractive USER32 startup for the credential-free native reader.
+
+Only the verified virtual service logon station may be modified. The reader
+uses a separate desktop; the service's default desktop is never modified.
+The original station descriptor is retained until the reader job has exited.
+"""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+import re
+import struct
+import uuid
+
+from device_fabric.windows_appcontainer_terminal import _apis, _SecurityAttributes
+
+OWNER = 0x1
+DACL = 0x4
+LABEL = 0x10
+WINDOW_OBJECT = 7
+STATION_RIGHTS = 0x20327
+
+
+class DesktopDenied(ValueError):
+    def __init__(self, stage: str):
+        super().__init__("native_service_desktop_denied")
+        self.stage = stage
+
+
+def verified_reader_desktop() -> bool:
+    """The reader must be on its own desktop and denied the broker default."""
+    try:
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentThreadId.restype = wintypes.DWORD
+        user.GetThreadDesktop.argtypes = [wintypes.DWORD]
+        user.GetThreadDesktop.restype = wintypes.HANDLE
+        user.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int,
+            ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        user.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        user.OpenDesktopW.restype = wintypes.HANDLE
+        user.CloseDesktop.argtypes = [wintypes.HANDLE]
+        name, returned = ctypes.create_unicode_buffer(256), wintypes.DWORD()
+        current = user.GetThreadDesktop(kernel.GetCurrentThreadId())
+        if (not current or not user.GetUserObjectInformationW(current, 2, name,
+                ctypes.sizeof(name), ctypes.byref(returned))
+            or not re.fullmatch(r"HermesNativeRead-[0-9a-f]{32}", name.value)):
+            return False
+        default = user.OpenDesktopW("Default", 0, False, 0x1)  # DESKTOP_READOBJECTS
+        if default:
+            user.CloseDesktop(default)
+            return False
+        return ctypes.get_last_error() == 5
+    except Exception:
+        return False
+
+
+class ServiceReaderDesktop:
+    """One fixed service station and one temporary noninteractive desktop."""
+
+    def __init__(self, package_sid: int):
+        from scripts.h454_native_win32_worker import service_sid_verified
+
+        if not service_sid_verified():
+            raise DesktopDenied("service_token")
+        self.kernel, self.advapi = _apis()
+        self.user = ctypes.WinDLL("user32", use_last_error=True)
+        self.station = None
+        self.desktop = None
+        self.original = ctypes.c_void_p()
+        self.original_dacl = ctypes.c_void_p()
+        self.original_label = ctypes.c_void_p()
+        self.changed = False
+        self.path = None
+        self._configure_apis()
+        stage = "station_identity"
+        try:
+            station_name, service_sid = self._station_identity()
+            stage = "station_security"
+            # READ_CONTROL, WRITE_DAC, WRITE_OWNER; no handle is inherited.
+            self.station = self.user.OpenWindowStationW(station_name, False, 0xE0000)
+            if not self.station:
+                raise DesktopDenied(stage)
+            owner = ctypes.c_void_p()
+            if self.advapi.GetSecurityInfo(self.station, WINDOW_OBJECT, OWNER | DACL | LABEL,
+                    ctypes.byref(owner), None, ctypes.byref(self.original_dacl),
+                    ctypes.byref(self.original_label), ctypes.byref(self.original)) != 0:
+                raise DesktopDenied(stage)
+            if (not owner.value or self._sid_text(owner) != service_sid
+                    or not self.original_dacl.value):
+                raise DesktopDenied("station_owner")
+            package = self._sid_text(package_sid)
+            if not re.fullmatch(r"S-1-15-2-(?:\d+-){6}\d+", package):
+                raise DesktopDenied("package_sid")
+            dacl = self._sddl(self.original, DACL)
+            if not dacl.startswith("D:") or package in dacl:
+                raise DesktopDenied("station_existing_package")
+            # Preserve the existing DACL and append only the exact package.
+            # The mandatory label is needed for low-integrity USER32 startup.
+            stage = "station_acl"
+            changed = self._descriptor(dacl + f"(A;;0x{STATION_RIGHTS:x};;;{package})S:(ML;;NW;;;LW)")
+            try:
+                new_dacl = self._acl(changed, sacl=False)
+                new_label = self._acl(changed, sacl=True)
+                # Mark before the call so even a partial failure is restored.
+                self.changed = True
+                if self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, DACL | LABEL,
+                        None, None, new_dacl, new_label) != 0:
+                    raise DesktopDenied(stage)
+            finally:
+                self.kernel.LocalFree(changed)
+            stage = "private_desktop"
+            name = "HermesNativeRead-" + uuid.uuid4().hex
+            descriptor = self._descriptor(
+                f"O:{service_sid}D:P(A;;0xF01FF;;;{service_sid})"
+                f"(A;;0x201FF;;;{package})S:(ML;;NW;;;LW)")
+            try:
+                original_desktop = self.user.GetThreadDesktop(self.kernel.GetCurrentThreadId())
+                if not original_desktop:
+                    raise DesktopDenied(stage)
+                attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+                self.desktop = self.user.CreateDesktopW(name, None, None, 0, 0xF01FF,
+                                                        ctypes.byref(attributes))
+                if not self.desktop:
+                    raise DesktopDenied(stage)
+                if (self.user.GetThreadDesktop(self.kernel.GetCurrentThreadId()) != original_desktop
+                    and not self.user.SetThreadDesktop(original_desktop)):
+                    raise DesktopDenied("broker_desktop_restore")
+            finally:
+                self.kernel.LocalFree(descriptor)
+            self.path = station_name + "\\" + name
+        except Exception as error:
+            try:
+                self.close()
+            except DesktopDenied:
+                raise
+            if isinstance(error, DesktopDenied):
+                raise
+            raise DesktopDenied(stage) from None
+
+    def _configure_apis(self):
+        pointer = ctypes.c_void_p
+        pp = ctypes.POINTER(pointer)
+        self.kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        self.kernel.GetCurrentThreadId.restype = wintypes.DWORD
+        self.kernel.LocalFree.argtypes = [pointer]
+        self.user.GetProcessWindowStation.restype = wintypes.HANDLE
+        self.user.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int,
+            pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        self.user.OpenWindowStationW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD]
+        self.user.OpenWindowStationW.restype = wintypes.HANDLE
+        self.user.CloseWindowStation.argtypes = [wintypes.HANDLE]
+        self.user.CreateDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, pointer,
+            wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(_SecurityAttributes)]
+        self.user.CreateDesktopW.restype = wintypes.HANDLE
+        self.user.CloseDesktop.argtypes = [wintypes.HANDLE]
+        self.user.GetThreadDesktop.argtypes = [wintypes.DWORD]
+        self.user.GetThreadDesktop.restype = wintypes.HANDLE
+        self.user.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+        self.advapi.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
+                                               pp, pp, pp, pp, pp]
+        self.advapi.SetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
+                                               pointer, pointer, pointer, pointer]
+        self.advapi.ConvertSidToStringSidW.argtypes = [pointer, ctypes.POINTER(wintypes.LPWSTR)]
+        self.advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+            pointer, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.LPWSTR),
+            ctypes.POINTER(wintypes.DWORD)]
+        self.advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, pp, ctypes.POINTER(wintypes.DWORD)]
+        for api in (self.advapi.GetSecurityDescriptorDacl, self.advapi.GetSecurityDescriptorSacl):
+            api.argtypes = [pointer, ctypes.POINTER(wintypes.BOOL), pp, ctypes.POINTER(wintypes.BOOL)]
+
+    def _station_identity(self) -> tuple[str, str]:
+        token = wintypes.HANDLE()
+        if not self.advapi.OpenProcessToken(self.kernel.GetCurrentProcess(), 8, ctypes.byref(token)):
+            raise DesktopDenied("station_token")
+        try:
+            returned = wintypes.DWORD()
+            session = wintypes.DWORD()
+            statistics = ctypes.create_string_buffer(128)
+            identity = ctypes.create_string_buffer(1024)
+            if not (self.advapi.GetTokenInformation(token, 12, ctypes.byref(session), 4, ctypes.byref(returned))
+                    and session.value == 0
+                    and self.advapi.GetTokenInformation(token, 10, statistics, len(statistics), ctypes.byref(returned))
+                    and self.advapi.GetTokenInformation(token, 1, identity, len(identity), ctypes.byref(returned))):
+                raise DesktopDenied("station_token")
+            low, high = struct.unpack_from("<II", statistics.raw, 8)
+            expected = f"service-0x{high:x}-{low:x}$"
+            service = self._sid_text(ctypes.cast(identity, ctypes.POINTER(ctypes.c_void_p)).contents)
+            station = self.user.GetProcessWindowStation()
+            name = ctypes.create_unicode_buffer(256)
+            flags = (wintypes.DWORD * 3)()
+            if (not station or not self.user.GetUserObjectInformationW(station, 2, name,
+                    ctypes.sizeof(name), ctypes.byref(returned)) or name.value.casefold() != expected
+                or not self.user.GetUserObjectInformationW(station, 1, flags,
+                    ctypes.sizeof(flags), ctypes.byref(returned)) or flags[2] & 1):
+                raise DesktopDenied("station_identity")
+            return name.value, service
+        finally:
+            self.kernel.CloseHandle(token)
+
+    def _sid_text(self, sid) -> str:
+        text = wintypes.LPWSTR()
+        try:
+            if not self.advapi.ConvertSidToStringSidW(sid, ctypes.byref(text)) or not text.value:
+                raise DesktopDenied("sid_text")
+            return text.value
+        finally:
+            if text:
+                self.kernel.LocalFree(text)
+
+    def _sddl(self, descriptor, components) -> str:
+        text = wintypes.LPWSTR()
+        try:
+            if not self.advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor, 1, components, ctypes.byref(text), None) or not text.value:
+                raise DesktopDenied("descriptor_text")
+            return text.value
+        finally:
+            if text:
+                self.kernel.LocalFree(text)
+
+    def _descriptor(self, sddl: str):
+        descriptor = ctypes.c_void_p()
+        if not self.advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, 1, ctypes.byref(descriptor), None) or not descriptor.value:
+            raise DesktopDenied("descriptor_parse")
+        return descriptor
+
+    def _acl(self, descriptor, *, sacl: bool):
+        present, defaulted, acl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
+        api = self.advapi.GetSecurityDescriptorSacl if sacl else self.advapi.GetSecurityDescriptorDacl
+        if not api(descriptor, ctypes.byref(present), ctypes.byref(acl), ctypes.byref(defaulted)) or not present.value:
+            raise DesktopDenied("descriptor_acl")
+        return acl
+
+    def close(self):
+        failed = False
+        if self.desktop:
+            failed = not self.user.CloseDesktop(self.desktop)
+            self.desktop = None
+        if self.station:
+            if self.changed:
+                failed |= self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, DACL | LABEL,
+                    None, None, self.original_dacl, self.original_label) != 0
+                restored = ctypes.c_void_p()
+                try:
+                    failed |= self.advapi.GetSecurityInfo(self.station, WINDOW_OBJECT, DACL | LABEL,
+                        None, None, None, None, ctypes.byref(restored)) != 0
+                    if restored.value:
+                        failed |= self._sddl(restored, DACL | LABEL) != self._sddl(self.original, DACL | LABEL)
+                except DesktopDenied:
+                    failed = True
+                finally:
+                    if restored.value:
+                        self.kernel.LocalFree(restored)
+                self.changed = False
+            failed |= not self.user.CloseWindowStation(self.station)
+            self.station = None
+        if self.original.value:
+            self.kernel.LocalFree(self.original)
+            self.original = ctypes.c_void_p()
+        if failed:
+            raise DesktopDenied("station_restore")

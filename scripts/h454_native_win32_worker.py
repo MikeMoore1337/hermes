@@ -444,7 +444,8 @@ def main(argv: list[str] | None = None) -> int:
     actual_args = sys.argv[1:] if argv is None else argv
     if actual_args == ["--isolated-read-stdio"]:
         # This branch accepts no bearer, manifest, executable or root input.
-        if not read_pipe.verified_frozen_scratch(read_pipe.SCRATCH) or not read_pipe.verified_read_roots():
+        if (not read_pipe.verified_frozen_scratch(read_pipe.SCRATCH)
+            or not read_pipe.verified_reader_desktop() or not read_pipe.verified_read_roots()):
             return 2
         return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
     parser = _SafeParser(

@@ -141,7 +141,8 @@ class AppContainerTerminal:
                  command: str | None = None,
                  application: str | None = None,
                  arguments: tuple[str, ...] = (),
-                 private_temp: str | None = None):
+                 private_temp: str | None = None,
+                 desktop: str | None = None):
         self._k = None
         self._process = self._input = self._output = self._job = None
         self.pid = 0
@@ -163,7 +164,9 @@ class AppContainerTerminal:
                     or "\x00" in application or not arguments
                     or not all(type(arg) is str and "\x00" not in arg for arg in arguments)
                     or private_temp is None or not os.path.isabs(private_temp)))
-                or (application is None and (arguments or private_temp is not None))):
+                or (application is None and (arguments or private_temp is not None or desktop is not None))
+                or (desktop is not None and (type(desktop) is not str or '\x00' in desktop
+                                             or len(desktop) > 256))):
                 raise ValueError()
             stage = "apis"
             k, a = _apis()
@@ -210,6 +213,7 @@ class AppContainerTerminal:
             startup = _StartupEx()
             startup.startup.cb = ctypes.sizeof(startup)
             startup.startup.flags = 0x101  # hidden, use only the supplied stdio handles
+            startup.startup.desktop = desktop
             startup.startup.stdin, startup.startup.stdout, startup.startup.stderr = read_in, write_out, write_out
             startup.attributes = ctypes.cast(attributes, ctypes.c_void_p)
             system_root = os.environ.get("SYSTEMROOT", "")
