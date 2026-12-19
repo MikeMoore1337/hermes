@@ -1,5 +1,58 @@
 # Hermes #454 / Stage 2A - live Linux native READ systemd service
 
+## YFC private relay recovery (2026-12-19, original host)
+
+The authenticated relay reported seven online devices: the existing YFC VPS
+native and personal Commander devices were both offline. Read-only systemd
+inspection on the original YFC VPS found `hermes-commander-tunnel.service`
+failed after a timeout and its three-attempt start limit, the Unix relay
+socket absent, `hermes-commander-native.service` inactive and the separate
+personal service running. The configured SSH destination was reachable again
+and the existing pinned CA was valid. These observations establish the
+immediate outage mechanism; the original cause of the timeout remains
+unconfirmed.
+
+For this exact incident the owner approved a single recovery of the two
+affected services. For any future incident, obtain approval for the current
+host, service states and operation before executing these commands:
+
+1. Inspect both units and the relay socket. Confirm the scope, existing SSH
+   destination reachability, pinned CA validity and absence of an intended
+   pause or revoke. Keep current rate and restart limits in place.
+2. Reset the two failed-unit counters and start the existing tunnel:
+
+   ```sh
+   sudo systemctl reset-failed hermes-commander-tunnel.service hermes-commander-native.service
+   sudo systemctl start hermes-commander-tunnel.service
+   systemctl is-active hermes-commander-tunnel.service
+   sudo test -S /run/hermes-commander-tunnel/relay.sock
+   ```
+
+   `systemctl start` must complete successfully, including the unit's pinned
+   TLS readiness probe, before starting native READ:
+
+   ```sh
+   sudo systemctl start hermes-commander-native.service
+   systemctl is-active hermes-commander-native.service
+   ```
+
+3. If tunnel readiness or native startup fails, stop only the affected units
+   started in this recovery transaction. Retain the failure evidence and seek
+   approval for further remediation. Do not retry repeatedly or change the
+   enrollment, private relay authorization or certificate settings.
+4. Verify the owner relay reports both original device identities online,
+   execute an approved native metadata-only request and check a bounded
+   personal-device configuration read. Check the actual service state again.
+
+Observed result on 2026-12-19: tunnel readiness and native startup passed.
+The relay returned to nine online devices, both existing YFC identities
+reported online, a native YFC `README.md` metadata request returned `ok`,
+and the YFC personal `get_config` returned `ok`. The three Commander units
+were subsequently active/running with successful results and zero restarts.
+No configuration, credential, registration or YFC application change was
+made. The full two-client production acceptance and a permanent fix to the
+original timeout are still outstanding under #372.
+
 ## Original Hermes VPS first-start denial (2026-11-20)
 
 After owner-approved pairing and an isolated three-test openat2 canary under
