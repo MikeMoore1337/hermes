@@ -46,6 +46,7 @@ const native = {device_id:'h454-win-01335a1f6e6705b4',user_id:'owner',
 rows = [...rows,native];
 const paused = sanitizedLiveObservation(hub,store,'owner',now);
 assert.deepEqual(paused.devices, good.devices);
+assert.deepEqual(paused.native_devices,[{name:native.name,status:'paused',last_seen_age_seconds:25,configured_access:'read_only'}]);
 assert(!JSON.stringify(paused).includes('SENSITIVE_NATIVE'));
 connected = connected.slice(1);
 const offline = sanitizedLiveObservation(hub,store,'owner',now);
@@ -113,22 +114,29 @@ const nativeReadRows = [
   ['H454 Windows native read-only','win32','h454-win-native-'+'a'.repeat(32)],
   ['H454 Hermes VPS native read-only','linux','h454-linux-hermes-'+'b'.repeat(32)],
   ['H454 YFC VPS native read-only','linux','h454-linux-yfc-'+'c'.repeat(32)],
-].map(([name,platform,device_id]) => ({...native,name,platform,device_id}));
+].map(([name,platform,device_id]) => ({...native,name,platform,device_id,paused:0,last_seen:now-1000}));
 const linuxPersonalRows = [
   ['H454 Hermes VPS personal Commander','h454-linux-personal-hermes-'+'a'.repeat(32)],
   ['H454 YFC VPS personal Commander','h454-linux-personal-yfc-'+'b'.repeat(32)],
 ].map(([name,device_id]) => ({...personalGrant,name,device_id,platform:'linux'}));
 const enrolled = [...names.map(mkRow), native, ...nativeReadRows, personalGrant, ...linuxPersonalRows];
 rows = enrolled;
+connected = nativeReadRows.slice(0,2).map(row=>({deviceId:row.device_id,name:row.name,platform:row.platform,lastSeen:now-1000}));
 const fullStore={...viewStore,getDevice:deviceId=>rows.find(row=>row.device_id===deviceId)};
 const full = sanitizedLiveObservation(viewHub,fullStore,'owner',now);
 assert.equal(full.schema, 1);
 assert.deepEqual(full.devices.map(row=>row.name), names);
 assert.deepEqual(full.personal_devices.map(row=>row.name), [personalGrant, ...linuxPersonalRows].map(row=>row.name));
-for (const row of nativeReadRows) {
-  assert(!JSON.stringify(full).includes(row.name));
+assert.deepEqual(full.native_devices.map(row=>row.name),[native,...nativeReadRows].map(row=>row.name));
+assert.deepEqual(full.native_devices.map(row=>row.status),['paused','online','online','offline']);
+assert(full.native_devices.every(row=>row.configured_access==='read_only'));
+for (const row of [native,...nativeReadRows]) {
   assert(!JSON.stringify(full).includes(row.device_id));
 }
+const nativeConnections=connected;
+connected=[{...nativeConnections[0],platform:'linux'}];
+assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /forged_native_hello/);
+connected=nativeConnections;
 rows = enrolled.map(row => row===nativeReadRows[0] ? {...row,platform:'linux'} : row);
 assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /invalid_native_identity/);
 rows = enrolled.map(row => row===nativeReadRows[0] ? {...row,user_id:'another-user'} : row);

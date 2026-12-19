@@ -22,6 +22,19 @@ async function setup(page,packet=snapshot()){
  }));
  await page.goto("/hermes-brc");
 }
+test("native device presence contributes to the total without attesting OS rights",async({page})=>{
+ const packet=snapshot();
+ packet.native_devices=[
+  {name:"H454 Windows native read-only",status:"online",last_seen_age_seconds:1,configured_access:"read_only"},
+  {name:"H15 Windows native read-only",status:"paused",last_seen_age_seconds:3,configured_access:"read_only"}
+ ];
+ await setup(page,packet);
+ await expect(page.locator("#brc-device-count")).toHaveText("4/5");
+ await expect(page.locator("#brc-devices li")).toHaveCount(5);
+ await expect(page.locator("#brc-devices li").filter({hasText:"H454 Windows native read-only"})).toContainText("Профиль: только чтение · права ОС не проверены");
+ await expect(page.locator("#brc-devices li").filter({hasText:"H15 Windows native read-only"})).toContainText("ПРИОСТАНОВЛЕНО");
+ await expect(page.locator(".oc-access-list")).toContainText("Права не проверены");
+});
 test("Stage 2B displays the agent version and read-only personal settings and operations",async({page})=>{
  await page.setViewportSize({width:320,height:844});
  const packet=snapshot(),name="H454 Windows personal Commander";

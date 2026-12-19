@@ -161,7 +161,8 @@ export default function HermesCommander(){
  },[refreshEpoch]);
 
  const personal=live?.personal_devices??[];
- const devices=live?[...live.devices,...personal]:[];
+ const nativeRead=live?.native_devices??[];
+ const devices=live?[...live.devices,...personal,...nativeRead]:[];
  const online=devices.filter(d=>d.status==="online").length;
  const state=online&&online===devices.length?"online":online?"partial":"unavailable";
  const reachable=live?.workspaces.filter(w=>w.state==="reachable_not_git_verified").length;
@@ -189,7 +190,8 @@ export default function HermesCommander(){
    const checked=parseBrcSourceCheck(value);
    if(!checked)throw Error("Некорректный ответ источника.");
    const number=checked.devices.filter(d=>d.status==="online").length;
-   const presence=checked.devices.length?". Устройств онлайн "+number+"/"+checked.devices.length:"";
+   const presence=checked.devices.length?(checked.schema===1?". Sandbox онлайн ":". Основной список онлайн ")+
+     number+"/"+checked.devices.length:"";
    setSourceResult("Источник: проверенный снимок "+checked.snapshot_age_seconds+
     " с назад"+presence+". Relay, OAuth, команды и Git не проверялись.");
   }catch(error){
@@ -260,7 +262,7 @@ export default function HermesCommander(){
   </div>}
   <div className="oc-workgrid">
    <section className="oc-panel oc-project-panel" aria-labelledby="oc-project-title">
-    <SectionHead number="01 / КОНТЕКСТ" title="Проекты" sub={live?.schema===2?"Каталоги из реестра. Переключение не выдаёт прав.":"Четыре разрешённых sandbox-каталога. Переключение не выдаёт прав."}/>
+    <SectionHead number="01 / КОНТЕКСТ" title="Проекты" sub={live?.schema===2?"Каталоги из реестра. Переключение не выдаёт прав.":"Разрешённые sandbox-каталоги. Переключение не выдаёт прав."}/>
     <label className="oc-search"><Search size={17} aria-hidden="true"/>
       <span className="sr-only">Поиск проекта</span>
       <input type="search" value={query} onChange={e=>setQuery(e.target.value)}
@@ -311,11 +313,13 @@ export default function HermesCommander(){
      {!live?<li className="oc-empty">Свежие данные устройств недоступны</li>:
       !devices.length?<li className="oc-empty">В снимке нет устройств</li>:
       devices.map((d,i)=>{
-       const Icon=(live.schema===1&&i===0)||d.name==="H454 Windows personal Commander"?Monitor:Server;
+       const Icon=(live.schema===1&&i===0)||d.name==="H454 Windows personal Commander"||
+         (d.configured_access==="read_only"&&d.name.includes("Windows"))?Monitor:Server;
        const age=d.last_seen_age_seconds+Math.max(0,Math.floor((now-Date.parse(live.observed_at))/1000));
        return <li key={d.name}><span className="oc-device-icon"><Icon size={18} aria-hidden="true"/></span>
         <div><strong>{d.name}</strong><small>Последний сигнал: ~{age} с назад (по снимку)</small>
-         {Object.hasOwn(d,"agent_version")&&<small>Версия агента: {d.agent_version??"Нет данных"}</small>}</div>
+         {Object.hasOwn(d,"agent_version")&&<small>Версия агента: {d.agent_version??"Нет данных"}</small>}
+         {d.configured_access==="read_only"&&<small>Профиль: только чтение · права ОС не проверены</small>}</div>
         <Status status={d.status}/></li>;
       })}
     </ul>
@@ -325,7 +329,7 @@ export default function HermesCommander(){
     <div className="oc-access-list">
      <div><span><Activity size={16} aria-hidden="true"/> Чтение статусов</span><strong id="brc-read-access">{live?"Разрешено":"Не проверено"}</strong></div>
      <div><span><LockKeyhole size={16} aria-hidden="true"/> Выполнение команд</span><strong className="oc-unverified">Не проверено</strong></div>
-     <div><span><HardDrive size={16} aria-hidden="true"/> {forkView?"Доступ к хосту":"Оригинальный Windows"}</span><strong className={forkView?"oc-unverified":"oc-denied"}>{forkView?"Не проверено":"Закрыт"}</strong></div>
+     <div><span><HardDrive size={16} aria-hidden="true"/> {nativeRead.length?"Native READ":forkView?"Доступ к хосту":"Оригинальный Windows"}</span><strong className={forkView||nativeRead.length?"oc-unverified":"oc-denied"}>{nativeRead.length?"Права не проверены":forkView?"Не проверено":"Закрыт"}</strong></div>
      <div><span><ShieldCheck size={16} aria-hidden="true"/> Новые проекты</span><strong className="oc-unverified">Не допущено</strong></div>
     </div>
     <p id="brc-diagnostic" className="oc-diagnostic" role="status">{diagnostic}</p>

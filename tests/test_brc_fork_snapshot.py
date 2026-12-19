@@ -77,6 +77,26 @@ class ForkSnapshotTests(unittest.TestCase):
                 with self.assertRaises(SnapshotRejected):
                     self.read(rejected)
 
+    def test_native_presence_is_separate_and_only_configured_read_access(self):
+        value = snapshot()
+        device = {"name": "H454 Windows native read-only", "status": "online",
+                  "last_seen_age_seconds": 1, "configured_access": "read_only"}
+        value["native_devices"] = [device]
+        self.assertEqual(self.read(value), value)
+        self.assertNotIn("native_devices", source_check(self.path, now=NOW))
+        for mutate in (
+            lambda v: v["native_devices"][0].update(deviceId="SYNTHETIC_PRIVATE_ID"),
+            lambda v: v["native_devices"][0].update(configured_access="read_write"),
+            lambda v: v["native_devices"][0].update(name="Unknown Native"),
+            lambda v: v["native_devices"][0].update(last_seen_age_seconds=301),
+            lambda v: v["native_devices"].append(dict(device)),
+            lambda v: v["devices"][0].update(name=device["name"]),
+        ):
+            rejected = copy.deepcopy(value)
+            mutate(rejected)
+            with self.assertRaises(SnapshotRejected):
+                self.read(rejected)
+
     def test_forged_permissions_unknown_devices_and_secrets_are_rejected(self):
         changes = [
             lambda v: v.update(execution_verified=True),
