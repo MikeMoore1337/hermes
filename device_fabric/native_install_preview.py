@@ -36,6 +36,12 @@ WINDOWS_ROOTS = {
     "financial-horizon": r"D:\Pet-projects\financial-horizon",
     "second-brain": r"D:\Pet-projects\second-brain-workspace\second-brain",
 }
+# Owner-approved #371 restricted SCM pilot. The missing ADT root remains
+# unavailable until a separately reviewed change to this exact set.
+WINDOWS_SERVICE_PILOT_ROOTS = {
+    project: path for project, path in WINDOWS_ROOTS.items()
+    if project != "ai-development-toolkit"
+}
 SERVICE = {
     "windows": ("HermesCommanderNative", r"NT SERVICE\HermesCommanderNative"),
     "hermes-vps": ("hermes-commander-native.service", "hermes-commander-native"),
@@ -108,7 +114,7 @@ class InstallCandidate:
 
 
 def parse_candidate(raw: bytes, *, expected_release: str,
-                    expected_target: str) -> InstallCandidate:
+                    expected_target: str, windows_service_pilot: bool = False) -> InstallCandidate:
     """Fail closed on JSON ambiguity and any wider Windows/Linux scope.
 
     expected_release and expected_target come from the trusted local
@@ -117,7 +123,9 @@ def parse_candidate(raw: bytes, *, expected_release: str,
     if (type(raw) is not bytes or not 0 < len(raw) <= MAX_MANIFEST_BYTES
         or type(expected_release) is not str
         or SHA40.fullmatch(expected_release) is None
-        or type(expected_target) is not str or expected_target not in TARGETS):
+        or type(expected_target) is not str or expected_target not in TARGETS
+        or type(windows_service_pilot) is not bool
+        or (windows_service_pilot and expected_target != "windows")):
         raise InstallPlanDenied("native_install_plan_denied")
     try:
         data = json.loads(raw.decode("ascii"),
@@ -152,8 +160,8 @@ def parse_candidate(raw: bytes, *, expected_release: str,
             or len(set(path for _, path in roots)) != len(roots)):
             raise InstallPlanDenied("native_install_plan_denied")
         if expected_target == "windows":
-            if (len(roots) != len(WINDOWS_ROOTS)
-                or dict(roots) != WINDOWS_ROOTS):
+            expected_roots = WINDOWS_SERVICE_PILOT_ROOTS if windows_service_pilot else WINDOWS_ROOTS
+            if (len(roots) != len(expected_roots) or dict(roots) != expected_roots):
                 raise InstallPlanDenied("native_install_plan_denied")
         else:
             if any(not _linux_root(path) for _, path in roots):

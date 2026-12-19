@@ -23,7 +23,7 @@ import time
 from typing import Any, Callable
 
 from device_fabric.native_install_preview import (
-    InstallPlanDenied, SERVICE, WINDOWS_ROOTS, parse_candidate,
+    InstallPlanDenied, SERVICE, WINDOWS_ROOTS, WINDOWS_SERVICE_PILOT_ROOTS, parse_candidate,
 )
 from scripts import h15_native_windows_outbound as outbound
 
@@ -76,6 +76,7 @@ def parse_local_session(
     *,
     expected_release: str,
     expected_manifest_sha256: str,
+    windows_service_pilot: bool = False,
 ) -> PrivateWindowsSession:
     """Parse two *locally protected* snapshots, never remote MCP arguments.
 
@@ -97,10 +98,11 @@ def parse_local_session(
 
         candidate = parse_candidate(
             manifest, expected_release=expected_release,
-            expected_target="windows",
+            expected_target="windows", windows_service_pilot=windows_service_pilot,
         )
+        expected_roots = WINDOWS_SERVICE_PILOT_ROOTS if windows_service_pilot else WINDOWS_ROOTS
         if ((candidate.service_name, candidate.service_identity) != SERVICE["windows"]
-            or candidate.roots != tuple(sorted(WINDOWS_ROOTS.items()))):
+            or candidate.roots != tuple(sorted(expected_roots.items()))):
             raise WindowsNativeIdentityDenied("native_win32_identity_denied")
 
         fields = json.loads(

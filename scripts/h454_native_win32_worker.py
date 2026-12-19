@@ -36,7 +36,7 @@ from device_fabric import native_private_tls as private_tls
 from device_fabric import windows_native_read_pipe as read_pipe
 from device_fabric.personal_replay import PersonalReplay
 from device_fabric.windows_native_reenrollment import (
-    PrivateWindowsSession, parse_local_session, run_once as read_session,
+    PrivateWindowsSession, parse_local_session as _parse_local_session, run_once as read_session,
     SCHEMA, RELAY, MAX_BEARER_LIFETIME_SECONDS,
 )
 
@@ -57,6 +57,13 @@ TOKEN_QUERY = 0x0008
 
 class Win32WorkerDenied(ValueError):
     """Generic refusal: no host path, bearer, code or OS error message."""
+
+
+def parse_local_session(manifest: bytes, config: bytes, *, expected_release: str,
+                        expected_manifest_sha256: str) -> PrivateWindowsSession:
+    """The SCM service accepts only the separately owner-approved four-root pilot."""
+    return _parse_local_session(manifest, config, expected_release=expected_release,
+        expected_manifest_sha256=expected_manifest_sha256, windows_service_pilot=True)
 
 
 class _SidAndAttributes(ctypes.Structure):
@@ -444,9 +451,11 @@ def main(argv: list[str] | None = None) -> int:
     actual_args = sys.argv[1:] if argv is None else argv
     if actual_args == ["--isolated-read-stdio"]:
         # This branch accepts no bearer, manifest, executable or root input.
-        if (not read_pipe.configure_reader_volumes(read_pipe.SCRATCH)
+        if (not read_pipe.configure_service_pilot_roots()
+            or not read_pipe.configure_reader_volumes(read_pipe.SCRATCH)
             or not read_pipe.verified_frozen_scratch(read_pipe.SCRATCH)
-            or not read_pipe.verified_reader_desktop() or not read_pipe.verified_read_roots()):
+            or not read_pipe.verified_reader_desktop() or not read_pipe.verified_read_roots()
+            or not read_pipe.verified_excluded_pilot_root()):
             return 2
         return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
     parser = _SafeParser(

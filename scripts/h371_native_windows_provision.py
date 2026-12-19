@@ -205,6 +205,9 @@ def main(argv=None) -> int:
         if (hashlib.sha256(manifest).hexdigest() != args.manifest_sha256
             or worker.CONFIG.exists()):
             raise ProvisionDenied()
+        from device_fabric.native_install_preview import parse_candidate
+        parse_candidate(manifest, expected_release=args.release_sha, expected_target="windows",
+                        windows_service_pilot=True)
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         advapi = ctypes.WinDLL("advapi32", use_last_error=True)
         kernel.CreateFileW.argtypes = [

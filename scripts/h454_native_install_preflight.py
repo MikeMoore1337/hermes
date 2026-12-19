@@ -71,12 +71,13 @@ def _private_manifest(path: Path) -> bytes:
 
 
 def execute(*, manifest: Path, target: str, release_sha: str,
-            verify_local_roots: bool) -> dict[str, object]:
+            verify_local_roots: bool, windows_service_pilot: bool = False) -> dict[str, object]:
     """No writes. A passing preview is never a host installer GO."""
     try:
         parsed = parse_candidate(
             _private_manifest(manifest),
-            expected_release=release_sha, expected_target=target)
+            expected_release=release_sha, expected_target=target,
+            windows_service_pilot=windows_service_pilot)
         result = preview(parsed)
         if verify_local_roots:
             result["local_roots"] = inspect_linux_roots(parsed)
@@ -101,11 +102,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target", choices=sorted(TARGETS), required=True)
     parser.add_argument("--release-sha", required=True)
     parser.add_argument("--verify-local-roots", action="store_true")
+    parser.add_argument("--windows-service-pilot", action="store_true")
     args = parser.parse_args(argv)
     report = execute(
         manifest=args.manifest, target=args.target,
         release_sha=args.release_sha,
-        verify_local_roots=args.verify_local_roots)
+        verify_local_roots=args.verify_local_roots, windows_service_pilot=args.windows_service_pilot)
     print(json.dumps(report, sort_keys=True, separators=(",", ":")))
     return 0 if report["status"] == "CANDIDATE_SYNTAX_VALID" else 1
 

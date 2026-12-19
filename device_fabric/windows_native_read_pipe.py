@@ -11,6 +11,7 @@ import time
 
 from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, MAX_WRITE, _apis
 from device_fabric.windows_native_service_desktop import DesktopDenied, ServiceReaderDesktop, verified_reader_desktop
+from device_fabric.native_install_preview import WINDOWS_ROOTS, WINDOWS_SERVICE_PILOT_ROOTS
 from scripts import h15_native_windows_mcp_stdio as mcp
 from scripts import h15_native_windows_read as native
 
@@ -168,6 +169,32 @@ def verified_read_roots() -> bool:
         return False
 
 
+def configure_service_pilot_roots() -> bool:
+    """Only the verified SCM child narrows its immutable local tool scope."""
+    if not verified_read_token() or native.READ_ROOTS != WINDOWS_ROOTS:
+        return False
+    native.READ_ROOTS.clear()
+    native.READ_ROOTS.update(WINDOWS_SERVICE_PILOT_ROOTS)
+    return True
+
+
+def verified_excluded_pilot_root() -> bool:
+    """A newly appearing ADT path must never silently become authorized."""
+    try:
+        if not verified_read_token():
+            return False
+        api = native._winapi()
+        excluded = WINDOWS_ROOTS["ai-development-toolkit"]
+        for right in (native.FILE_READ_ATTRIBUTES, native.FILE_READ_DATA, native.GENERIC_READ,
+                      2, 4, 0x10, 0x40, 0x100, 0x10000, 0x40000, 0x80000):
+            opened, error = _open_access(api, excluded, right)
+            if opened or error not in (2, 3, 5):
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def verified_frozen_scratch(expected: str) -> bool:
     """Prove the frozen interpreter actually extracted under its fixed scratch."""
     api = None
@@ -224,7 +251,7 @@ class NativeReadPipe:
         desktop = None
         try:
             executable = str(Path(sys.executable))
-            volumes = native.prepare_isolated_volume_map([*native.READ_ROOTS.values(), SCRATCH])
+            volumes = native.prepare_isolated_volume_map([*WINDOWS_SERVICE_PILOT_ROOTS.values(), SCRATCH])
             desktop = ServiceReaderDesktop(sid.value)
             process = AppContainerTerminal(
                 sid.value, str(Path(executable).parent), application=executable,

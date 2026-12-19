@@ -18,10 +18,10 @@ internal static class NativeHostAdmission
     [
         @"D:\Pet-projects\hermes",
         @"D:\Pet-projects\your-fitness-coach",
-        @"D:\Pet-projects\ai-development-toolkit",
         @"D:\Pet-projects\financial-horizon",
         @"D:\Pet-projects\second-brain-workspace\second-brain",
     ];
+    private const string ExcludedPilotRoot = @"D:\Pet-projects\ai-development-toolkit";
     private const uint FILE_READ_ATTRIBUTES = 0x00000080;
     private const uint FILE_WRITE_EA = 0x00000010;
     private const uint FILE_DELETE_CHILD = 0x00000040;
@@ -286,7 +286,24 @@ internal static class NativeHostAdmission
 
     internal static bool OriginalRootsAreKernelReadOnly()
     {
-        return HasRestrictedServiceToken() && Roots.All(ReadWithoutWrite);
+        return HasRestrictedServiceToken() && Roots.All(ReadWithoutWrite) && ExcludedPilotRootDenied();
+    }
+
+    private static bool ExcludedPilotRootDenied()
+    {
+        // The owner approved this four-root pilot. Absence or a kernel
+        // access denial is acceptable; a newly accessible ADT root is not.
+        uint[] rights = [FILE_READ_ATTRIBUTES, 1, 0x80000000,
+            FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_WRITE_EA, FILE_DELETE_CHILD,
+            FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER];
+        foreach (uint requested in rights)
+        {
+            using SafeFileHandle handle = OpenRoot(ExcludedPilotRoot, requested,
+                SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING, FLAGS, IntPtr.Zero);
+            int error = Marshal.GetLastWin32Error();
+            if (!handle.IsInvalid || error is not (2 or 3 or ERROR_ACCESS_DENIED)) return false;
+        }
+        return true;
     }
 
     // In-memory DACL policy is separately exercised by real Windows ACL

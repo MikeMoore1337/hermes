@@ -279,7 +279,7 @@ jobs:
           import hashlib, os
           from pathlib import Path
           from scripts import h454_native_win32_worker as worker
-          from tests.test_h454_windows_native_reenrollment import DEVICE, manifest
+          from tests.test_h454_windows_native_reenrollment import DEVICE, service_manifest as manifest
           sealed = Path(os.environ["H371_SYNTHETIC_ENVELOPE"]).read_bytes()
           entropy = worker._service_entropy(manifest_sha256=hashlib.sha256(manifest()).hexdigest(), device_id=DEVICE)
           try:

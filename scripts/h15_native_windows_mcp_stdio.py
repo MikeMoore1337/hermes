@@ -310,7 +310,13 @@ class McpSession:
         if method == "tools/list":
             if params:
                 return _error(identifier, -32602, "Invalid params")
-            return _ok(identifier, {"tools": list(TOOLS)})
+            tools = []
+            for tool in TOOLS:
+                schema = tool["inputSchema"]
+                props = schema["properties"]
+                tools.append({**tool, "inputSchema": {**schema, "properties": {
+                    **props, "project": {**props["project"], "enum": sorted(native.READ_ROOTS)}}}})
+            return _ok(identifier, {"tools": tools})
         if method != "tools/call":
             return _error(identifier, -32601, "Method not found")
         if not _params_exact(params, "name", "arguments"):

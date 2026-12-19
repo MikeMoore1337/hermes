@@ -17,7 +17,7 @@ from device_fabric import windows_native_read_pipe as pipe
 from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, TerminalDenied
 from device_fabric.windows_native_service_desktop import ServiceReaderDesktop, DesktopDenied
 from device_fabric.personal_replay import PersonalReplay
-from tests.test_h454_windows_native_reenrollment import BEARER, DEVICE, RELEASE, manifest
+from tests.test_h454_windows_native_reenrollment import BEARER, DEVICE, RELEASE, service_manifest as manifest
 
 
 class FixtureProcess:
@@ -175,6 +175,12 @@ def main() -> int:
             if (searched.get("status") != "ok" or searched.get("next_cursor") != ""
                 or searched.get("matches") != [{"path": "sample.txt", "kind": "file"}]):
                 return 18
+            stage = "excluded_project"
+            denied_project = channel.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "native_file_stat", "arguments": {
+                    "project": "ai-development-toolkit", "relative": "README.md"}}})
+            if denied_project.get("result", {}).get("isError") is not True:
+                return 19
             with socket.create_connection(("127.0.0.1", port), timeout=3):
                 control, _ = listener.accept()
                 control.close()

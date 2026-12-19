@@ -21,7 +21,7 @@ from device_fabric import windows_native_reenrollment as admission
 from device_fabric import windows_native_service_desktop as desktop
 from scripts import h454_native_win32_worker as worker
 from tests.test_h454_windows_native_reenrollment import (
-    BEARER, DEVICE, RELEASE, SEALED, manifest, config,
+    BEARER, DEVICE, RELEASE, SEALED, service_manifest as manifest, service_config as config,
 )
 
 class NoHostWorkerSecurity(unittest.TestCase):
@@ -320,6 +320,22 @@ class Win32KernelIdentityNegative(unittest.TestCase):
     def test_owner_token_cannot_act_as_isolated_native_reader(self):
         self.assertFalse(worker.read_pipe.verified_read_token())
 
+    def test_pilot_tool_scope_never_admits_the_excluded_adt_root(self):
+        read_pipe = worker.read_pipe
+        with (patch.dict(read_pipe.native.READ_ROOTS, read_pipe.WINDOWS_ROOTS, clear=True),
+              patch.object(read_pipe, "verified_read_token", return_value=True)):
+            self.assertTrue(read_pipe.configure_service_pilot_roots())
+            self.assertEqual(read_pipe.native.READ_ROOTS, read_pipe.WINDOWS_SERVICE_PILOT_ROOTS)
+            with self.assertRaises(read_pipe.native.NativeReadRefused):
+                read_pipe.native.build_request("ai-development-toolkit", "README.md", "stat")
+            session = read_pipe.mcp.McpSession()
+            session.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": read_pipe.mcp.PROTOCOL, "capabilities": {}, "clientInfo": {}}})
+            tools = session.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+            for tool in tools:
+                self.assertEqual(tool["inputSchema"]["properties"]["project"]["enum"],
+                                 sorted(read_pipe.WINDOWS_SERVICE_PILOT_ROOTS))
+
     def test_reader_pipe_closes_process_before_restoring_station(self):
         calls = Mock()
         calls.process.poll.return_value = 0
@@ -419,7 +435,7 @@ class Win32KernelIdentityNegative(unittest.TestCase):
                 manifest(), worker.Paired("windows", DEVICE, BEARER, worker.RELAY),
                 expected_release=RELEASE, expires_at=expiry)
             self.assertNotIn(BEARER.encode("ascii"), config_bytes)
-            candidate = admission.parse_local_session(
+            candidate = worker.parse_local_session(
                 manifest(), config_bytes, expected_release=RELEASE,
                 expected_manifest_sha256=digest)
             self.assertEqual(candidate.expires_at, expiry)
@@ -433,7 +449,7 @@ class Win32KernelIdentityNegative(unittest.TestCase):
             output_bytes = output.getvalue()
             self.assertEqual(struct.unpack(">I", output_bytes[:4])[0], len(output_bytes) - 4)
             self.assertNotIn(BEARER.encode("ascii"), output_bytes)
-            candidate = admission.parse_local_session(
+            candidate = worker.parse_local_session(
                 manifest(), output_bytes[4:], expected_release=RELEASE,
                 expected_manifest_sha256=digest)
             self.assertEqual(worker.unseal_service_bearer(candidate.sealed_bearer, **scope), BEARER)

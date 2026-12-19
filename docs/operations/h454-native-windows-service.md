@@ -62,7 +62,7 @@ process running under the same service key is refused with 1066/455.
 The owner and protected ACL of the private ProgramData/HermesCommanderNative
 directory and two private manifest/device files are inspected through
 Windows FileSystemAclExtensions. Broad/inherited rules and junction or
-reparse targets are refused. Each of the five owner-approved original
+reparse targets are refused. Each of the four owner-approved pilot original
 project root DIRECTORY handles must be kernel-readable but not openable
 with FILE_ADD_FILE. No content reads, account changes or write operations
 are performed by these checks.
@@ -112,7 +112,7 @@ must pass all of these checks BEFORE it launches the bundled worker:
    must have protected non-inherited ACL and three read-only state files:
    `manifest.json`, `device.json`, `signed-release.json`.
 2. Kernel OPEN_EXISTING checks deny write/create/delete/owner rights on
-   all five explicitly approved original project root directories, on
+   all four explicitly approved pilot project root directories, on
    the installed worker binary and on the Program Files install folder.
 3. The protected signed-release receipt, originally emitted only after
    SignPath triple-Authenticode verification, pins the exact running
@@ -180,6 +180,15 @@ service identity. Native Windows enrollment, DPAPI provisioning, recovery
 and original-host end-to-end tests remain unverified.
 
 ## #371 restricted runtime admission
+
+The owner approved a four-root service pilot on 2026-12-19. AI Development
+Toolkit's original Windows root was absent (WinError 2), and the existing
+native route returned a refusal. The pilot manifest must contain exactly
+Hermes, Your Fitness Coach, Financial Horizon and the Second Brain application
+root. The service and read AppContainer explicitly deny the excluded ADT root
+even if a directory later appears there. The native reader's tool schema lists
+only the four project identifiers. Reinstating ADT requires separate review and
+approval. The legacy Windows policy and Linux roots retain their own contracts.
 
 The live owner-session READ worker was observed with an unrestricted
 owner token and write access to project files. Use the existing SCM
