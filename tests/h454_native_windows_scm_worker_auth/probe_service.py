@@ -40,6 +40,38 @@ class FixtureProcess:
         return "|".join(markers[:8])
 
 
+def probe_interpreter_startup(root: Path, sid: int) -> None:
+    """Differentiate DLL initialization from toolcache ACL trouble in SCM."""
+    code = ('print("PYTHON_BOOT", flush=True); '
+            'import _ctypes; print("CTYPES_OK", flush=True); '
+            'import ctypes; ctypes.WinDLL("user32"); print("USER32_OK", flush=True)')
+    diagnostic = AppContainerTerminal(
+        sid, str(root / "read"),
+        application=str(root / "image" / "diagnostic" / "python.exe"),
+        arguments=("-I", "-S", "-B", "-c", code),
+        private_temp=str(root / "app-temp"))
+    try:
+        output = bytearray()
+        deadline = time.monotonic() + 10
+        exit_code = None
+        while time.monotonic() < deadline:
+            output.extend(diagnostic.read())
+            if len(output) > 4096:
+                break
+            exit_code = diagnostic.poll()
+            if exit_code is not None:
+                output.extend(diagnostic.read())
+                break
+            time.sleep(0.02)
+        markers = [marker for marker in (b"PYTHON_BOOT", b"CTYPES_OK", b"USER32_OK")
+                   if marker in output.splitlines()]
+        note = " ".join(marker.decode("ascii") for marker in markers)
+        (root / "receipt" / "diagnostic.txt").write_text(
+            f"H371_HEADLESS_STARTUP={note} EXIT={exit_code}", encoding="ascii")
+    finally:
+        diagnostic.close()
+
+
 def main() -> int:
     if len(sys.argv) != 2 or not worker.service_sid_verified():
         return 2
@@ -102,6 +134,13 @@ def main() -> int:
             with socket.create_connection(("127.0.0.1", port), timeout=3):
                 control, _ = listener.accept()
                 control.close()
+            # This diagnostic cannot satisfy the actual frozen READ gate.
+            try:
+                probe_interpreter_startup(root, sid.value)
+            except TerminalDenied as error:
+                (root / "receipt" / "diagnostic.txt").write_text(
+                    f"H371_HEADLESS_STARTUP_STAGE={error.stage} WINERROR={error.winerror}",
+                    encoding="ascii")
             stage = "launch"
             child_path = str(root / "image" / "H371ReadFixture.exe")
             proc = AppContainerTerminal(
