@@ -170,6 +170,7 @@ class ServiceReaderDesktop:
             ctypes.POINTER(wintypes.DWORD)]
         self.advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
             wintypes.LPCWSTR, wintypes.DWORD, pp, ctypes.POINTER(wintypes.DWORD)]
+        self.advapi.InitializeAcl.argtypes = [pointer, wintypes.DWORD, wintypes.DWORD]
         for api in (self.advapi.GetSecurityDescriptorDacl, self.advapi.GetSecurityDescriptorSacl):
             api.argtypes = [pointer, ctypes.POINTER(wintypes.BOOL), pp, ctypes.POINTER(wintypes.BOOL)]
 
@@ -247,8 +248,18 @@ class ServiceReaderDesktop:
             if self.changed:
                 dacl_result = self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, DACL,
                     None, None, self.original_dacl, None)
+                # NULL instructs SetSecurityInfo to leave the SACL unchanged.
+                # An originally unlabelled station needs an actual empty ACL.
+                label = self.original_label
+                empty = None
+                if not label.value:
+                    empty = ctypes.create_string_buffer(8)
+                    if self.advapi.InitializeAcl(empty, len(empty), 2):
+                        label = ctypes.cast(empty, ctypes.c_void_p)
+                    else:
+                        failures.append(("restore_empty_label", ctypes.get_last_error()))
                 label_result = self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, LABEL,
-                    None, None, None, self.original_label)
+                    None, None, None, label)
                 if dacl_result != 0:
                     failures.append(("restore_dacl", dacl_result))
                 if label_result != 0:
@@ -260,8 +271,15 @@ class ServiceReaderDesktop:
                     if result != 0:
                         failures.append(("restore_query", result))
                     if restored.value:
-                        if self._sddl(restored, DACL | LABEL) != self._sddl(self.original, DACL | LABEL):
-                            failures.append(("restore_compare", None))
+                        original_text = self._sddl(self.original, DACL | LABEL)
+                        restored_text = self._sddl(restored, DACL | LABEL)
+                        if self._sddl(self.original, DACL) != self._sddl(restored, DACL):
+                            failures.append(("restore_dacl_compare", None))
+                        original_label = re.search(r"\(ML;[^)]*\)", original_text)
+                        restored_label = re.search(r"\(ML;[^)]*\)", restored_text)
+                        if (original_label.group() if original_label else None) != (
+                                restored_label.group() if restored_label else None):
+                            failures.append(("restore_label_compare", None))
                 except DesktopDenied:
                     failures.append(("restore_descriptor", None))
                 finally:

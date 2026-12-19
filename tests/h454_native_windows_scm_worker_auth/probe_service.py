@@ -39,6 +39,16 @@ class FixtureProcess:
         text = self.diagnostic.decode("utf-8", errors="replace")
         # Only exception classes, module names and fixed stage codes.
         markers = re.findall(r"(?:[A-Za-z]+Error|[A-Za-z]+Exception|FIXTURE_CHILD_[A-Z_]+)(?:[:=][ \t]*[A-Za-z0-9_.-]+)?", text)
+        lower = text.lower()
+        for marker, pattern in (
+            ("PYI_TEMP", r"temporary (?:application )?directory|runtime.tmpdir"),
+            ("PYI_EXTRACT", r"failed to extract|extraction failed"),
+            ("PYI_LOAD", r"failed to load|could not load|dll"),
+            ("PYI_CHILD", r"createprocess|failed to start|child process"),
+            ("PYI_ARCHIVE", r"archive|cannot open"),
+        ):
+            if re.search(pattern, lower):
+                markers.append(marker)
         return "|".join(markers[:8])
 
 
@@ -257,7 +267,8 @@ def main() -> int:
         return 10
     except DesktopDenied as error:
         (root / "receipt" / "fixture-stage.txt").write_text(
-            f"DESKTOP_STAGE={error.stage} WINERROR={error.winerror}", encoding="ascii")
+            f"DESKTOP_STAGE={error.stage} WINERROR={error.winerror} "
+            f"CHILD_DIAGNOSTIC={captured.sanitized_error() if captured else 'none'}", encoding="ascii")
         return 13
     except pipe.NativeReadPipeDenied as error:
         child_stage = root / "app-temp" / "child-stage.txt"
