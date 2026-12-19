@@ -1,5 +1,6 @@
 """Fixture-only child; never selects an original host project."""
 from pathlib import Path
+import ctypes
 import socket
 import sys
 import re
@@ -38,7 +39,7 @@ def main():
                         expected = scratch if label == "ROOT" else Path(extraction)
                         notes.append(f"{label}_FINAL={int(Path(final) == expected)}")
                     except pipe.native.NativeReadRefused as error:
-                        notes.append(f"{label}_FAIL={error}")
+                        notes.append(f"{label}_FAIL={error} {label}_WINERROR={ctypes.get_last_error()}")
                     finally:
                         if handle is not None:
                             api.CloseHandle(handle)

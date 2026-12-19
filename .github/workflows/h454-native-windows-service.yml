@@ -148,6 +148,7 @@ jobs:
             throw 'H371_FIXTURE_COLLISION'
           }
           $created = $false
+          $ancestorGrants = @()
           try {
             $binary = '"' + $exe + '" --service-fixture "' + $python + '" "' + $probe + '" "' + $root + '"'
             & sc.exe create $name binPath= $binary start= disabled type= own obj= "NT SERVICE\HermesCommanderNative" | Out-Null
@@ -181,6 +182,23 @@ jobs:
           }
           '@
             $package = '*' + [H371PackageSid]::Read()
+            # Normalized kernel paths require ancestor metadata access in
+            # this restricted service/AppContainer context. Neither explicit
+            # ACE grants listing, file read, write, or inheritance. These are
+            # disposable hosted-runner ancestors, never the owner's host.
+            $ancestorPaths = @([IO.Path]::GetPathRoot($root), (Split-Path -Parent $root))
+            foreach ($ancestor in $ancestorPaths) {
+              $rules = (Get-Acl -LiteralPath $ancestor).GetAccessRules($true, $true,
+                [Security.Principal.SecurityIdentifier])
+              foreach ($principal in @($service, $package)) {
+                if ($rules | Where-Object { $_.IdentityReference.Value -ceq $principal.TrimStart('*') }) {
+                  throw 'H371_FIXTURE_ANCESTOR_ACE_COLLISION'
+                }
+                $ancestorGrants += @{ Path=$ancestor; Principal=$principal }
+                & icacls.exe $ancestor /grant "${principal}:(X,RA)" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_ANCESTOR_TRAVERSE_DENIED' }
+              }
+            }
             foreach ($leaf in @('read', 'outside', 'receipt', 'app-temp', 'image')) {
               New-Item -ItemType Directory -Path (Join-Path $root $leaf) -Force | Out-Null
             }
@@ -309,11 +327,20 @@ jobs:
             Write-Output 'H371_APPCONTAINER_READ_PIPE_FIXTURE=PASS'
             Write-Output 'H371_ADMIN_ONLY_PROVISION_PIPE_FIXTURE=PASS'
           } finally {
-            if ($created) {
-              & sc.exe stop $name *> $null
-              & sc.exe config $name start= disabled | Out-Null
-              & sc.exe delete $name | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_CLEANUP_DENIED' }
+            try {
+              if ($created) {
+                & sc.exe stop $name *> $null
+                & sc.exe config $name start= disabled | Out-Null
+                & sc.exe delete $name | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_CLEANUP_DENIED' }
+              }
+            } finally {
+              $ancestorCleanupFailed = $false
+              foreach ($entry in $ancestorGrants) {
+                & icacls.exe $entry.Path /remove:g $entry.Principal | Out-Null
+                if ($LASTEXITCODE -ne 0) { $ancestorCleanupFailed = $true }
+              }
+              if ($ancestorCleanupFailed) { throw 'H371_FIXTURE_ANCESTOR_CLEANUP_DENIED' }
             }
             if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
             if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
