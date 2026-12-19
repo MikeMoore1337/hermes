@@ -40,6 +40,11 @@ def main():
                         notes.append(f"{label}_FINAL={int(Path(final) == expected)}")
                     except pipe.native.NativeReadRefused as error:
                         notes.append(f"{label}_FAIL={error} {label}_WINERROR={ctypes.get_last_error()}")
+                        if handle is not None:
+                            output = ctypes.create_unicode_buffer(32768)
+                            for flag in (1, 2, 4, 8, 10):
+                                result = api.GetFinalPathNameByHandleW(handle, output, len(output), flag)
+                                notes.append(f"{label}_F{flag}={0 if result else ctypes.get_last_error()}")
                     finally:
                         if handle is not None:
                             api.CloseHandle(handle)

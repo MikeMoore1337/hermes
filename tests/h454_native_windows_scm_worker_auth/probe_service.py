@@ -307,7 +307,7 @@ def main() -> int:
         stage_note = ""
         if child_stage.is_file():
             with child_stage.open("r", encoding="ascii") as source:
-                stage_note = source.read(256)
+                stage_note = source.read(512)
             if re.fullmatch(r"[A-Za-z0-9_.= -]+", stage_note) is None:
                 stage_note = "invalid"
         (root / "receipt" / "fixture-stage.txt").write_text(
