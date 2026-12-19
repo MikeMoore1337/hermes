@@ -155,14 +155,14 @@ internal static class NativeWorkerSupervisor
         return Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
     }
 
-    internal static Process? TryLaunch(string revision)
+    internal static Process? TryLaunch(string revision, bool provisioning = false)
     {
         Process? child = null;
         try
         {
             if (!OperatingSystem.IsWindows() ||
                 !NativeHostAdmission.MatchesServiceUser() ||
-                !NativeHostAdmission.PrivateStateIsConfined() ||
+                !NativeHostAdmission.PrivateStateIsConfined(provisioning) ||
                 !NativeHostAdmission.PrivateWorkerTempIsConfined() ||
                 !NativeHostAdmission.OriginalRootsAreKernelReadOnly() ||
                 !Sha40.IsMatch(revision))
@@ -213,8 +213,12 @@ internal static class NativeWorkerSupervisor
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
+                RedirectStandardInput = provisioning,
             };
-            settings.ArgumentList.Add("--run-once");
+            if (provisioning)
+                settings.ArgumentList.Add("--provision-stdio");
+            else
+                settings.ArgumentList.Add("--run-once");
             settings.ArgumentList.Add("--service-supervised");
             settings.ArgumentList.Add("--release-sha");
             settings.ArgumentList.Add(revision);

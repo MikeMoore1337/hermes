@@ -7,7 +7,9 @@ projects or contact the owner's Hermes relay.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import struct
 import sys
 import time
 import unittest
@@ -310,6 +312,18 @@ class Win32KernelIdentityNegative(unittest.TestCase):
                     expected_release=RELEASE, expires_at=int(time.time()) + 200)
             crypt.assert_not_called()
 
+    def test_provision_stdio_rejects_bad_frames_before_accessing_manifest(self):
+        source_reader = Mock()
+        for bad in (b"", struct.pack(">I", 4097), struct.pack(">I", 4) + b"{}",
+                    struct.pack(">I", 2) + b"{}"):
+            sink = io.BytesIO()
+            with patch.object(worker, "service_sid_verified", return_value=True):
+                with self.assertRaises(worker.Win32WorkerDenied):
+                    worker.provision_stdio(RELEASE, io.BytesIO(bad), sink,
+                                           source_reader=source_reader)
+            self.assertEqual(sink.getvalue(), b"")
+        source_reader.assert_not_called()
+
     @unittest.skipUnless(sys.platform == "win32", "Windows DPAPI required")
     def test_service_envelope_is_incompatible_with_owner_envelope(self):
         digest = hashlib.sha256(manifest()).hexdigest()
@@ -334,6 +348,19 @@ class Win32KernelIdentityNegative(unittest.TestCase):
                 manifest(), config_bytes, expected_release=RELEASE,
                 expected_manifest_sha256=digest)
             self.assertEqual(candidate.expires_at, expiry)
+            self.assertEqual(worker.unseal_service_bearer(candidate.sealed_bearer, **scope), BEARER)
+            request = json.dumps({"device_id": DEVICE, "bearer": BEARER,
+                                  "expires_at": expiry}).encode("ascii")
+            output = io.BytesIO()
+            worker.provision_stdio(RELEASE,
+                io.BytesIO(struct.pack(">I", len(request)) + request), output,
+                source_reader=lambda *_: manifest())
+            output_bytes = output.getvalue()
+            self.assertEqual(struct.unpack(">I", output_bytes[:4])[0], len(output_bytes) - 4)
+            self.assertNotIn(BEARER.encode("ascii"), output_bytes)
+            candidate = admission.parse_local_session(
+                manifest(), output_bytes[4:], expected_release=RELEASE,
+                expected_manifest_sha256=digest)
             self.assertEqual(worker.unseal_service_bearer(candidate.sealed_bearer, **scope), BEARER)
             with patch.object(worker.dpapi, "_crypt") as crypt:
                 for bad in (

@@ -209,10 +209,9 @@ service SID before any protected-state or DPAPI read. Its credential
 envelope uses a dedicated SCM domain and DPAPI CurrentUser. The
 `prepare_service_device_config` primitive validates the pinned manifest,
 fresh owner-paired device and expiry before sealing. The older owner-session
-envelope cannot be admitted by this worker. A local privileged provisioner
-still has to transfer an authenticated pairing to the service identity over
-a protected channel and persist the encrypted result with the approved DACL;
-the primitive does not provide that operator or authorize enrollment.
+envelope cannot be admitted by this worker. Source-only one-time
+provisioning is available through the protected local pipe; the existing
+owner-authenticated pairing remains a separate authorized operation.
 
 Before launching the frozen worker, SCM attaches its own process to a
 Windows Job with kill-on-close, a five-process limit (SCM plus two
@@ -248,3 +247,37 @@ Windows fixture tests the package on a disposable directory and synthetic
 credential. Owner-machine ACL/profile provisioning and a protected
 one-time transfer of a new owner-approved pairing still require a
 separately reviewed transaction.
+
+### One-time owner-local service provisioning
+
+The proposed owner transaction uses an exact reviewed release and a
+disabled `HermesCommanderNative` service under its virtual account.
+Before any start, the administrator must verify the binary/receipt/state
+ACLs, exact existing private CA pin, project/package ACL plan and rollback.
+The source admission requires `sc.exe sidtype HermesCommanderNative restricted`
+and `sc.exe privs HermesCommanderNative SeChangeNotifyPrivilege`, with
+actual kernel token verification. These commands require the separate
+owner approval for the specific host and release.
+
+After a separately approved fresh owner-bound pairing and with no
+`device.json` present, a concrete administrative `sc.exe start
+HermesCommanderNative --provision` opens one local, remote-rejecting,
+administrator-only pipe for at most 60 seconds. The source-pinned
+operator `python -B -m scripts.h371_native_windows_provision
+--release-sha <approved-release> --manifest-sha256 <approved-manifest>
+--service-sha256 <approved-service-binary>` requires an elevated private
+interactive Windows terminal. It verifies the pipe's actual SCM PID and
+binary hash, uses identification-only SQOS, accepts the already paired
+credential through non-echoed input, and exclusively writes only the
+encrypted service-bound result. The service creates the fixed package
+profile once; existing or interrupted profile/config state is a HOLD.
+The service never receives an administrative impersonation token and
+does not open a public provisioning endpoint.
+
+Provisioning stops the service. Confirm the protected state and the
+service-bound DPAPI check before requesting a separate normal-start
+approval. The first grant expires after at most one hour. Reconcile
+incomplete pairing/profile/config state before another attempt; never
+reuse the old revoked identity or silently replace the existing owner
+reader. On failure retain evidence, keep the service disabled, and use
+the existing owner reader until the new isolated route is accepted.

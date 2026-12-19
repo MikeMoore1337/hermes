@@ -107,6 +107,33 @@ def _apis():
     return k, a
 
 
+def _appcontainer_local_data(sid: int) -> str:
+    """Resolve the actual profile path for the child environment block."""
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    userenv = ctypes.WinDLL("userenv", use_last_error=True)
+    ole = ctypes.WinDLL("ole32")
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    userenv.GetAppContainerFolderPath.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPWSTR)]
+    userenv.GetAppContainerFolderPath.restype = ctypes.c_long
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    text, path = wintypes.LPWSTR(), wintypes.LPWSTR()
+    try:
+        if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            raise TerminalDenied()
+        if userenv.GetAppContainerFolderPath(text.value, ctypes.byref(path)) != 0:
+            raise TerminalDenied()
+        if not path.value or not os.path.isabs(path.value):
+            raise TerminalDenied()
+        return path.value
+    finally:
+        if path:
+            ole.CoTaskMemFree(path)
+        if text:
+            kernel.LocalFree(text)
+
+
 class AppContainerTerminal:
     """One broker-owned shell and its job; no policy or installation implied."""
 
@@ -204,10 +231,12 @@ class AppContainerTerminal:
             names = ("SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "TEMP", "TMP")
             values = {name: os.environ[name] for name in names if name in os.environ}
             if application is not None:
+                stage = "profile_environment"
                 values = {name: values[name] for name in ("SYSTEMROOT", "WINDIR") if name in values}
-                values.update(TEMP=private_temp, TMP=private_temp)
+                values.update(LOCALAPPDATA=_appcontainer_local_data(appcontainer_sid),
+                              TEMP=private_temp, TMP=private_temp)
             environment = ctypes.create_unicode_buffer("\0".join(
-                name + "=" + value for name, value in values.items()) + "\0\0")
+                name + "=" + values[name] for name in sorted(values, key=str.casefold)) + "\0\0")
             # CREATE_SUSPENDED ensures the shell cannot run before assignment
             # to the dedicated kill-on-close job and token verification.
             flags = 0x08000000 | 0x00080000 | 0x00000400 | 0x00000004

@@ -46,6 +46,33 @@ def _free_sid(sid):
     advapi.FreeSid(sid)
 
 
+def prepare_profile() -> None:
+    """Create the fixed profile once during explicitly approved provisioning."""
+    userenv = ctypes.WinDLL("userenv", use_last_error=True)
+    userenv.CreateAppContainerProfile.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
+        wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    userenv.CreateAppContainerProfile.restype = ctypes.c_long
+    sid = ctypes.c_void_p()
+    expected = None
+    try:
+        # A pre-existing profile is a separate reconciliation case.
+        status = userenv.CreateAppContainerProfile(PROFILE, PROFILE, PROFILE,
+                                                    None, 0, ctypes.byref(sid))
+        if status != 0 or not sid.value:
+            raise NativeReadPipeDenied(stage="profile_create", exit_code=status)
+        expected = _profile_sid()
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        if not advapi.EqualSid(sid, expected):
+            raise NativeReadPipeDenied("native_read_pipe_denied")
+    finally:
+        if sid.value:
+            _free_sid(sid)
+        if expected is not None:
+            _free_sid(expected)
+
+
 def verified_read_token() -> bool:
     """Require the actual package SID and no capabilities."""
     token = wintypes.HANDLE()
@@ -161,9 +188,14 @@ class NativeReadPipe:
                     raw = bytes(self._buffer[:marker])
                     del self._buffer[:marker + 1]
                     stage = "response_parse"
-                    result = json.loads(raw.decode("utf-8"), object_pairs_hook=mcp._unique_object)
-                    if (type(result) is not dict or result.get("jsonrpc") != "2.0"
-                        or result.get("id") != request.get("id")):
+                    result = json.loads(
+                        raw.decode("utf-8"), object_pairs_hook=mcp._unique_object,
+                        parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+                    if (self._buffer or type(result) is not dict or result.get("jsonrpc") != "2.0"
+                        or type(result.get("id")) is not type(request.get("id"))
+                        or result.get("id") != request.get("id")
+                        or (set(result) != {"jsonrpc", "id", "result"}
+                            and set(result) != {"jsonrpc", "id", "error"})):
                         raise ValueError()
                     return result
                 chunk = self._process.read()

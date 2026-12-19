@@ -45,7 +45,7 @@ internal static class ServiceIdentityProbe
     {
         IntPtr handle = Register(Name, Control, IntPtr.Zero);
         if (handle == IntPtr.Zero) return;
-        var status = new Status { Type = 0x10, State = 2, Checkpoint = 1, WaitHint = 65000 };
+        var status = new Status { Type = 0x10, State = 2, Checkpoint = 1, WaitHint = 95000 };
         if (!Report(handle, ref status)) return;
         uint result = 1;
         try
@@ -69,7 +69,20 @@ internal static class ServiceIdentityProbe
                 child.WaitForExit(5000);
                 return;
             }
-            result = child.ExitCode == 0 ? 0u : (uint)(100 + child.ExitCode);
+            if (child.ExitCode != 0)
+            {
+                result = (uint)(100 + child.ExitCode);
+                return;
+            }
+            // Same service-owned protected local pipe as production, but
+            // exchange only fixed synthetic bytes on this disposable runner.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            using var pipe = NativeProvisionPipe.CreateServer();
+            pipe.WaitForConnectionAsync(timeout.Token).GetAwaiter().GetResult();
+            byte[] challenge = NativeProvisionPipe.ReadFrame(pipe, 64, timeout.Token).GetAwaiter().GetResult();
+            if (!challenge.AsSpan().SequenceEqual("synthetic"u8)) { result = 201; return; }
+            NativeProvisionPipe.WriteFrame(pipe, "fixture-ok"u8.ToArray(), timeout.Token).GetAwaiter().GetResult();
+            result = 0;
         }
         catch { }
         finally

@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import time
 from typing import Any, Callable
@@ -247,6 +248,41 @@ def prepare_service_device_config(
         raise Win32WorkerDenied("native_win32_worker_denied") from None
 
 
+def provision_stdio(expected_release: str, source, sink, *,
+                    source_reader: Callable[[Path, int], bytes] | None = None,
+                    profile_prepare: Callable[[], None] | None = None) -> None:
+    """One bounded private input and encrypted output under the service token.
+
+    The supervisor owns the administrator-only local pipe. This child never
+    creates credentials, reaches the relay, changes files or echoes input.
+    """
+    try:
+        if not service_sid_verified():
+            raise ValueError()
+        header = source.read(4)
+        if len(header) != 4:
+            raise ValueError()
+        size = struct.unpack(">I", header)[0]
+        if not 1 <= size <= 4096:
+            raise ValueError()
+        raw = source.read(size)
+        if len(raw) != size:
+            raise ValueError()
+        fields = json.loads(raw.decode("ascii"), object_pairs_hook=read_pipe.mcp._unique_object)
+        if type(fields) is not dict or set(fields) != {"device_id", "bearer", "expires_at"}:
+            raise ValueError()
+        manifest = (source_reader or _private_file)(MANIFEST, MAX_MANIFEST)
+        result = prepare_service_device_config(
+            manifest, Paired("windows", fields["device_id"], fields["bearer"], RELAY),
+            expected_release=expected_release, expires_at=fields["expires_at"])
+        if profile_prepare is not None:
+            profile_prepare()
+        sink.write(struct.pack(">I", len(result)) + result)
+        sink.flush()
+    except Exception:
+        raise Win32WorkerDenied("native_win32_worker_denied") from None
+
+
 def _private_file(path: Path, limit: int) -> bytes:
     """Read exact fixed local state, never paths chosen by remote requests.
 
@@ -398,13 +434,19 @@ def main(argv: list[str] | None = None) -> int:
         return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
     parser = _SafeParser(
         description="Hermes original Windows native owner-paired READ worker")
-    parser.add_argument("--run-once", action="store_true")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--run-once", action="store_true")
+    mode.add_argument("--provision-stdio", action="store_true")
     parser.add_argument("--service-supervised", action="store_true")
     parser.add_argument("--release-sha", required=True)
     try:
         opts = parser.parse_args(argv)
-        if not opts.run_once or not opts.service_supervised:
+        if not opts.service_supervised:
             raise Win32WorkerDenied("native_win32_worker_denied")
+        if opts.provision_stdio:
+            provision_stdio(opts.release_sha, sys.stdin.buffer, sys.stdout.buffer,
+                            profile_prepare=read_pipe.prepare_profile)
+            return 0
         options = {}
         if opts.service_supervised:
             # Only a service-SID process may reach this marker after

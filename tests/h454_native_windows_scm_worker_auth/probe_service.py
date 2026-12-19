@@ -2,7 +2,10 @@
 import hashlib
 import base64
 import ctypes
+import io
 import json
+import socket
+import struct
 from pathlib import Path
 import sys
 import time
@@ -23,6 +26,8 @@ def main() -> int:
         if (root / "read" / "sample.txt").read_bytes() != b"public fixture":
             return 3
         for path, mode in ((root / "read" / "sample.txt", "r+b"),
+                           (root / "read" / ".env", "rb"),
+                           (root / "read" / ".git" / "config", "rb"),
                            (root / "outside" / "sample.txt", "rb")):
             try:
                 with path.open(mode):
@@ -33,9 +38,15 @@ def main() -> int:
         payload = manifest()
         scope = {"manifest_sha256": hashlib.sha256(payload).hexdigest(),
                  "device_id": DEVICE}
-        config = worker.prepare_service_device_config(
-            payload, worker.Paired("windows", DEVICE, BEARER, worker.RELAY),
-            expected_release=RELEASE, expires_at=int(time.time()) + 200)
+        request = json.dumps({"device_id": DEVICE, "bearer": BEARER,
+                              "expires_at": int(time.time()) + 200}).encode("ascii")
+        output = io.BytesIO()
+        worker.provision_stdio(RELEASE, io.BytesIO(struct.pack(">I", len(request)) + request),
+                              output, source_reader=lambda *_: payload)
+        frame = output.getvalue()
+        if struct.unpack(">I", frame[:4])[0] != len(frame) - 4:
+            return 5
+        config = frame[4:]
         candidate = worker.parse_local_session(
             payload, config, expected_release=RELEASE,
             expected_manifest_sha256=scope["manifest_sha256"])
@@ -47,23 +58,26 @@ def main() -> int:
         # The admin runner separately attaches RX and scratch ACLs to its SID.
         stage = "profile"
         userenv = ctypes.WinDLL("userenv", use_last_error=True)
-        userenv.CreateAppContainerProfile.argtypes = [
-            ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
-            ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
-        userenv.CreateAppContainerProfile.restype = ctypes.c_long
         userenv.DeleteAppContainerProfile.argtypes = [ctypes.c_wchar_p]
         userenv.DeleteAppContainerProfile.restype = ctypes.c_long
-        sid = ctypes.c_void_p()
-        if userenv.CreateAppContainerProfile(pipe.PROFILE, pipe.PROFILE, pipe.PROFILE,
-                                             None, 0, ctypes.byref(sid)) != 0:
-            return 7
+        pipe.prepare_profile()
+        sid = pipe._profile_sid()
         channel = None
+        listener = None
         try:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(2)
+            listener.settimeout(3)
+            port = listener.getsockname()[1]
+            with socket.create_connection(("127.0.0.1", port), timeout=3):
+                control, _ = listener.accept()
+                control.close()
             stage = "launch"
             child_path = str(Path(__file__).with_name("probe_appcontainer.py").resolve())
             proc = AppContainerTerminal(
                 sid.value, str(root / "read"), application=sys.executable,
-                arguments=("-B", child_path, str(root)),
+                arguments=("-B", child_path, str(root), str(port)),
                 private_temp=str(root / "app-temp"))
             channel = pipe.NativeReadPipe(proc)
             stage = "initialize"
@@ -79,7 +93,12 @@ def main() -> int:
             data = json.loads(result["result"]["content"][0]["text"])
             if data.get("status") != "ok" or base64.b64decode(data["data"]) != b"public fixture":
                 return 9
+            with socket.create_connection(("127.0.0.1", port), timeout=3):
+                control, _ = listener.accept()
+                control.close()
         finally:
+            if listener is not None:
+                listener.close()
             if channel is not None:
                 channel.close()
             pipe._free_sid(sid)

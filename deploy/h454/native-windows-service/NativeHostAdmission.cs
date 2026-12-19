@@ -47,6 +47,47 @@ internal static class NativeHostAdmission
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool IsTokenRestricted(SafeAccessTokenHandle token);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint Low;
+        public int High;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LuidAttributes
+    {
+        public Luid Value;
+        public uint Attributes;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupPrivilegeValueW(string? system, string name, out Luid luid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token,
+        int informationClass, IntPtr data, uint capacity, out uint size);
+
+    private static bool HasOnlyTraversalPrivilege(SafeAccessTokenHandle token)
+    {
+        // TokenPrivileges=3. Reject even disabled powerful privileges:
+        // a compromised service must not be able to enable them later.
+        GetTokenInformation(token, 3, IntPtr.Zero, 0, out uint size);
+        if (size < 4 || size > 65536 ||
+            !LookupPrivilegeValueW(null, "SeChangeNotifyPrivilege", out Luid traversal))
+            return false;
+        IntPtr data = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            if (!GetTokenInformation(token, 3, data, size, out size) || size < 4) return false;
+            int count = Marshal.ReadInt32(data);
+            int stride = Marshal.SizeOf<LuidAttributes>();
+            if (count < 0 || count > (size - 4) / stride || count > 1) return false;
+            if (count == 0) return true;
+            var privilege = Marshal.PtrToStructure<LuidAttributes>(IntPtr.Add(data, 4));
+            return privilege.Value.Low == traversal.Low && privilege.Value.High == traversal.High;
+        }
+        finally { Marshal.FreeHGlobal(data); }
+    }
 
     [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
     private static extern int DeriveAppContainerSidFromAppContainerName(
@@ -73,6 +114,7 @@ internal static class NativeHostAdmission
             if (!MatchesServiceUser()) return false;
             using WindowsIdentity identity = WindowsIdentity.GetCurrent();
             return IsTokenRestricted(identity.AccessToken)
+                && HasOnlyTraversalPrivilege(identity.AccessToken)
                 && !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         }
         catch { return false; }
@@ -183,7 +225,7 @@ internal static class NativeHostAdmission
         catch { return null; }
     }
 
-    internal static bool PrivateStateIsConfined()
+    internal static bool PrivateStateIsConfined(bool provisioning = false)
     {
         try
         {
@@ -198,8 +240,12 @@ internal static class NativeHostAdmission
             DirectorySecurity sec = FileSystemAclExtensions.GetAccessControl(
                 state, AccessControlSections.Access | AccessControlSections.Owner);
             if (!RestrictedDacl(sec)) return false;
+            bool deviceReady = provisioning
+                ? !Directory.EnumerateFileSystemEntries(state.FullName, "device.json",
+                    SearchOption.TopDirectoryOnly).Any()
+                : IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "device.json")));
             return IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "manifest.json")))
-                && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "device.json")))
+                && deviceReady
                 && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "ca.crt")))
                 && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "ca.sha256")))
                 && ReleaseReceiptPath(state.FullName) is not null;
