@@ -204,6 +204,92 @@ def _opened(api, path: str, *, content: bool, lock_rename: bool = False):
     return h
 
 
+def _opened_relative(parent, relative: str, *, content: bool, lock_rename: bool = False):
+    """Open below a trusted directory handle without reparsing any component."""
+    if (not relative or relative.startswith("\\") or "/" in relative or ":" in relative
+        or "\x00" in relative or any(part in ("", ".", "..") for part in relative.split("\\"))):
+        raise NativeReadRefused("relative_open_denied")
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT),
+                    ("Buffer", ctypes.c_void_p)]
+    class ObjectAttributes(ctypes.Structure):
+        _fields_ = [("Length", wintypes.DWORD), ("RootDirectory", wintypes.HANDLE),
+                    ("ObjectName", ctypes.POINTER(UnicodeString)), ("Attributes", wintypes.DWORD),
+                    ("SecurityDescriptor", ctypes.c_void_p), ("SecurityQualityOfService", ctypes.c_void_p)]
+    class IoStatusBlock(ctypes.Structure):
+        _fields_ = [("Status", ctypes.c_void_p), ("Information", ctypes.c_size_t)]
+    encoded = relative.encode("utf-16-le", errors="strict")
+    if len(encoded) > 32764:
+        raise NativeReadRefused("relative_open_denied")
+    text = ctypes.create_string_buffer(encoded + b"\x00\x00")
+    name = UnicodeString(len(encoded), len(encoded) + 2, ctypes.cast(text, ctypes.c_void_p))
+    attributes = ObjectAttributes(ctypes.sizeof(ObjectAttributes), parent, ctypes.pointer(name),
+                                  0x1040, None, None)  # OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE
+    native_api = ctypes.WinDLL("ntdll", use_last_error=True)
+    native_api.NtCreateFile.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
+        ctypes.POINTER(ObjectAttributes), ctypes.POINTER(IoStatusBlock), ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    native_api.NtCreateFile.restype = ctypes.c_long
+    native_api.RtlNtStatusToDosError.argtypes = [ctypes.c_long]
+    result = wintypes.HANDLE()
+    status_block = IoStatusBlock()
+    access = (GENERIC_READ if content else FILE_READ_ATTRIBUTES) | 0x100000  # SYNCHRONIZE
+    shares = FILE_SHARE_READ
+    if not content:
+        shares |= FILE_SHARE_WRITE
+    if lock_rename:
+        access |= FILE_READ_DATA
+    elif not content:
+        shares |= FILE_SHARE_DELETE
+    status = native_api.NtCreateFile(ctypes.byref(result), access, ctypes.byref(attributes),
+        ctypes.byref(status_block), None, 0, shares, 1, 0x20, None, 0)  # FILE_OPEN, synchronous
+    if status != 0 or not result.value:
+        if result.value:
+            ctypes.WinDLL("kernel32").CloseHandle(result)
+        if content and native_api.RtlNtStatusToDosError(status) == 32:
+            raise NativeReadRefused("file_busy")
+        raise NativeReadRefused("relative_open_denied")
+    return result.value
+
+
+def _directory_entries(api, handle):
+    """Enumerate the locked directory handle; no pathname iterator is used."""
+    class FileIdBothDirectoryInfo(ctypes.Structure):
+        _fields_ = [("next", wintypes.DWORD), ("index", wintypes.DWORD),
+                    ("times_sizes", ctypes.c_int64 * 6), ("attributes", wintypes.DWORD),
+                    ("name_length", wintypes.DWORD), ("ea_size", wintypes.DWORD),
+                    ("short_length", ctypes.c_char), ("short_name", ctypes.c_wchar * 12),
+                    ("file_id", ctypes.c_int64), ("name", ctypes.c_wchar * 1)]
+    api.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                               ctypes.c_void_p, wintypes.DWORD]
+    api.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    buffer = ctypes.create_string_buffer(65536)
+    info_class = 11  # FileIdBothDirectoryRestartInfo
+    while True:
+        ctypes.memset(buffer, 0, len(buffer))
+        if not api.GetFileInformationByHandleEx(handle, info_class, buffer, len(buffer)):
+            if ctypes.get_last_error() == 18:  # ERROR_NO_MORE_FILES
+                return
+            raise NativeReadRefused("enumeration_unavailable")
+        info_class = 10  # FileIdBothDirectoryInfo
+        offset = 0
+        while True:
+            if offset + ctypes.sizeof(FileIdBothDirectoryInfo) > len(buffer):
+                raise NativeReadRefused("enumeration_unavailable")
+            info = FileIdBothDirectoryInfo.from_buffer_copy(buffer, offset)
+            start = offset + FileIdBothDirectoryInfo.name.offset
+            end = start + info.name_length
+            if (not 0 < info.name_length <= 510 or info.name_length % 2 or end > len(buffer)
+                or (info.next and (offset + info.next < end or offset + info.next >= len(buffer)))):
+                raise NativeReadRefused("enumeration_unavailable")
+            name = ctypes.string_at(ctypes.addressof(buffer) + start, info.name_length).decode("utf-16-le", errors="strict")
+            if name not in (".", ".."):
+                yield name, info.attributes, info.file_id & 0xFFFFFFFFFFFFFFFF
+            if not info.next:
+                break
+            offset += info.next
+
+
 def _metadata(api, h):
     info = ByHandleFileInformation()
     if not api.GetFileInformationByHandle(h, ctypes.byref(info)):
@@ -298,6 +384,22 @@ def _read_file_handle(api, handle, *, initial_size: int) -> bytes:
     raise NativeReadRefused("file_too_large")
 
 
+def _read_verified_handle(api, target, info, resolved: str) -> bytes:
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY or info.nNumberOfLinks != 1:
+        raise NativeReadRefused("file_read_denied")
+    size = (info.nFileSizeHigh << 32) | info.nFileSizeLow
+    body = _read_file_handle(api, target, initial_size=size)
+    final_info = _metadata(api, target)
+    if final_info.nNumberOfLinks != 1:
+        raise NativeReadRefused("hardlink_denied")
+    if (_final_path(api, target) != resolved or len(body) != size
+        or (final_info.nFileSizeHigh, final_info.nFileSizeLow) != (info.nFileSizeHigh, info.nFileSizeLow)
+        or (final_info.ftLastWriteTime.dwHighDateTime, final_info.ftLastWriteTime.dwLowDateTime)
+            != (info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime)):
+        raise NativeReadRefused("file_changed_during_read")
+    return body
+
+
 def handle_native_request(project: str, relative: str, operation: str) -> dict:
     """Use only verified live handles; no second path-based file open."""
     root, requested = build_request(project, relative, operation)
@@ -312,7 +414,11 @@ def handle_native_request(project: str, relative: str, operation: str) -> dict:
             raise NativeReadRefused("root_redirected")
         # Keep root handle open so its physical identity is stable while
         # the target is opened and checked.
-        target = _opened(api, requested, content=operation == "read")
+        if _isolated_volume_map is not None:
+            target = (_opened_relative(root_handle, relative, content=operation == "read")
+                      if relative else root_handle)
+        else:
+            target = _opened(api, requested, content=operation == "read")
         try:
             info = _metadata(api, target)
             resolved = _final_path(api, target)
@@ -332,21 +438,14 @@ def handle_native_request(project: str, relative: str, operation: str) -> dict:
                 return result
             if is_directory:
                 raise NativeReadRefused("directory_not_readable_as_file")
-            body = _read_file_handle(api, target, initial_size=size)
-            final_info = _metadata(api, target)
-            if final_info.nNumberOfLinks != 1:
-                raise NativeReadRefused("hardlink_denied")
-            if (_final_path(api, target) != resolved or len(body) != size
-                or (final_info.nFileSizeHigh, final_info.nFileSizeLow) != (info.nFileSizeHigh, info.nFileSizeLow)
-                or (final_info.ftLastWriteTime.dwHighDateTime, final_info.ftLastWriteTime.dwLowDateTime)
-                    != (info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime)):
-                raise NativeReadRefused("file_changed_during_read")
+            body = _read_verified_handle(api, target, info, resolved)
             return {**result, "encoding": "base64",
                     "size_bytes": len(body),
                     "sha256": hashlib.sha256(body).hexdigest(),
                     "data": base64.b64encode(body).decode("ascii")}
         finally:
-            api.CloseHandle(target)
+            if target != root_handle:
+                api.CloseHandle(target)
     finally:
         api.CloseHandle(root_handle)
 
@@ -360,6 +459,8 @@ def handle_native_list(project: str, relative: str = "", *, cursor: str | None =
     held without FILE_SHARE_DELETE while the path-based iterator is open.
     Every returned entry is independently opened and handle-verified.
     """
+    if _isolated_volume_map is not None:
+        return _isolated_list(project, relative, cursor)
     root, requested = build_request(project, relative, "stat")
     drive, tail = ntpath.splitdrive(root)
     if (len(drive) != 2 or drive[1] != ':' or not ntpath.isabs(root)
@@ -456,6 +557,78 @@ def handle_native_list(project: str, relative: str = "", *, cursor: str | None =
             for handle in reversed(handles):
                 api.CloseHandle(handle)
 
+
+
+def _directory_snapshot(api, handle, deadline: float) -> list[tuple[str, int, int]]:
+    entries = []
+    for entry in _directory_entries(api, handle):
+        if len(entries) >= MAX_SCAN_ENTRIES or time.monotonic() >= deadline:
+            raise NativeReadRefused("directory_too_large")
+        entries.append(entry)
+    return sorted(entries, key=lambda entry: (entry[0].casefold(), entry[0]))
+
+
+def _isolated_list(project: str, relative: str, cursor: str | None) -> dict:
+    root, requested = build_request(project, relative, "stat")
+    api = _winapi()
+    root_handle = _opened(api, root, content=False, lock_rename=True)
+    directory = root_handle
+    try:
+        root_final = ntpath.normcase(ntpath.normpath(root))
+        if (not _metadata(api, root_handle).dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY
+            or _final_path(api, root_handle) != root_final):
+            raise NativeReadRefused("directory_redirected")
+        if relative:
+            directory = _opened_relative(root_handle, relative, content=False, lock_rename=True)
+        if (not _metadata(api, directory).dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY
+            or _final_path(api, directory) != ntpath.normcase(ntpath.normpath(requested))):
+            raise NativeReadRefused("directory_redirected")
+        deadline = time.monotonic() + SCAN_SECONDS
+        snapshot = _directory_snapshot(api, directory, deadline)
+        visible = []
+        for name, attributes, file_id in snapshot:
+            if time.monotonic() >= deadline:
+                raise NativeReadRefused("directory_too_large")
+            if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            try:
+                child_relative = relative + "\\" + name if relative else name
+                _, path = build_request(project, child_relative, "stat")
+                candidate = _opened_relative(directory, name, content=False, lock_rename=True)
+                try:
+                    child = _metadata(api, candidate)
+                    expected = ntpath.normcase(ntpath.normpath(path))
+                    actual_id = (child.nFileIndexHigh << 32) | child.nFileIndexLow
+                    if (actual_id != file_id or _final_path(api, candidate) != expected
+                        or not expected.startswith(root_final + "\\")):
+                        raise NativeReadRefused("directory_changed")
+                    is_directory = bool(child.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                    if not is_directory and (child.nNumberOfLinks != 1 or
+                            ntpath.splitext(name)[1].lower() not in ALLOWED_EXTENSIONS):
+                        continue
+                    visible.append({"name": name, "kind": "directory" if is_directory else "file"})
+                finally:
+                    api.CloseHandle(candidate)
+            except NativeReadRefused as error:
+                if str(error) == "directory_changed":
+                    raise
+                continue
+        if snapshot != _directory_snapshot(api, directory, deadline):
+            raise NativeReadRefused("directory_changed")
+        result = {"status": "ok", "project": project, "relative": relative,
+                  "action": "list", "kind": "directory"}
+        if cursor is not None:
+            try:
+                selected, next_cursor = page(visible, project, relative, cursor)
+            except ValueError as exc:
+                raise NativeReadRefused("invalid_page") from exc
+            return {**result, "entries": selected, "next_cursor": next_cursor,
+                    "truncated": bool(next_cursor)}
+        return {**result, "entries": visible[:MAX_LIST_ENTRIES], "truncated": len(visible) > MAX_LIST_ENTRIES}
+    finally:
+        if directory != root_handle:
+            api.CloseHandle(directory)
+        api.CloseHandle(root_handle)
 
 
 def main(argv: list[str] | None = None) -> int:

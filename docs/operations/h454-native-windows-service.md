@@ -239,6 +239,11 @@ The trusted broker proves the DOS and normalized NT volume names of the
 approved roots and scratch on the same live handles. The isolated reader
 uses the corresponding full normalized NT device path to preserve physical
 volume identity when Windows denies DOS volume-name queries to AppContainers.
+Within the AppContainer, target opens are relative to the verified project
+or directory handle with reparse traversal disabled. Directory enumeration is
+performed on that handle and returned entries are checked against their file
+identity. This avoids granting access to listing the ancestors outside the
+approved project merely to enumerate a project directory.
 Session 0 startup uses a separate noninteractive desktop within the verified
 service-owned logon window station. Only that station receives the exact
 package SID and low mandatory label for the child lifetime. The broker's
@@ -267,6 +272,10 @@ Windows fixture tests the package on a disposable directory and synthetic
 credential. Owner-machine ACL/profile provisioning and a protected
 one-time transfer of a new owner-approved pairing still require a
 separately reviewed transaction.
+On ordinary reader shutdown the broker closes the request pipe, allowing the
+bootloader to remove its own extraction directory before the bounded job
+teardown. Forced termination can leave a private extraction directory; retain
+evidence and reconcile only the confirmed inactive, owner-approved scratch.
 
 ### One-time owner-local service provisioning
 

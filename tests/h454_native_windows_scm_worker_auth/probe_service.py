@@ -280,6 +280,26 @@ def main() -> int:
             data = json.loads(result["result"]["content"][0]["text"])
             if data.get("status") != "ok" or base64.b64decode(data["data"]) != b"public fixture":
                 return 9
+            stage = "list"
+            listing = channel.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "native_file_list", "arguments": {
+                    "project": "hermes", "relative": "", "cursor": ""}}})
+            listed = json.loads(listing["result"]["content"][0]["text"])
+            if listed.get("status") != "ok" or listed.get("entries") != [{"name": "sample.txt", "kind": "file"}]:
+                return 14
+            stage = "search"
+            found = channel.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "native_file_search", "arguments": {"project": "hermes",
+                    "query": "public fixture", "mode": "content", "relative_root": ""}}})
+            searched = json.loads(found["result"]["content"][0]["text"])
+            if searched.get("status") != "ok" or searched.get("matches") != [{"path": "sample.txt", "line": 1}]:
+                return 15
+            stage = "junction"
+            denied = channel.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "native_file_read", "arguments": {
+                    "project": "hermes", "relative": r"linked\sample.txt"}}})
+            if denied.get("result", {}).get("isError") is not True:
+                return 16
             with socket.create_connection(("127.0.0.1", port), timeout=3):
                 control, _ = listener.accept()
                 control.close()

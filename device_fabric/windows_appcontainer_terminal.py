@@ -308,7 +308,7 @@ class AppContainerTerminal:
             or type(timeout) not in (int, float) or not 0 < timeout <= 10):
             raise TerminalDenied("appcontainer_terminal_denied")
         with self._write_lock:
-            if self._closed:
+            if self._closed or not self._input:
                 raise TerminalDenied("appcontainer_terminal_denied")
             result = []
             def send():
@@ -322,6 +322,14 @@ class AppContainerTerminal:
             if thread.is_alive() or result != [True]:
                 self.close()
                 raise TerminalDenied("appcontainer_terminal_denied")
+
+    def close_input(self) -> None:
+        """Send EOF to a cooperative fixed-protocol child before job teardown."""
+        with self._write_lock:
+            if self._input:
+                handle, self._input = self._input, None
+                if not self._k.CloseHandle(handle):
+                    raise TerminalDenied("appcontainer_terminal_denied")
 
     def read(self) -> bytes:
         if self._closed:

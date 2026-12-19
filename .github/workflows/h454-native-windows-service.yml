@@ -247,6 +247,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PROTECTED_FILE_ACL_DENIED' }
             & icacls.exe (Join-Path $root 'app-temp') /setintegritylevel '(OI)(CI)L' | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_INTEGRITY_DENIED' }
+            New-Item -ItemType Junction -Path (Join-Path $root 'read/linked') -Target (Join-Path $root 'outside') | Out-Null
             & sc.exe config $name start= demand | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_DEMAND_DENIED' }
             $PSNativeCommandUseErrorActionPreference = $false
@@ -305,8 +306,13 @@ jobs:
               raise SystemExit(2)
           '@ | python -B -
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_OWNER_UNSEAL_NOT_DENIED' }
+            if (Get-ChildItem -LiteralPath (Join-Path $root 'app-temp') -Directory -Force | Where-Object Name -Like '_MEI*') {
+              throw 'H371_FIXTURE_READER_EXTRACTION_NOT_CLEAN'
+            }
             Write-Output 'H371_RESTRICTED_SERVICE_NTFS_DPAPI_FIXTURE=PASS'
             Write-Output 'H371_APPCONTAINER_READ_PIPE_FIXTURE=PASS'
+            Write-Output 'H371_APPCONTAINER_READ_LIST_SEARCH_JUNCTION_FIXTURE=PASS'
+            Write-Output 'H371_APPCONTAINER_PRIVATE_TMP_CLEAN=PASS'
             Write-Output 'H371_ADMIN_ONLY_PROVISION_PIPE_FIXTURE=PASS'
           } finally {
             if ($created) {
@@ -314,6 +320,13 @@ jobs:
               & sc.exe config $name start= disabled | Out-Null
               & sc.exe delete $name | Out-Null
               if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_CLEANUP_DENIED' }
+            }
+            $junction = Join-Path $root 'read/linked'
+            if (Test-Path -LiteralPath $junction) {
+              if (-not ((Get-Item -LiteralPath $junction -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'H371_FIXTURE_JUNCTION_CLEANUP_DENIED'
+              }
+              Remove-Item -LiteralPath $junction -Force
             }
             if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
             if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }

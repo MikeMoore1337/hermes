@@ -322,10 +322,11 @@ class Win32KernelIdentityNegative(unittest.TestCase):
 
     def test_reader_pipe_closes_process_before_restoring_station(self):
         calls = Mock()
+        calls.process.poll.return_value = 0
         reader = worker.read_pipe.NativeReadPipe(calls.process, calls.desktop)
         reader.close()
         self.assertEqual([call[0] for call in calls.mock_calls],
-                         ["process.terminate_confirmed", "process.close", "desktop.close"])
+                         ["process.close_input", "process.poll", "process.poll", "process.close", "desktop.close"])
 
     def test_frozen_scratch_requires_canonical_child_directory_handles(self):
         root = str(Path.cwd() / "synthetic-scratch")

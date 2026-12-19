@@ -291,8 +291,17 @@ class NativeReadPipe:
 
     def close(self):
         try:
-            if self._desktop is not None and not self._process.terminate_confirmed():
-                raise NativeReadPipeDenied(stage="reader_job_termination")
+            if self._desktop is not None:
+                # The normal child returns on EOF. Its bootloader needs to
+                # finish removing the private extraction directory before the
+                # job is closed. A bounded forced termination remains mandatory.
+                self._process.close_input()
+                deadline = time.monotonic() + 5.0
+                while self._process.poll() is None and time.monotonic() < deadline:
+                    self._process.read()
+                    time.sleep(0.02)
+                if self._process.poll() is None and not self._process.terminate_confirmed():
+                    raise NativeReadPipeDenied(stage="reader_job_termination")
         finally:
             try:
                 self._process.close()
