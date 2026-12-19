@@ -207,6 +207,7 @@ jobs:
             Get-ChildItem -LiteralPath (Join-Path $pythonBase 'Lib') | Where-Object {
               $_.Name -notin @('site-packages', 'test', '__pycache__')
             } | Copy-Item -Destination (Join-Path $diagnostic 'Lib') -Recurse
+            Copy-Item -LiteralPath 'tests/h454_native_windows_scm_worker_auth/probe_appcontainer_temp.py' -Destination $diagnostic
             [IO.File]::WriteAllBytes((Join-Path $root 'read/sample.txt'), [Text.Encoding]::ASCII.GetBytes('public fixture'))
             [IO.File]::WriteAllBytes((Join-Path $root 'read/.env'), [Text.Encoding]::ASCII.GetBytes('synthetic protected fixture'))
             New-Item -ItemType Directory -Path (Join-Path $root 'read/.git') | Out-Null

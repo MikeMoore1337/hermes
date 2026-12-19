@@ -149,6 +149,33 @@ def probe_service_window_station(root: Path) -> None:
                       f"service_owned={int(service_owned)} {' '.join(rights)}\n")
 
 
+def probe_temp_access(root: Path, sid: int, desktop: str) -> None:
+    image = root / "image" / "diagnostic"
+    diagnostic = AppContainerTerminal(sid, str(root / "read"),
+        application=str(image / "python.exe"), arguments=("-I", "-S", "-B",
+            str(image / "probe_appcontainer_temp.py"), str(root)),
+        private_temp=str(root / "app-temp"), desktop=desktop)
+    try:
+        output = bytearray()
+        deadline = time.monotonic() + 10
+        exit_code = None
+        while time.monotonic() < deadline:
+            output.extend(diagnostic.read())
+            if len(output) > 4096:
+                break
+            exit_code = diagnostic.poll()
+            if exit_code is not None:
+                output.extend(diagnostic.read())
+                break
+            time.sleep(0.02)
+        markers = re.findall(rb"H371_TEMP_[A-Z_]+=-?\d+", output)
+        with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
+            receipt.write(" ".join(marker.decode("ascii") for marker in markers[:8]) +
+                          f" TEMP_DIAGNOSTIC_EXIT={exit_code}\n")
+    finally:
+        diagnostic.close()
+
+
 def main() -> int:
     if len(sys.argv) != 2 or not worker.service_sid_verified():
         return 2
@@ -226,6 +253,11 @@ def main() -> int:
             stage = "launch"
             child_path = str(root / "image" / "H371ReadFixture.exe")
             desktop = ServiceReaderDesktop(sid.value)
+            try:
+                probe_temp_access(root, sid.value, desktop.path)
+            except TerminalDenied as error:
+                with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
+                    receipt.write(f"H371_TEMP_PROBE_STAGE={error.stage} WINERROR={error.winerror}\n")
             proc = AppContainerTerminal(
                 sid.value, str(root / "read"), application=child_path,
                 arguments=(str(root), str(port)),
