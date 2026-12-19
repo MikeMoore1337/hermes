@@ -232,8 +232,13 @@ handler runs the existing bounded MCP stdio reader as the fixed,
 zero-capability `HermesCommanderNativeRead` AppContainer. It receives
 only JSON-RPC requests through inherited pipes. The broker fails closed
 before an authenticated welcome if the isolated reader cannot initialize.
-The file process verifies its actual package SID, root read and mutation
+The file process verifies its actual package SID, base service user SID,
+Session 0 token, root read and mutation
 rights, and denial of the protected device file without opening its data.
+The trusted broker proves the DOS and normalized NT volume names of the
+approved roots and scratch on the same live handles. The isolated reader
+uses the corresponding full normalized NT device path to preserve physical
+volume identity when Windows denies DOS volume-name queries to AppContainers.
 Session 0 startup uses a separate noninteractive desktop within the verified
 service-owned logon window station. Only that station receives the exact
 package SID and low mandatory label for the child lifetime. The broker's

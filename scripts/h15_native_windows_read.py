@@ -62,6 +62,7 @@ OPEN_EXISTING = 3
 FILE_SHARE_READ = 0x1
 FILE_SHARE_WRITE = 0x2
 FILE_SHARE_DELETE = 0x4
+_isolated_volume_map: dict[str, str] | None = None
 
 
 class NativeReadRefused(Exception):
@@ -212,12 +213,69 @@ def _metadata(api, h):
     return info
 
 
-def _final_path(api, h):
+def _handle_name(api, h, flags: int) -> str:
     buf = ctypes.create_unicode_buffer(32768)
-    n = api.GetFinalPathNameByHandleW(h, buf, len(buf), 0)
+    n = api.GetFinalPathNameByHandleW(h, buf, len(buf), flags)
     if n == 0 or n >= len(buf):
         raise NativeReadRefused("final_path_unavailable")
-    return canonical_windows_path(buf.value)
+    return buf.value
+
+
+def prepare_isolated_volume_map(paths: list[str]) -> str:
+    """The trusted broker proves DOS and NT names on the same live handles."""
+    api = _winapi()
+    volumes = {}
+    for path in paths:
+        expected = ntpath.normcase(ntpath.normpath(path))
+        drive, tail = ntpath.splitdrive(expected)
+        if not re.fullmatch(r"[a-z]:", drive) or not tail.startswith("\\"):
+            raise NativeReadRefused("volume_path_denied")
+        handle = _opened(api, path, content=False)
+        try:
+            if not _metadata(api, handle).dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY:
+                raise NativeReadRefused("volume_path_denied")
+            if canonical_windows_path(_handle_name(api, handle, 0)) != expected:
+                raise NativeReadRefused("volume_path_denied")
+            name = ntpath.normcase(_handle_name(api, handle, 2))
+            match = re.fullmatch(r"(\\device\\harddiskvolume[0-9]+)(\\.*)", name)
+            if not match or match[2] != tail:
+                raise NativeReadRefused("volume_path_denied")
+            if drive in volumes and volumes[drive] != match[1]:
+                raise NativeReadRefused("volume_path_denied")
+            volumes[drive] = match[1]
+        finally:
+            api.CloseHandle(handle)
+    if not volumes or len(set(volumes.values())) != len(volumes):
+        raise NativeReadRefused("volume_path_denied")
+    return json.dumps(volumes, sort_keys=True, separators=(",", ":"))
+
+
+def configure_isolated_volume_map(raw: str, paths: list[str]) -> None:
+    """Called only in the verified, service-bound AppContainer child."""
+    global _isolated_volume_map
+    if _isolated_volume_map is not None or not isinstance(raw, str) or not 1 <= len(raw) <= 512:
+        raise NativeReadRefused("volume_path_denied")
+    expected = {ntpath.splitdrive(ntpath.normcase(path))[0] for path in paths}
+    volumes = json.loads(raw)
+    if (type(volumes) is not dict or set(volumes) != expected or not volumes
+        or any(type(value) is not str or not re.fullmatch(r"\\device\\harddiskvolume[0-9]+", value)
+               for value in volumes.values()) or len(set(volumes.values())) != len(volumes)
+        or raw != json.dumps(volumes, sort_keys=True, separators=(",", ":"))):
+        raise NativeReadRefused("volume_path_denied")
+    _isolated_volume_map = volumes
+
+
+def _final_path(api, h):
+    if _isolated_volume_map is None:
+        return canonical_windows_path(_handle_name(api, h, 0))
+    # Mount Manager is inaccessible in an AppContainer. The full normalized
+    # NT name includes the volume identity; only a broker-verified mapping
+    # may convert it to the existing DOS-path contract.
+    name = ntpath.normcase(_handle_name(api, h, 2))
+    for drive, device in _isolated_volume_map.items():
+        if name.startswith(device + "\\"):
+            return drive + name[len(device):]
+    raise NativeReadRefused("volume_path_denied")
 
 
 def _read_file_handle(api, handle, *, initial_size: int) -> bytes:

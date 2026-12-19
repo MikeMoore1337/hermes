@@ -317,6 +317,9 @@ class Win32KernelIdentityNegative(unittest.TestCase):
             self.assertEqual(error.exception.stage, "service_token")
             apis.assert_not_called()
 
+    def test_owner_token_cannot_act_as_isolated_native_reader(self):
+        self.assertFalse(worker.read_pipe.verified_read_token())
+
     def test_reader_pipe_closes_process_before_restoring_station(self):
         calls = Mock()
         reader = worker.read_pipe.NativeReadPipe(calls.process, calls.desktop)
@@ -342,6 +345,25 @@ class Win32KernelIdentityNegative(unittest.TestCase):
             self.assertTrue(read_pipe.verified_frozen_scratch(root))
             self.assertFalse(read_pipe.verified_frozen_scratch(root))
         self.assertEqual([item.args[0] for item in api.CloseHandle.call_args_list], [11, 12, 21, 22])
+
+    def test_isolated_normalized_volume_mapping_rejects_cross_volume(self):
+        native = worker.read_pipe.native
+        root = r"C:\fixture"
+        api = Mock()
+        with (patch.object(native, "_isolated_volume_map", None),
+              patch.object(native, "_winapi", return_value=api),
+              patch.object(native, "_opened", return_value=11),
+              patch.object(native, "_metadata", return_value=Mock(
+                  dwFileAttributes=native.FILE_ATTRIBUTE_DIRECTORY)),
+              patch.object(native, "_handle_name", side_effect=[r"\\?\C:\fixture",
+                  r"\Device\HarddiskVolume4\fixture", r"\Device\HarddiskVolume4\fixture\a.txt",
+                  r"\Device\HarddiskVolume5\fixture\a.txt"]) as names):
+            raw = native.prepare_isolated_volume_map([root])
+            native.configure_isolated_volume_map(raw, [root])
+            self.assertEqual(native._final_path(api, 12), r"c:\fixture\a.txt")
+            with self.assertRaises(native.NativeReadRefused):
+                native._final_path(api, 13)
+            self.assertEqual([item.args[2] for item in names.call_args_list], [0, 2, 2, 2])
 
     def test_disposable_runner_is_not_the_owner_service_identity(self):
         # The actual GitHub-hosted Windows user is NOT the target

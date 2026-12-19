@@ -23,6 +23,12 @@ def main():
         stage = "token"
         if not pipe.verified_read_token():
             return 2
+        pipe.native.READ_ROOTS.clear()
+        pipe.native.READ_ROOTS["hermes"] = str(root / "read")
+        pipe.STATE = str(root / "receipt" / "synthetic-envelope.bin")
+        stage = "volume_map"
+        if not pipe.configure_reader_volumes(str(root / "app-temp")):
+            return 14
         stage = "scratch"
         if not pipe.verified_frozen_scratch(str(root / "app-temp")):
             extraction = getattr(sys, "_MEIPASS", None)
@@ -54,9 +60,6 @@ def main():
         if not pipe.verified_reader_desktop():
             return 7
         stage = "roots"
-        pipe.native.READ_ROOTS.clear()
-        pipe.native.READ_ROOTS["hermes"] = str(root / "read")
-        pipe.STATE = str(root / "receipt" / "synthetic-envelope.bin")
         if not pipe.verified_read_roots():
             return 3
         stage = "outside"

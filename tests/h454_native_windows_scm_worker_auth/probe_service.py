@@ -250,8 +250,10 @@ def main() -> int:
             except TerminalDenied as error:
                 with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
                     receipt.write(f"H371_HEADLESS_STARTUP_STAGE={error.stage} WINERROR={error.winerror}\n")
-            stage = "launch"
+            stage = "volume_map"
             child_path = str(root / "image" / "H371ReadFixture.exe")
+            volumes = pipe.native.prepare_isolated_volume_map([str(root / "read"), str(root / "app-temp")])
+            stage = "launch"
             desktop = ServiceReaderDesktop(sid.value)
             try:
                 probe_temp_access(root, sid.value, desktop.path)
@@ -261,7 +263,7 @@ def main() -> int:
             proc = AppContainerTerminal(
                 sid.value, str(root / "read"), application=child_path,
                 arguments=(str(root), str(port)),
-                private_temp=str(root / "app-temp"), desktop=desktop.path)
+                private_temp=str(root / "app-temp"), desktop=desktop.path, native_volumes=volumes)
             captured = FixtureProcess(proc)
             channel = pipe.NativeReadPipe(captured, desktop)
             desktop = None  # The channel owns the station restoration now.

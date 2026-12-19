@@ -15,6 +15,8 @@ from scripts import h15_native_windows_mcp_stdio as mcp
 from scripts import h15_native_windows_read as native
 
 PROFILE = "HermesCommanderNativeRead"
+# Deterministic service SID for HermesCommanderNative (sc.exe showsid).
+SERVICE_SID = "S-1-5-80-1101030671-1908016352-2170030450-2803514658-4041339218"
 SCRATCH = r"C:\ProgramData\HermesCommanderNativeReadTemp"
 STATE = r"C:\ProgramData\HermesCommanderNative\device.json"
 MAX_RESPONSE = 512 * 1024
@@ -90,6 +92,27 @@ def verified_read_token() -> bool:
                                            ctypes.sizeof(is_container), ctypes.byref(size))
             or is_container.value != 1):
             return False
+        # A package moniker is deterministic across users. Require the exact
+        # service base identity and noninteractive SCM session as well.
+        session = wintypes.DWORD()
+        if (not advapi.GetTokenInformation(token, 12, ctypes.byref(session),
+                                           ctypes.sizeof(session), ctypes.byref(size))
+            or session.value != 0):
+            return False
+        user = ctypes.create_string_buffer(1024)
+        if not advapi.GetTokenInformation(token, 1, user, len(user), ctypes.byref(size)):
+            return False
+        actual_user = ctypes.cast(user, ctypes.POINTER(ctypes.c_void_p)).contents.value
+        service = ctypes.c_void_p()
+        advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+        kernel.LocalFree.argtypes = [ctypes.c_void_p]
+        try:
+            if (not actual_user or not advapi.ConvertStringSidToSidW(SERVICE_SID, ctypes.byref(service))
+                or not advapi.EqualSid(actual_user, service)):
+                return False
+        finally:
+            if service.value:
+                kernel.LocalFree(service)
         sid = _profile_sid()
         advapi.GetTokenInformation(token, 31, None, 0, ctypes.byref(size))
         if not ctypes.sizeof(ctypes.c_void_p) <= size.value <= 65536:
@@ -174,6 +197,17 @@ def verified_frozen_scratch(expected: str) -> bool:
                 api.CloseHandle(handle)
 
 
+def configure_reader_volumes(scratch: str) -> bool:
+    if not verified_read_token():
+        return False
+    try:
+        native.configure_isolated_volume_map(os.environ.get("HERMES_NATIVE_VOLUMES", ""),
+                                              [*native.READ_ROOTS.values(), scratch])
+        return True
+    except Exception:
+        return False
+
+
 class NativeReadPipe:
     """Bounded MCP request/response transport. No relay state enters the pipe."""
 
@@ -190,11 +224,12 @@ class NativeReadPipe:
         desktop = None
         try:
             executable = str(Path(sys.executable))
+            volumes = native.prepare_isolated_volume_map([*native.READ_ROOTS.values(), SCRATCH])
             desktop = ServiceReaderDesktop(sid.value)
             process = AppContainerTerminal(
                 sid.value, str(Path(executable).parent), application=executable,
                 arguments=("--isolated-read-stdio",), private_temp=SCRATCH,
-                desktop=desktop.path)
+                desktop=desktop.path, native_volumes=volumes)
             return cls(process, desktop)
         except Exception:
             if desktop is not None:
