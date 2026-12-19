@@ -10,7 +10,7 @@ import sys
 import time
 
 from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, MAX_WRITE, _apis
-from device_fabric.windows_native_service_desktop import ServiceReaderDesktop, verified_reader_desktop
+from device_fabric.windows_native_service_desktop import DesktopDenied, ServiceReaderDesktop, verified_reader_desktop
 from scripts import h15_native_windows_mcp_stdio as mcp
 from scripts import h15_native_windows_read as native
 
@@ -236,7 +236,10 @@ class NativeReadPipe:
                 exit_code = self._process.poll()
             except Exception:
                 exit_code = None
-            self.close()
+            try:
+                self.close()
+            except DesktopDenied as cleanup:
+                raise DesktopDenied(f"pipe_{stage}_child_{exit_code}_{cleanup.stage}", cleanup.winerror) from None
             raise NativeReadPipeDenied(stage=stage, exit_code=exit_code) from None
 
     def close(self):

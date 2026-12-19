@@ -22,9 +22,10 @@ STATION_RIGHTS = 0x20327
 
 
 class DesktopDenied(ValueError):
-    def __init__(self, stage: str):
+    def __init__(self, stage: str, winerror=None):
         super().__init__("native_service_desktop_denied")
         self.stage = stage
+        self.winerror = winerror
 
 
 def verified_reader_desktop() -> bool:
@@ -104,9 +105,10 @@ class ServiceReaderDesktop:
                 new_label = self._acl(changed, sacl=True)
                 # Mark before the call so even a partial failure is restored.
                 self.changed = True
-                if self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, DACL | LABEL,
-                        None, None, new_dacl, new_label) != 0:
-                    raise DesktopDenied(stage)
+                result = self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, DACL | LABEL,
+                        None, None, new_dacl, new_label)
+                if result != 0:
+                    raise DesktopDenied(stage, result)
             finally:
                 self.kernel.LocalFree(changed)
             stage = "private_desktop"
@@ -132,8 +134,9 @@ class ServiceReaderDesktop:
         except Exception as error:
             try:
                 self.close()
-            except DesktopDenied:
-                raise
+            except DesktopDenied as cleanup:
+                original_stage = error.stage if isinstance(error, DesktopDenied) else stage
+                raise DesktopDenied(f"{original_stage}_{cleanup.stage}", cleanup.winerror) from None
             if isinstance(error, DesktopDenied):
                 raise
             raise DesktopDenied(stage) from None
@@ -235,30 +238,42 @@ class ServiceReaderDesktop:
         return acl
 
     def close(self):
-        failed = False
+        failures = []
         if self.desktop:
-            failed = not self.user.CloseDesktop(self.desktop)
+            if not self.user.CloseDesktop(self.desktop):
+                failures.append(("desktop_close", ctypes.get_last_error()))
             self.desktop = None
         if self.station:
             if self.changed:
-                failed |= self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, DACL | LABEL,
-                    None, None, self.original_dacl, self.original_label) != 0
+                dacl_result = self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, DACL,
+                    None, None, self.original_dacl, None)
+                label_result = self.advapi.SetSecurityInfo(self.station, WINDOW_OBJECT, LABEL,
+                    None, None, None, self.original_label)
+                if dacl_result != 0:
+                    failures.append(("restore_dacl", dacl_result))
+                if label_result != 0:
+                    failures.append(("restore_label", label_result))
                 restored = ctypes.c_void_p()
                 try:
-                    failed |= self.advapi.GetSecurityInfo(self.station, WINDOW_OBJECT, DACL | LABEL,
-                        None, None, None, None, ctypes.byref(restored)) != 0
+                    result = self.advapi.GetSecurityInfo(self.station, WINDOW_OBJECT, DACL | LABEL,
+                        None, None, None, None, ctypes.byref(restored))
+                    if result != 0:
+                        failures.append(("restore_query", result))
                     if restored.value:
-                        failed |= self._sddl(restored, DACL | LABEL) != self._sddl(self.original, DACL | LABEL)
+                        if self._sddl(restored, DACL | LABEL) != self._sddl(self.original, DACL | LABEL):
+                            failures.append(("restore_compare", None))
                 except DesktopDenied:
-                    failed = True
+                    failures.append(("restore_descriptor", None))
                 finally:
                     if restored.value:
                         self.kernel.LocalFree(restored)
                 self.changed = False
-            failed |= not self.user.CloseWindowStation(self.station)
+            if not self.user.CloseWindowStation(self.station):
+                failures.append(("station_close", ctypes.get_last_error()))
             self.station = None
         if self.original.value:
             self.kernel.LocalFree(self.original)
             self.original = ctypes.c_void_p()
-        if failed:
-            raise DesktopDenied("station_restore")
+        if failures:
+            stage = "_".join(item[0] for item in failures)
+            raise DesktopDenied(stage, failures[0][1])

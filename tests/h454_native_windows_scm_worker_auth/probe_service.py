@@ -257,7 +257,7 @@ def main() -> int:
         return 10
     except DesktopDenied as error:
         (root / "receipt" / "fixture-stage.txt").write_text(
-            f"DESKTOP_STAGE={error.stage}", encoding="ascii")
+            f"DESKTOP_STAGE={error.stage} WINERROR={error.winerror}", encoding="ascii")
         return 13
     except pipe.NativeReadPipeDenied as error:
         child_stage = root / "app-temp" / "child-stage.txt"
