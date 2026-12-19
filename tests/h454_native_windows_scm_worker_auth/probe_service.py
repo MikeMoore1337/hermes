@@ -2,7 +2,6 @@
 import hashlib
 import base64
 import ctypes
-from ctypes import wintypes
 import io
 import json
 import socket
@@ -50,130 +49,6 @@ class FixtureProcess:
             if re.search(pattern, lower):
                 markers.append(marker)
         return "|".join(markers[:8])
-
-
-def probe_interpreter_startup(root: Path, sid: int) -> None:
-    """Differentiate DLL initialization from toolcache ACL trouble in SCM."""
-    code = ('print("PYTHON_BOOT", flush=True); '
-            'import _ctypes; print("CTYPES_OK", flush=True); '
-            'import ctypes; ctypes.WinDLL("user32"); print("USER32_OK", flush=True)')
-    diagnostic = AppContainerTerminal(
-        sid, str(root / "read"),
-        application=str(root / "image" / "diagnostic" / "python.exe"),
-        arguments=("-I", "-S", "-B", "-c", code),
-        private_temp=str(root / "app-temp"))
-    try:
-        output = bytearray()
-        deadline = time.monotonic() + 10
-        exit_code = None
-        while time.monotonic() < deadline:
-            output.extend(diagnostic.read())
-            if len(output) > 4096:
-                break
-            exit_code = diagnostic.poll()
-            if exit_code is not None:
-                output.extend(diagnostic.read())
-                break
-            time.sleep(0.02)
-        markers = [marker for marker in (b"PYTHON_BOOT", b"CTYPES_OK", b"USER32_OK")
-                   if marker in output.splitlines()]
-        note = " ".join(marker.decode("ascii") for marker in markers)
-        with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
-            receipt.write(f"H371_HEADLESS_STARTUP={note} EXIT={exit_code}\n")
-    finally:
-        diagnostic.close()
-
-
-def probe_service_window_station(root: Path) -> None:
-    """Observe whether the restricted service can manage its own UI objects."""
-    user = ctypes.WinDLL("user32", use_last_error=True)
-    kernel, advapi = pipe._apis()
-    kernel.GetCurrentProcess.restype = wintypes.HANDLE
-    user.GetProcessWindowStation.restype = wintypes.HANDLE
-    user.GetUserObjectInformationW.argtypes = [
-        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD)]
-    user.OpenWindowStationW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD]
-    user.OpenWindowStationW.restype = wintypes.HANDLE
-    user.CloseWindowStation.argtypes = [wintypes.HANDLE]
-    station = user.GetProcessWindowStation()
-    name = ctypes.create_unicode_buffer(256)
-    returned = wintypes.DWORD()
-    if not station or not user.GetUserObjectInformationW(
-            station, 2, name, ctypes.sizeof(name), ctypes.byref(returned)):
-        raise ValueError("window_station_query")
-    token = wintypes.HANDLE()
-    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, ctypes.byref(token)):
-        raise ValueError("window_station_token")
-    service_owned = False
-    try:
-        statistics = ctypes.create_string_buffer(128)
-        if not advapi.GetTokenInformation(token, 10, statistics, len(statistics), ctypes.byref(returned)):
-            raise ValueError("window_station_logon")
-        # TOKEN_STATISTICS starts with TokenId, then AuthenticationId (LUID).
-        low, high = struct.unpack_from("<II", statistics.raw, 8)
-        service_logon_station = name.value.casefold() == f"service-0x{high:x}-{low:x}$"
-        readable = user.OpenWindowStationW(name.value, False, 0x20000)
-        if readable:
-            owner, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
-            advapi.GetSecurityInfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.DWORD,
-                ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_void_p,
-                ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-            advapi.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-            kernel.LocalFree.argtypes = [ctypes.c_void_p]
-            try:
-                current = ctypes.create_string_buffer(1024)
-                if (advapi.GetSecurityInfo(readable, 7, 1, ctypes.byref(owner), None, None,
-                                           None, ctypes.byref(descriptor)) == 0
-                    and owner.value and advapi.GetTokenInformation(
-                        token, 1, current, len(current), ctypes.byref(returned))):
-                    service_owned = bool(advapi.EqualSid(owner, ctypes.cast(
-                        current, ctypes.POINTER(ctypes.c_void_p)).contents))
-            finally:
-                if descriptor.value:
-                    kernel.LocalFree(descriptor)
-                user.CloseWindowStation(readable)
-    finally:
-        kernel.CloseHandle(token)
-    # Query the actual access mask only on the service's associated station.
-    # No DACL, label, session or desktop is changed by this diagnostic.
-    rights = []
-    for label, mask in (("read_control", 0x20000), ("write_dacl", 0x40000),
-                        ("write_owner", 0x80000), ("create_desktop", 0x8)):
-        handle = user.OpenWindowStationW(name.value, False, mask)
-        rights.append(f"{label}={int(bool(handle))}")
-        if handle:
-            user.CloseWindowStation(handle)
-    with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
-        receipt.write(f"H371_SERVICE_LOGON_WINSTATION={int(service_logon_station)} "
-                      f"service_owned={int(service_owned)} {' '.join(rights)}\n")
-
-
-def probe_temp_access(root: Path, sid: int, desktop: str) -> None:
-    image = root / "image" / "diagnostic"
-    diagnostic = AppContainerTerminal(sid, str(root / "read"),
-        application=str(image / "python.exe"), arguments=("-I", "-S", "-B",
-            str(image / "probe_appcontainer_temp.py"), str(root)),
-        private_temp=str(root / "app-temp"), desktop=desktop)
-    try:
-        output = bytearray()
-        deadline = time.monotonic() + 10
-        exit_code = None
-        while time.monotonic() < deadline:
-            output.extend(diagnostic.read())
-            if len(output) > 4096:
-                break
-            exit_code = diagnostic.poll()
-            if exit_code is not None:
-                output.extend(diagnostic.read())
-                break
-            time.sleep(0.02)
-        markers = re.findall(rb"H371_TEMP_[A-Z_]+=-?\d+", output)
-        with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
-            receipt.write(" ".join(marker.decode("ascii") for marker in markers[:8]) +
-                          f" TEMP_DIAGNOSTIC_EXIT={exit_code}\n")
-    finally:
-        diagnostic.close()
 
 
 def main() -> int:
@@ -239,27 +114,11 @@ def main() -> int:
             with socket.create_connection(("127.0.0.1", port), timeout=3):
                 control, _ = listener.accept()
                 control.close()
-            # This diagnostic cannot satisfy the actual frozen READ gate.
-            try:
-                probe_service_window_station(root)
-            except Exception as error:
-                with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
-                    receipt.write(f"H371_WINSTATION_PROBE_ERROR={type(error).__name__}\n")
-            try:
-                probe_interpreter_startup(root, sid.value)
-            except TerminalDenied as error:
-                with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
-                    receipt.write(f"H371_HEADLESS_STARTUP_STAGE={error.stage} WINERROR={error.winerror}\n")
             stage = "volume_map"
             child_path = str(root / "image" / "H371ReadFixture.exe")
             volumes = pipe.native.prepare_isolated_volume_map([str(root / "read"), str(root / "app-temp")])
             stage = "launch"
             desktop = ServiceReaderDesktop(sid.value)
-            try:
-                probe_temp_access(root, sid.value, desktop.path)
-            except TerminalDenied as error:
-                with (root / "receipt" / "diagnostic.txt").open("a", encoding="ascii") as receipt:
-                    receipt.write(f"H371_TEMP_PROBE_STAGE={error.stage} WINERROR={error.winerror}\n")
             proc = AppContainerTerminal(
                 sid.value, str(root / "read"), application=child_path,
                 arguments=(str(root), str(port)),
@@ -300,6 +159,22 @@ def main() -> int:
                     "project": "hermes", "relative": r"linked\sample.txt"}}})
             if denied.get("result", {}).get("isError") is not True:
                 return 16
+            stage = "stat"
+            stat = channel.handle({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {"name": "native_file_stat", "arguments": {
+                    "project": "hermes", "relative": "sample.txt"}}})
+            metadata = json.loads(stat["result"]["content"][0]["text"])
+            if (metadata.get("status") != "ok" or metadata.get("kind") != "file"
+                or metadata.get("size_bytes") != len(b"public fixture")):
+                return 17
+            stage = "paged_search"
+            found = channel.handle({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": {"name": "native_file_search", "arguments": {"project": "hermes",
+                    "query": "sample", "mode": "names", "relative_root": "", "cursor": ""}}})
+            searched = json.loads(found["result"]["content"][0]["text"])
+            if (searched.get("status") != "ok" or searched.get("next_cursor") != ""
+                or searched.get("matches") != [{"path": "sample.txt", "kind": "file"}]):
+                return 18
             with socket.create_connection(("127.0.0.1", port), timeout=3):
                 control, _ = listener.accept()
                 control.close()

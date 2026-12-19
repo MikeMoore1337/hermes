@@ -194,20 +194,6 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $root 'image/H371ReadFixture.exe'))) {
               throw 'H371_FIXTURE_FROZEN_BUILD_DENIED'
             }
-            # Compare the same AppContainer token with a console interpreter
-            # that has no direct USER32 import. Copy only the interpreter and
-            # standard library, never grant access to the runner toolcache.
-            $pythonBase = Split-Path -Parent $python
-            $diagnostic = Join-Path $root 'image/diagnostic'
-            New-Item -ItemType Directory -Path $diagnostic, (Join-Path $diagnostic 'Lib') | Out-Null
-            Get-ChildItem -LiteralPath $pythonBase -File | Where-Object {
-              $_.Name -eq 'python.exe' -or $_.Extension -eq '.dll'
-            } | Copy-Item -Destination $diagnostic
-            Copy-Item -LiteralPath (Join-Path $pythonBase 'DLLs') -Destination $diagnostic -Recurse
-            Get-ChildItem -LiteralPath (Join-Path $pythonBase 'Lib') | Where-Object {
-              $_.Name -notin @('site-packages', 'test', '__pycache__')
-            } | Copy-Item -Destination (Join-Path $diagnostic 'Lib') -Recurse
-            Copy-Item -LiteralPath 'tests/h454_native_windows_scm_worker_auth/probe_appcontainer_temp.py' -Destination $diagnostic
             [IO.File]::WriteAllBytes((Join-Path $root 'read/sample.txt'), [Text.Encoding]::ASCII.GetBytes('public fixture'))
             [IO.File]::WriteAllBytes((Join-Path $root 'read/.env'), [Text.Encoding]::ASCII.GetBytes('synthetic protected fixture'))
             New-Item -ItemType Directory -Path (Join-Path $root 'read/.git') | Out-Null
@@ -286,8 +272,6 @@ jobs:
                 -not $pipePassed -or -not (Test-Path -LiteralPath (Join-Path $root 'receipt/synthetic-envelope.bin'))) {
               $stage = Join-Path $root 'receipt/fixture-stage.txt'
               if(Test-Path -LiteralPath $stage) { Get-Content -LiteralPath $stage }
-              $diagnosticResult = Join-Path $root 'receipt/diagnostic.txt'
-              if(Test-Path -LiteralPath $diagnosticResult) { Get-Content -LiteralPath $diagnosticResult }
               throw "H371_FIXTURE_FAILED_STATE=$($actual.State)_CODE=$($actual.ExitCode)_SPECIFIC=$($actual.ServiceSpecificExitCode)"
             }
             $env:H371_SYNTHETIC_ENVELOPE = Join-Path $root 'receipt/synthetic-envelope.bin'
