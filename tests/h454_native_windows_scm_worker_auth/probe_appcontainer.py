@@ -2,18 +2,29 @@
 from pathlib import Path
 import socket
 import sys
+import re
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         return 2
     root = Path(sys.argv[1])
+    if not root.name.startswith("HermesH371Fixture-") or not root.is_dir():
+        return 2
     stage = "import"
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        if not getattr(sys, "frozen", False):
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from device_fabric import windows_native_read_pipe as pipe
+        if len(sys.argv) == 4:
+            if not re.fullmatch(r"HermesH371Synthetic[a-f0-9]{32}", sys.argv[3]):
+                return 2
+            pipe.PROFILE = sys.argv[3]
         stage = "token"
         if not pipe.verified_read_token():
             return 2
+        stage = "scratch"
+        if not pipe.verified_frozen_scratch(str(root / "app-temp")):
+            return 6
         stage = "roots"
         pipe.native.READ_ROOTS.clear()
         pipe.native.READ_ROOTS["hermes"] = str(root / "read")

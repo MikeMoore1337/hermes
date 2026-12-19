@@ -34,6 +34,7 @@ from device_fabric.native_brc_enrollment import Paired
 from device_fabric import windows_native_dpapi as dpapi
 from device_fabric import native_private_tls as private_tls
 from device_fabric import windows_native_read_pipe as read_pipe
+from device_fabric.personal_replay import PersonalReplay
 from device_fabric.windows_native_reenrollment import (
     PrivateWindowsSession, parse_local_session, run_once as read_session,
     SCHEMA, RELAY, MAX_BEARER_LIFETIME_SECONDS,
@@ -45,6 +46,7 @@ MANIFEST = STATE / "manifest.json"
 CONFIG = STATE / "device.json"
 CA = STATE / "ca.crt"
 CA_PIN = STATE / "ca.sha256"
+REPLAY = STATE / "Replay"
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
 MAX_MANIFEST = 8192
@@ -283,6 +285,14 @@ def provision_stdio(expected_release: str, source, sink, *,
         raise Win32WorkerDenied("native_win32_worker_denied") from None
 
 
+def prepare_local_runtime_state() -> None:
+    """Create only the approved package profile and private replay journal."""
+    if not service_sid_verified():
+        raise Win32WorkerDenied("native_win32_worker_denied")
+    read_pipe.prepare_profile()
+    PersonalReplay(REPLAY, create=True)
+
+
 def _private_file(path: Path, limit: int) -> bytes:
     """Read exact fixed local state, never paths chosen by remote requests.
 
@@ -360,7 +370,9 @@ def run_trusted_once(
             raise Win32WorkerDenied("native_win32_worker_denied")
         if sid_gate() is not True:
             raise Win32WorkerDenied("native_win32_worker_denied")
+        replay = None
         if connector is None:
+            replay = PersonalReplay(REPLAY)
             # Use only the independently protected CA and exact existing
             # loopback relay. No public DNS, ambient proxy or public fallback.
             ca = source_reader(CA, private_tls.CA_MAX_BYTES)
@@ -413,6 +425,9 @@ def run_trusted_once(
             options["bounded_reconnect"] = True
         if local_session_factory is not None:
             options["local_session_factory"] = local_session_factory
+        if replay is not None:
+            options["claim_call"] = replay.claim
+            options["bounded_reconnect"] = True
         return read_session(candidate, **options)
     except Exception:
         raise Win32WorkerDenied("native_win32_worker_denied") from None
@@ -429,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     actual_args = sys.argv[1:] if argv is None else argv
     if actual_args == ["--isolated-read-stdio"]:
         # This branch accepts no bearer, manifest, executable or root input.
-        if not read_pipe.verified_read_roots():
+        if not read_pipe.verified_frozen_scratch(read_pipe.SCRATCH) or not read_pipe.verified_read_roots():
             return 2
         return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
     parser = _SafeParser(
@@ -441,11 +456,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--release-sha", required=True)
     try:
         opts = parser.parse_args(argv)
-        if not opts.service_supervised:
+        if not opts.service_supervised or not read_pipe.verified_frozen_scratch(str(STATE / "Temp")):
             raise Win32WorkerDenied("native_win32_worker_denied")
         if opts.provision_stdio:
             provision_stdio(opts.release_sha, sys.stdin.buffer, sys.stdout.buffer,
-                            profile_prepare=read_pipe.prepare_profile)
+                            profile_prepare=prepare_local_runtime_state)
             return 0
         options = {}
         if opts.service_supervised:

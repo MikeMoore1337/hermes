@@ -101,6 +101,22 @@ class NoHostWorkerSecurity(unittest.TestCase):
         self.transport.assert_not_called()
         session.close.assert_called_once()
 
+    def test_real_transport_denies_missing_replay_or_mismatched_ca_before_dpapi(self):
+        factory = Mock()
+        with patch.object(worker, "PersonalReplay", side_effect=ValueError()):
+            with self.assertRaises(worker.Win32WorkerDenied):
+                self.call(connector=None, owner_status=None, local_session_factory=factory)
+        self.unseal.assert_not_called()
+        self.source.side_effect = lambda path, limit: {
+            worker.MANIFEST: self.manifest, worker.CONFIG: self.config,
+            worker.CA: b"synthetic ca", worker.CA_PIN: b"0" * 64,
+        }[path]
+        with patch.object(worker, "PersonalReplay", return_value=Mock()):
+            with self.assertRaises(worker.Win32WorkerDenied):
+                self.call(connector=None, owner_status=None, local_session_factory=factory)
+        self.unseal.assert_not_called()
+        factory.assert_not_called()
+
     def test_missing_real_os_sid_refuses_without_reading_file_or_network(self):
         with patch.object(worker, "read_session") as session:
             with self.assertRaises(worker.Win32WorkerDenied):

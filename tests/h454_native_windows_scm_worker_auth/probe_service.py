@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts import h454_native_win32_worker as worker
 from device_fabric import windows_native_read_pipe as pipe
 from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, TerminalDenied
+from device_fabric.personal_replay import PersonalReplay
 from tests.test_h454_windows_native_reenrollment import BEARER, DEVICE, RELEASE, manifest
 
 
@@ -77,6 +78,11 @@ def main() -> int:
             return 5
         with (root / "receipt" / "synthetic-envelope.bin").open("xb") as stream:
             stream.write(candidate.sealed_bearer)
+        replay_dir = root / "receipt" / "replay"
+        replay_dir.mkdir()
+        replay = PersonalReplay(replay_dir, create=True)
+        if not replay.claim("synthetic-service-call") or PersonalReplay(replay_dir).claim("synthetic-service-call"):
+            return 12
         # Create a disposable package profile as the actual service account.
         # The admin runner separately attaches RX and scratch ACLs to its SID.
         stage = "profile"
@@ -97,10 +103,10 @@ def main() -> int:
                 control, _ = listener.accept()
                 control.close()
             stage = "launch"
-            child_path = str(Path(__file__).with_name("probe_appcontainer.py").resolve())
+            child_path = str(root / "image" / "H371ReadFixture.exe")
             proc = AppContainerTerminal(
-                sid.value, str(root / "read"), application=sys.executable,
-                arguments=("-B", child_path, str(root), str(port)),
+                sid.value, str(root / "read"), application=child_path,
+                arguments=(str(root), str(port)),
                 private_temp=str(root / "app-temp"))
             captured = FixtureProcess(proc)
             channel = pipe.NativeReadPipe(captured)

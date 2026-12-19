@@ -137,11 +137,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $name = 'HermesCommanderNative'
-          $root = Join-Path $env:RUNNER_TEMP 'h371-native-service-probe'
+          $root = Join-Path $env:ProgramData "HermesH371Fixture-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $build = Join-Path $env:RUNNER_TEMP 'h371-frozen-reader-fixture'
           $exe = (Resolve-Path 'tests/h454_native_windows_scm_worker_auth/bin/Release/net10.0-windows/HermesNativeWorkerReceiptTests.exe').Path
           $python = (Get-Command python.exe).Source
           $probe = (Resolve-Path 'tests/h454_native_windows_scm_worker_auth/probe_service.py').Path
-          if ((Test-Path -LiteralPath $root) -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) {
+          if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $build) -or
+              (Get-Service -Name $name -ErrorAction SilentlyContinue)) {
             throw 'H371_FIXTURE_COLLISION'
           }
           $created = $false
@@ -178,8 +180,18 @@ jobs:
           }
           '@
             $package = '*' + [H371PackageSid]::Read()
-            foreach ($leaf in @('read', 'outside', 'receipt', 'app-temp')) {
+            foreach ($leaf in @('read', 'outside', 'receipt', 'app-temp', 'image')) {
               New-Item -ItemType Directory -Path (Join-Path $root $leaf) -Force | Out-Null
+            }
+            # Use the same frozen Python bootloader as production. The
+            # package SID receives RX only on the synthetic binary, not
+            # the Python installation, repository or other runner files.
+            python -m pip install --disable-pip-version-check --no-cache-dir --no-input 'pyinstaller==6.22.3'
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGER_DENIED' }
+            New-Item -ItemType Directory -Path (Join-Path $build 'work'), (Join-Path $build 'spec') -Force | Out-Null
+            python -m PyInstaller --onefile --clean --noconfirm --console --paths $env:GITHUB_WORKSPACE --distpath (Join-Path $root 'image') --workpath (Join-Path $build 'work') --specpath (Join-Path $build 'spec') --name H371ReadFixture tests/h454_native_windows_scm_worker_auth/probe_appcontainer.py
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $root 'image/H371ReadFixture.exe'))) {
+              throw 'H371_FIXTURE_FROZEN_BUILD_DENIED'
             }
             [IO.File]::WriteAllBytes((Join-Path $root 'read/sample.txt'), [Text.Encoding]::ASCII.GetBytes('public fixture'))
             [IO.File]::WriteAllBytes((Join-Path $root 'read/.env'), [Text.Encoding]::ASCII.GetBytes('synthetic protected fixture'))
@@ -193,7 +205,8 @@ jobs:
               @{ Path=(Join-Path $root 'read'); Grant="${service}:(OI)(CI)(RX)" },
               @{ Path=(Join-Path $root 'outside'); Grant=$null },
               @{ Path=(Join-Path $root 'receipt'); Grant="${service}:(OI)(CI)(M)" },
-              @{ Path=(Join-Path $root 'app-temp'); Grant="${service}:(OI)(CI)(M)" }
+              @{ Path=(Join-Path $root 'app-temp'); Grant="${service}:(OI)(CI)(M)" },
+              @{ Path=(Join-Path $root 'image'); Grant="${service}:(OI)(CI)(RX)" }
             )) {
               & icacls.exe $entry.Path /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-18:(OI)(CI)(F)' | Out-Null
               if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_ACL_DENIED' }
@@ -205,7 +218,8 @@ jobs:
             foreach ($entry in @(
               @{ Path=$root; Grant="${package}:(RX)" },
               @{ Path=(Join-Path $root 'read'); Grant="${package}:(OI)(CI)(RX)" },
-              @{ Path=(Join-Path $root 'app-temp'); Grant="${package}:(OI)(CI)(M)" }
+              @{ Path=(Join-Path $root 'app-temp'); Grant="${package}:(OI)(CI)(M)" },
+              @{ Path=(Join-Path $root 'image'); Grant="${package}:(OI)(CI)(RX)" }
             )) {
               & icacls.exe $entry.Path /grant:r $entry.Grant | Out-Null
               if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_ACL_DENIED' }
@@ -218,22 +232,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PROTECTED_FILE_ACL_DENIED' }
             & icacls.exe (Join-Path $root 'app-temp') /setintegritylevel '(OI)(CI)L' | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_INTEGRITY_DENIED' }
-            # Read/execute on the minimal source modules and installed Python
-            # is required only on the fresh hosted runner. No owner paths.
-            foreach ($path in @($env:GITHUB_WORKSPACE, (Join-Path $env:GITHUB_WORKSPACE 'tests'))) {
-              & icacls.exe $path /grant:r "${package}:(RX)" | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SOURCE_TRAVERSE_DENIED' }
-            }
-            foreach ($path in @(
-              (Split-Path -Parent $python),
-              (Join-Path $env:GITHUB_WORKSPACE 'device_fabric'),
-              (Join-Path $env:GITHUB_WORKSPACE 'scripts'),
-              (Join-Path $env:GITHUB_WORKSPACE 'control_center'),
-              (Split-Path -Parent $probe)
-            )) {
-              & icacls.exe $path /grant:r "${package}:(OI)(CI)(RX)" /T /Q | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_EXEC_DENIED' }
-            }
             & sc.exe config $name start= demand | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_DEMAND_DENIED' }
             $PSNativeCommandUseErrorActionPreference = $false
@@ -301,4 +299,5 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_CLEANUP_DENIED' }
             }
             if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+            if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
           }

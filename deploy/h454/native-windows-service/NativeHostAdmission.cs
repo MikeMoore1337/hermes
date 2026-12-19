@@ -360,6 +360,12 @@ internal static class NativeHostAdmission
             DirectorySecurity sec = FileSystemAclExtensions.GetAccessControl(
                 temp, AccessControlSections.Access | AccessControlSections.Owner);
             if (!WritableWorkerTempDaclForIdentity(sec, ExpectedSid())) return false;
+            DirectoryInfo replayDir = new(Path.Combine(basePath, "Replay"));
+            replayDir.Refresh();
+            if (!replayDir.Exists || (replayDir.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                !WritableWorkerTempDaclForIdentity(FileSystemAclExtensions.GetAccessControl(
+                    replayDir, AccessControlSections.Access | AccessControlSections.Owner), ExpectedSid()))
+                return false;
             DirectoryInfo readTemp = new(Path.Combine(Environment.GetFolderPath(
                 Environment.SpecialFolder.CommonApplicationData), "HermesCommanderNativeReadTemp"));
             readTemp.Refresh();

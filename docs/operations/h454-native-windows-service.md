@@ -240,7 +240,11 @@ identity, read/execute grants on the pinned binaries, a distinct
 administrator-owned low-integrity `C:\ProgramData\HermesCommanderNativeReadTemp`
 scratch directory writable by the service and package, and package RX
 only on approved source objects. Do not grant the package access to the
-private service state or Temp. Establish safe ACLs for protected
+private service state or Temp. Provision a separate protected
+`C:\ProgramData\HermesCommanderNative\Replay` directory writable only
+by the service and administrators. A bounded SQLite journal reserves
+each request before dispatch and refuses the same request after process
+restart. The AppContainer has no access to the journal. Establish safe ACLs for protected
 descendants and newly created files; broad inherited package access on
 the whole workspace would invalidate this boundary. The fresh hosted
 Windows fixture tests the package on a disposable directory and synthetic
@@ -270,7 +274,8 @@ interactive Windows terminal. It verifies the pipe's actual SCM PID and
 binary hash, uses identification-only SQOS, accepts the already paired
 credential through non-echoed input, and exclusively writes only the
 encrypted service-bound result. The service creates the fixed package
-profile once; existing or interrupted profile/config state is a HOLD.
+profile and durable replay journal once; existing or interrupted
+profile/config/replay state is a HOLD.
 The service never receives an administrative impersonation token and
 does not open a public provisioning endpoint.
 

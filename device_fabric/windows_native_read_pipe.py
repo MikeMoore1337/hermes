@@ -144,6 +144,23 @@ def verified_read_roots() -> bool:
         return False
 
 
+def verified_frozen_scratch(expected: str) -> bool:
+    """Prove the frozen interpreter actually extracted under its fixed scratch."""
+    try:
+        if not getattr(sys, "frozen", False) or type(getattr(sys, "_MEIPASS", None)) is not str:
+            return False
+        root = Path(expected)
+        extraction = Path(sys._MEIPASS)
+        if not root.is_absolute() or not extraction.is_absolute():
+            return False
+        if extraction.resolve(strict=True).parent != root.resolve(strict=True):
+            return False
+        return all(not (path.lstat().st_file_attributes & native.FILE_ATTRIBUTE_REPARSE_POINT)
+                   for path in (root, extraction))
+    except Exception:
+        return False
+
+
 class NativeReadPipe:
     """Bounded MCP request/response transport. No relay state enters the pipe."""
 
