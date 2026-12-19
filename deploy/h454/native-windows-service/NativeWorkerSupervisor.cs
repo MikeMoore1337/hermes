@@ -238,6 +238,7 @@ internal static class NativeWorkerSupervisor
                 "HermesCommanderNative", "Temp");
             settings.Environment["TEMP"] = privateTemp;
             settings.Environment["TMP"] = privateTemp;
+            settings.Environment["HERMES_NATIVE_TMP"] = privateTemp;
             settings.Environment["PYTHONNOUSERSITE"] = "1";
             settings.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
 

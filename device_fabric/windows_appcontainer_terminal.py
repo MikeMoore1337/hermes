@@ -238,7 +238,8 @@ class AppContainerTerminal:
                 stage = "profile_environment"
                 values = {name: values[name] for name in ("SYSTEMROOT", "WINDIR") if name in values}
                 values.update(LOCALAPPDATA=_appcontainer_local_data(appcontainer_sid),
-                              TEMP=private_temp, TMP=private_temp)
+                              TEMP=private_temp, TMP=private_temp,
+                              HERMES_NATIVE_TMP=private_temp)
             environment = ctypes.create_unicode_buffer("\0".join(
                 name + "=" + values[name] for name in sorted(values, key=str.casefold)) + "\0\0")
             # CREATE_SUSPENDED ensures the shell cannot run before assignment

@@ -190,7 +190,7 @@ jobs:
             python -m pip install --disable-pip-version-check --no-cache-dir --no-input 'pyinstaller==6.22.3'
             if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGER_DENIED' }
             New-Item -ItemType Directory -Path (Join-Path $build 'work'), (Join-Path $build 'spec') -Force | Out-Null
-            python -m PyInstaller --onefile --clean --noconfirm --console --paths $env:GITHUB_WORKSPACE --distpath (Join-Path $root 'image') --workpath (Join-Path $build 'work') --specpath (Join-Path $build 'spec') --name H371ReadFixture tests/h454_native_windows_scm_worker_auth/probe_appcontainer.py
+            python -m PyInstaller --onefile --clean --noconfirm --console --runtime-tmpdir '%HERMES_NATIVE_TMP%' --paths $env:GITHUB_WORKSPACE --distpath (Join-Path $root 'image') --workpath (Join-Path $build 'work') --specpath (Join-Path $build 'spec') --name H371ReadFixture tests/h454_native_windows_scm_worker_auth/probe_appcontainer.py
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $root 'image/H371ReadFixture.exe'))) {
               throw 'H371_FIXTURE_FROZEN_BUILD_DENIED'
             }

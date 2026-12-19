@@ -34,6 +34,9 @@ def main():
     crt.free.argtypes = [ctypes.c_void_p]
     actual = ctypes.create_unicode_buffer(2048)
     result("PATH_MATCH", int(bool(kernel.GetTempPathW(len(actual), actual)) and Path(actual.value) == scratch))
+    result("ENV_MATCH", int(os.environ.get("HERMES_NATIVE_TMP") == str(scratch)))
+    os.environ["TMP"] = str(scratch)
+    result("RESET_PATH_MATCH", int(bool(kernel.GetTempPathW(len(actual), actual)) and Path(actual.value) == scratch))
     try:
         (scratch / "probe-standard").mkdir()
         (scratch / "probe-standard").rmdir()

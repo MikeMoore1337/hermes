@@ -246,7 +246,11 @@ identity, read/execute grants on the pinned binaries, a distinct
 administrator-owned low-integrity `C:\ProgramData\HermesCommanderNativeReadTemp`
 scratch directory writable by the service and package, and package RX
 only on approved source objects. Do not grant the package access to the
-private service state or Temp. Provision a separate protected
+private service state or Temp. The pinned Windows bootloader uses the
+private `HERMES_NATIVE_TMP` variable set by each trusted launcher because
+Windows redirects the standard TMP/TEMP variables when entering an
+AppContainer. The extracted runtime must resolve under its own fixed scratch
+before it processes requests. Provision a separate protected
 `C:\ProgramData\HermesCommanderNative\Replay` directory writable only
 by the service and administrators. A bounded SQLite journal reserves
 each request before dispatch and refuses the same request after process
