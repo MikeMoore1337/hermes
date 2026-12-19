@@ -41,17 +41,44 @@ def verified_reader_desktop() -> bool:
         user.OpenDesktopW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         user.OpenDesktopW.restype = wintypes.HANDLE
         user.CloseDesktop.argtypes = [wintypes.HANDLE]
+        user.GetProcessWindowStation.restype = wintypes.HANDLE
+        user.OpenWindowStationW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD]
+        user.OpenWindowStationW.restype = wintypes.HANDLE
+        user.CloseWindowStation.argtypes = [wintypes.HANDLE]
         name, returned = ctypes.create_unicode_buffer(256), wintypes.DWORD()
         current = user.GetThreadDesktop(kernel.GetCurrentThreadId())
         if (not current or not user.GetUserObjectInformationW(current, 2, name,
                 ctypes.sizeof(name), ctypes.byref(returned))
             or not re.fullmatch(r"HermesNativeRead-[0-9a-f]{32}", name.value)):
             return False
-        default = user.OpenDesktopW("Default", 0, False, 0x1)  # DESKTOP_READOBJECTS
-        if default:
-            user.CloseDesktop(default)
+        # Check each right independently; a combined request could deny
+        # while still permitting one of its constituent dangerous rights.
+        for mask in (0x1, 0x8, 0x80, 0x40000, 0x80000):
+            default = user.OpenDesktopW("Default", 0, False, mask)
+            if default:
+                user.CloseDesktop(default)
+                return False
+            if ctypes.get_last_error() != 5:
+                return False
+        for mask in (0x40000, 0x80000):
+            own = user.OpenDesktopW(name.value, 0, False, mask)
+            if own:
+                user.CloseDesktop(own)
+                return False
+            if ctypes.get_last_error() != 5:
+                return False
+        station = user.GetProcessWindowStation()
+        if not station or not user.GetUserObjectInformationW(station, 2, name,
+                ctypes.sizeof(name), ctypes.byref(returned)):
             return False
-        return ctypes.get_last_error() == 5
+        for mask in (0x8, 0x40000, 0x80000):
+            opened = user.OpenWindowStationW(name.value, False, mask)
+            if opened:
+                user.CloseWindowStation(opened)
+                return False
+            if ctypes.get_last_error() != 5:
+                return False
+        return True
     except Exception:
         return False
 
@@ -99,7 +126,12 @@ class ServiceReaderDesktop:
             # Preserve the existing DACL and append only the exact package.
             # The mandatory label is needed for low-integrity USER32 startup.
             stage = "station_acl"
-            changed = self._descriptor(dacl + f"(A;;0x{STATION_RIGHTS:x};;;{package})S:(ML;;NW;;;LW)")
+            # Owner Rights suppresses implicit WRITE_DAC for a token whose
+            # base user also owns this station. Existing explicit service
+            # rights are retained; the package receives no ACL/owner rights.
+            owner_rights = "" if re.search(r";;;(?:OW|S-1-3-4)\)", dacl) else "(A;;RC;;;OW)"
+            changed = self._descriptor(dacl + owner_rights +
+                f"(A;;0x{STATION_RIGHTS:x};;;{package})S:(ML;;NW;;;LW)")
             try:
                 new_dacl = self._acl(changed, sacl=False)
                 new_label = self._acl(changed, sacl=True)
@@ -114,7 +146,7 @@ class ServiceReaderDesktop:
             stage = "private_desktop"
             name = "HermesNativeRead-" + uuid.uuid4().hex
             descriptor = self._descriptor(
-                f"O:{service_sid}D:P(A;;0xF01FF;;;{service_sid})"
+                f"O:{service_sid}D:P(A;;0xF01FF;;;{service_sid})(A;;RC;;;OW)"
                 f"(A;;0x201FF;;;{package})S:(ML;;NW;;;LW)")
             try:
                 original_desktop = self.user.GetThreadDesktop(self.kernel.GetCurrentThreadId())

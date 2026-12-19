@@ -147,6 +147,8 @@ def verified_read_roots() -> bool:
 
 def verified_frozen_scratch(expected: str) -> bool:
     """Prove the frozen interpreter actually extracted under its fixed scratch."""
+    api = None
+    handles = []
     try:
         if not getattr(sys, "frozen", False) or type(getattr(sys, "_MEIPASS", None)) is not str:
             return False
@@ -154,12 +156,22 @@ def verified_frozen_scratch(expected: str) -> bool:
         extraction = Path(sys._MEIPASS)
         if not root.is_absolute() or not extraction.is_absolute():
             return False
-        if extraction.resolve(strict=True).parent != root.resolve(strict=True):
-            return False
-        return all(not (path.lstat().st_file_attributes & native.FILE_ATTRIBUTE_REPARSE_POINT)
-                   for path in (root, extraction))
+        api = native._winapi()
+        canonical = []
+        for path in (root, extraction):
+            handle = native._opened(api, str(path), content=False)
+            handles.append(handle)
+            if not native._metadata(api, handle).dwFileAttributes & native.FILE_ATTRIBUTE_DIRECTORY:
+                return False
+            canonical.append(native._final_path(api, handle))
+        return (canonical[0] == os.path.normcase(os.path.normpath(expected))
+                and os.path.dirname(canonical[1]) == canonical[0])
     except Exception:
         return False
+    finally:
+        if api is not None:
+            for handle in handles:
+                api.CloseHandle(handle)
 
 
 class NativeReadPipe:

@@ -238,7 +238,8 @@ Session 0 startup uses a separate noninteractive desktop within the verified
 service-owned logon window station. Only that station receives the exact
 package SID and low mandatory label for the child lifetime. The broker's
 default desktop ACL is preserved, and the child must be denied access to
-that desktop. The broker restores and compares the original station DACL
+that desktop, changes to desktop/station security, and creation of additional
+desktops. The broker restores and compares the original station DACL
 and label when the reader job closes. Interactive stations are ineligible.
 
 An approved installation needs the AppContainer profile in the service

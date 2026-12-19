@@ -24,6 +24,25 @@ def main():
             return 2
         stage = "scratch"
         if not pipe.verified_frozen_scratch(str(root / "app-temp")):
+            extraction = getattr(sys, "_MEIPASS", None)
+            if type(extraction) is str:
+                scratch = root / "app-temp"
+                api = pipe.native._winapi()
+                notes = [f"LEXICAL_PARENT={int(Path(extraction).parent == scratch)}"]
+                for label, path in (("ROOT", scratch), ("EXTRACTION", Path(extraction))):
+                    handle = None
+                    try:
+                        handle = pipe.native._opened(api, str(path), content=False)
+                        pipe.native._metadata(api, handle)
+                        final = pipe.native._final_path(api, handle)
+                        expected = scratch if label == "ROOT" else Path(extraction)
+                        notes.append(f"{label}_FINAL={int(Path(final) == expected)}")
+                    except pipe.native.NativeReadRefused as error:
+                        notes.append(f"{label}_FAIL={error}")
+                    finally:
+                        if handle is not None:
+                            api.CloseHandle(handle)
+                (scratch / "child-stage.txt").write_text("FIXTURE_SCRATCH " + " ".join(notes), encoding="ascii")
             return 6
         stage = "desktop"
         if not pipe.verified_reader_desktop():

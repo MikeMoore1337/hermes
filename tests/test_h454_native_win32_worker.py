@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+from pathlib import Path
 import struct
 import sys
 import time
@@ -321,6 +323,25 @@ class Win32KernelIdentityNegative(unittest.TestCase):
         reader.close()
         self.assertEqual([call[0] for call in calls.mock_calls],
                          ["process.terminate_confirmed", "process.close", "desktop.close"])
+
+    def test_frozen_scratch_requires_canonical_child_directory_handles(self):
+        root = str(Path.cwd() / "synthetic-scratch")
+        child = str(Path(root) / "_MEIfixture")
+        read_pipe = worker.read_pipe
+        api = Mock()
+        def normalize(path):
+            return os.path.normcase(os.path.normpath(path))
+        with (patch.object(read_pipe.sys, "frozen", True, create=True),
+              patch.object(read_pipe.sys, "_MEIPASS", child, create=True),
+              patch.object(read_pipe.native, "_winapi", return_value=api),
+              patch.object(read_pipe.native, "_opened", side_effect=[11, 12, 21, 22]),
+              patch.object(read_pipe.native, "_metadata", return_value=Mock(
+                  dwFileAttributes=read_pipe.native.FILE_ATTRIBUTE_DIRECTORY)),
+              patch.object(read_pipe.native, "_final_path", side_effect=[normalize(root), normalize(child),
+                  normalize(root), normalize(str(Path(root).parent / "outside"))])):
+            self.assertTrue(read_pipe.verified_frozen_scratch(root))
+            self.assertFalse(read_pipe.verified_frozen_scratch(root))
+        self.assertEqual([item.args[0] for item in api.CloseHandle.call_args_list], [11, 12, 21, 22])
 
     def test_disposable_runner_is_not_the_owner_service_identity(self):
         # The actual GitHub-hosted Windows user is NOT the target
