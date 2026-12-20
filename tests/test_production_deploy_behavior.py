@@ -597,7 +597,7 @@ if "unittest" in sys.argv:
         full = calls[3]
         for flag in ("DynamicUser=no", "User=65534", "Group=65534",
                      "RestrictSUIDSGID=no", "CapabilityBoundingSet=", "PrivateTmp=no",
-                     "RuntimeMaxSec=540"):
+                     "RuntimeMaxSec=840"):
             self.assertIn(flag, full)
         self.assertFalse(any(x.startswith("CacheDirectory") for x in full))
         home = Path(next(x.removeprefix("HOME=") for x in full if x.startswith("HOME=")))
