@@ -299,7 +299,7 @@ isolated_python() {
   local -a python_args=("$@")
   if [[ "${1:-}" == "--full-unit-suite" ]]; then
     shift
-    runtime_max_sec=540
+    runtime_max_sec=840
     [[ "$(id -u nobody 2>/dev/null)" == 65534 &&
        "$(id -g nobody 2>/dev/null)" == 65534 ]] ||
       die "non-root unit-test identity unavailable"
@@ -355,7 +355,7 @@ isolated_python scripts/check_markdown_links.py || die "markdown links failed"
 # The 2-vCPU production host reached its 240s deadline on 2026-11-01
 # (3215 tests), then its 360s deadline on 2026-11-06 (3674 tests,
 # release run 42272349433). The suite remains mandatory and isolated.
-# Use a bounded 540s suite-only budget, preserving all other safeguards.
+# Use a bounded 840s suite-only budget, preserving all other safeguards.
 # On failure, print only allowlisted unittest summary lines: the arbitrary
 # fixture stdout/HTTP payload stays in the root-only on-host test log.
 # Bound the persistent output file written by the foreground systemd-run client.
