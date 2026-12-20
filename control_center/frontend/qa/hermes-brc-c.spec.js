@@ -22,6 +22,34 @@ async function setup(page,packet=snapshot()){
  }));
  await page.goto("/hermes-brc");
 }
+for(const width of [320,390,1440]){
+ test("native device presence contributes to the total without attesting OS rights "+width,async({page},testInfo)=>{
+  await page.setViewportSize({width,height:844});
+  await page.emulateMedia({reducedMotion:"reduce"});
+  const packet=snapshot();
+  packet.native_devices=[
+   {name:"H454 Windows native read-only",status:"online",last_seen_age_seconds:1,configured_access:"read_only"},
+   {name:"H15 Windows native read-only",status:"paused",last_seen_age_seconds:3,configured_access:"read_only"}
+  ];
+  await setup(page,packet);
+  await expect(page.locator("#brc-device-count")).toHaveText("4/5");
+  await expect(page.locator("#brc-devices li")).toHaveCount(5);
+  const online=page.locator("#brc-devices li").filter({hasText:"H454 Windows native read-only"});
+  const paused=page.locator("#brc-devices li").filter({hasText:"H15 Windows native read-only"});
+  const access=page.locator(".oc-access-list");
+  await expect(online).toContainText("Профиль: только чтение · права ОС не проверены");
+  await expect(online).toContainText("ОНЛАЙН");
+  await expect(paused).toContainText("ПРИОСТАНОВЛЕНО");
+  await expect(paused).toContainText("Профиль: только чтение · права ОС не проверены");
+  await expect(access).toContainText("Права не проверены");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width+1);
+  for(const [name,target] of [["online",online],["paused",paused],["access",access]]){
+   await expect(target).toBeVisible();
+   await target.evaluate(e=>e.scrollIntoView({block:"center"}));
+   await page.screenshot({path:testInfo.outputPath(`fork-evidence-${width}-native-${name}.png`),animations:"disabled"});
+  }
+ });
+}
 test("Stage 2B displays the agent version and read-only personal settings and operations",async({page})=>{
  await page.setViewportSize({width:320,height:844});
  const packet=snapshot(),name="H454 Windows personal Commander";

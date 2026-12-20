@@ -91,6 +91,7 @@ export function sanitizedLiveObservation(
   const ids = new Set<string>();
   const byName = new Map<string, typeof rows[number]>();
   const personalDevices:NonNullable<ReturnType<typeof personalDeviceObservation>>[] = [];
+  const nativeDevices: {name:string,status:string,last_seen_age_seconds:number,configured_access:'read_only'}[] = [];
   for (const row of rows) {
     if (!DEVICE_ID.test(row.device_id) || names.has(row.name) || ids.has(row.device_id) ||
         row.user_id !== userId || (row.paused !== 0 && row.paused !== 1)) {
@@ -106,6 +107,13 @@ export function sanitizedLiveObservation(
         // These paired read-only devices must never enter the observed sandbox or personal projections.
         if (row.name !== readOnly.name || row.platform !== readOnly.platform || !readOnly.id.test(row.device_id))
           throw Error('invalid_native_identity');
+        const connected=live.get(row.device_id);
+        if (connected && (connected.name!==readOnly.name || connected.platform!==readOnly.platform))
+          throw Error('forged_native_hello');
+        const last=connected?.lastSeen ?? row.last_seen ?? 0;
+        const age=Math.min(86400,Math.max(0,Math.floor((now-last)/1000)));
+        const status=row.paused ? 'paused' : !connected ? 'offline' : age>300 ? 'stale' : 'online';
+        nativeDevices.push({name:readOnly.name,status,last_seen_age_seconds:age,configured_access:'read_only'});
       } else if (!SANDBOXES.includes(row.name as typeof SANDBOXES[number]) || row.platform !== 'linux/docker') {
         throw Error('unapproved_device');
       }
@@ -144,7 +152,9 @@ export function sanitizedLiveObservation(
   return { schema: legacy ? 1 : 2, source: legacy ? 'hermes_brc_mcp' : 'hermes_brc_fork',
     observed_at: new Date(now).toISOString(), status: state,
     execution_verified: false, native_host_access: legacy ? false : 'not_verified', onboarding_enabled: false,
-    devices, workspaces, ...(personalDevices.length ? {personal_devices:personalDevices} : {}) };
+    devices, workspaces, ...(personalDevices.length ? {personal_devices:personalDevices} : {}),
+    ...(nativeDevices.length ? {native_devices:NATIVE_READ_ONLY.flatMap(profile=>
+      nativeDevices.filter(device=>device.name===profile.name))} : {}) };
 }
 
 /** Atomic replacement in the already present, relay-owned /state bind mount. */

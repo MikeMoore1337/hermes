@@ -30,6 +30,8 @@ const projectName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const branchName=/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const personalNames=new Set(["H454 Windows personal Commander","H454 Hermes VPS personal Commander",
  "H454 YFC VPS personal Commander"]);
+const nativeNames=new Set(["H15 Windows native read-only","H454 Windows native read-only",
+ "H454 Hermes VPS native read-only","H454 YFC VPS native read-only"]);
 const personalFields=["name","status","last_seen_age_seconds","agent_version","worker_settings_observed_at_ms",
  "settings","operations"];
 const observationFields=["schema","source","observed_at","status","execution_verified","native_host_access",
@@ -85,6 +87,18 @@ function personalDevices(records,observed,age){
  }
  return true;
 }
+function nativeDevices(records,age,primary){
+ if(!Array.isArray(records)||!integer(records.length,1,nativeNames.size)||!Array.isArray(primary))return false;
+ const names=new Set(primary.map(device=>device?.name));
+ for(const d of records){
+  if(!exact(d,["name","status","last_seen_age_seconds","configured_access"])||
+     !nativeNames.has(d.name)||names.has(d.name)||!states.has(d.status)||
+     !integer(d.last_seen_age_seconds,0,86400)||(d.status==="online"&&d.last_seen_age_seconds+age>300)||
+     d.configured_access!=="read_only")return false;
+  names.add(d.name);
+ }
+ return true;
+}
 function forkDevices(records,status){
  if(!Array.isArray(records)||records.length>64)return false;
  const names=new Set();
@@ -121,10 +135,12 @@ function parseForkObservation(value,now){
 export function parseBrcObservation(value,now=Date.now()){
  if(!value||typeof value!=="object")return null;
  const withPersonal=Object.hasOwn(value,"personal_devices");
- if(!exact(value,withPersonal?[...observationFields,"personal_devices"]:observationFields)||
+ const withNative=Object.hasOwn(value,"native_devices");
+ if(!exact(value,[...observationFields,...(withPersonal?["personal_devices"]:[]),...(withNative?["native_devices"]:[])])||
     value.execution_verified!==false||value.onboarding_enabled!==false||typeof value.observed_at!=="string")return null;
  const observed=Date.parse(value.observed_at),age=Math.max(0,now-observed)/1000;
  if(withPersonal&&!personalDevices(value.personal_devices,observed,age))return null;
+ if(withNative&&!nativeDevices(value.native_devices,age,value.devices))return null;
  if(value.schema===2)return parseForkObservation(value,now);
  if(value.schema!==1||value.source!=="hermes_brc_mcp"||
     !["online","partial","unavailable"].includes(value.status)||

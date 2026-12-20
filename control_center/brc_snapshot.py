@@ -41,6 +41,8 @@ PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 PERSONAL_NAMES = frozenset(("H454 Windows personal Commander", "H454 Hermes VPS personal Commander",
                             "H454 YFC VPS personal Commander"))
+NATIVE_NAMES = frozenset((NATIVE_READER_NAME, "H454 Windows native read-only",
+                          "H454 Hermes VPS native read-only", "H454 YFC VPS native read-only"))
 VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[a-zA-Z0-9.]{1,24})?")
 TOOL = re.compile(r"[a-z][a-z0-9_]{0,63}")
 SETTING_BOUNDS = {
@@ -124,6 +126,22 @@ def _validate_personal_devices(records: object, observed_ms: int, age_seconds: f
                 or (operation["tool"] is not None and (not isinstance(operation["tool"], str)
                     or not TOOL.fullmatch(operation["tool"])))):
                 _reject("invalid_snapshot_personal_operations")
+
+
+def _validate_native_devices(records: object, age_seconds: float) -> set[str]:
+    if not isinstance(records, list) or not 1 <= len(records) <= len(NATIVE_NAMES):
+        _reject("invalid_snapshot_native_devices")
+    names = set()
+    for device in records:
+        if (type(device) is not dict or set(device) != {"name", "status", "last_seen_age_seconds", "configured_access"}
+            or type(device["name"]) is not str or device["name"] not in NATIVE_NAMES or device["name"] in names
+            or device["status"] not in ("online", "offline", "paused", "stale")
+            or not _integer(device["last_seen_age_seconds"], 0, 86400)
+            or (device["status"] == "online" and device["last_seen_age_seconds"] + age_seconds > 300)
+            or device["configured_access"] != "read_only"):
+            _reject("invalid_snapshot_native_device")
+        names.add(device["name"])
+    return names
 
 
 def _validate_fork_snapshot(value: dict, age_seconds: float) -> dict:
@@ -299,6 +317,8 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
               "native_host_access", "onboarding_enabled", "devices", "workspaces"}
     if isinstance(value, dict) and "personal_devices" in value:
         fields.add("personal_devices")
+    if isinstance(value, dict) and "native_devices" in value:
+        fields.add("native_devices")
     if (not isinstance(value, dict) or set(value) != fields
         or type(value["schema"]) is not int
         or (value["schema"], value["source"]) not in ((SCHEMA, SOURCE), (2, "hermes_brc_fork"))
@@ -321,6 +341,12 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
         _reject("snapshot_stale_or_future")
     if "personal_devices" in value:
         _validate_personal_devices(value["personal_devices"], round(when.timestamp() * 1000), max(0, delta))
+    if "native_devices" in value:
+        native_names = _validate_native_devices(value["native_devices"], max(0, delta))
+        if not isinstance(value["devices"], list) or any(
+                isinstance(device, dict) and isinstance(device.get("name"), str)
+                and device["name"] in native_names for device in value["devices"]):
+            _reject("invalid_snapshot_native_projection")
     if value["schema"] == 2:
         return _validate_fork_snapshot(value, max(0, delta))
     records = value["devices"]

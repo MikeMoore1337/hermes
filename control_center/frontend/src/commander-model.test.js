@@ -37,6 +37,17 @@ test("only valid sanitized, fresh owner-scoped observation is rendered",()=>{
  const data=clean();
  assert.deepEqual(parseBrcObservation(data),data);
 });
+test("native presence reports configured read-only access without claiming OS rights",()=>{
+ const value=clean();
+ const native={name:"H454 Windows native read-only",status:"online",last_seen_age_seconds:1,configured_access:"read_only"};
+ value.native_devices=[native];
+ assert.deepEqual(parseBrcObservation(value),value);
+ for(const mutate of [
+  v=>v.native_devices[0].deviceId="private",v=>v.native_devices[0].configured_access="read_write",
+  v=>v.native_devices[0].name="unknown",v=>v.native_devices[0].last_seen_age_seconds=301,
+  v=>v.native_devices.push({...native}),v=>v.devices[0].name=native.name,
+ ]){const forged=clone(value);mutate(forged);assert.equal(parseBrcObservation(forged),null);}
+});
 test("forged permissions, device list and malformed data are denied",()=>{
  for(const mutate of [
   v=>v.schema=2,v=>v.source="desktop_commander_remote_mcp",
