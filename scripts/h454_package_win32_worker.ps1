@@ -31,7 +31,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_WORKER_BUILD_HOLD_DEPENDENCY' }
     python -c "import PyInstaller, websockets; assert PyInstaller.__version__ == '6.22.3' and websockets.__version__ == '17.2'"
     if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_WORKER_BUILD_HOLD_DEPENDENCY_VERSION' }
-    python -m PyInstaller --onefile --clean --noconfirm --console --paths $env:GITHUB_WORKSPACE --hidden-import websockets.sync.client --distpath $dest --workpath $interim --specpath $spec --name HermesCommanderNativeWorker scripts/h454_native_win32_worker.py
+    # Windows rewrites TMP/TEMP when starting an AppContainer. A private,
+    # locally supplied variable survives that rewrite and the pinned bootloader
+    # resolves it inside the child before creating its extraction directory.
+    python -m PyInstaller --onefile --clean --noconfirm --console --runtime-tmpdir '%HERMES_NATIVE_TMP%' --paths $env:GITHUB_WORKSPACE --hidden-import websockets.sync.client --distpath $dest --workpath $interim --specpath $spec --name HermesCommanderNativeWorker scripts/h454_native_win32_worker.py
     if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_WORKER_BUILD_HOLD_PYINSTALLER' }
     $binary = Join-Path $dest 'HermesCommanderNativeWorker.exe'
     if (-not (Test-Path -LiteralPath $binary -PathType Leaf) -or
@@ -40,9 +43,14 @@ try {
     }
     # Hosted runner is NOT NT SERVICE\HermesCommanderNative: refuse before
     # touching any original project, owner BRC relay or DPAPI state.
-    $run = Start-Process -FilePath $binary -ArgumentList @(
-        '--run-once', '--release-sha', $ExpectedSha
-    ) -Wait -PassThru -NoNewWindow
+    $previousTemp = $env:HERMES_NATIVE_TMP
+    $env:HERMES_NATIVE_TMP = Join-Path $work 'smoke-temp'
+    New-Item -ItemType Directory -Path $env:HERMES_NATIVE_TMP | Out-Null
+    try {
+        $run = Start-Process -FilePath $binary -ArgumentList @(
+            '--run-once', '--release-sha', $ExpectedSha
+        ) -Wait -PassThru -NoNewWindow
+    } finally { $env:HERMES_NATIVE_TMP = $previousTemp }
     if ($run.ExitCode -ne 2) {
         throw 'H454_WIN32_WORKER_BUILD_HOLD_WRONG_SID_NOT_DENIED'
     }

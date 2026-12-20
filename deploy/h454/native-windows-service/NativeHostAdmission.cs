@@ -18,11 +18,15 @@ internal static class NativeHostAdmission
     [
         @"D:\Pet-projects\hermes",
         @"D:\Pet-projects\your-fitness-coach",
-        @"D:\Pet-projects\ai-development-toolkit",
         @"D:\Pet-projects\financial-horizon",
         @"D:\Pet-projects\second-brain-workspace\second-brain",
     ];
+    private const string ExcludedPilotRoot = @"D:\Pet-projects\ai-development-toolkit";
     private const uint FILE_READ_ATTRIBUTES = 0x00000080;
+    private const uint FILE_WRITE_EA = 0x00000010;
+    private const uint FILE_DELETE_CHILD = 0x00000040;
+    private const int ERROR_ACCESS_DENIED = 5;
+    internal const string ReadProfile = "HermesCommanderNativeRead";
     private const uint FILE_ADD_FILE = 0x00000002;
     private const uint FILE_ADD_SUBDIRECTORY = 0x00000004;
     private const uint FILE_WRITE_ATTRIBUTES = 0x00000100;
@@ -40,6 +44,84 @@ internal static class NativeHostAdmission
     private static extern SafeFileHandle OpenRoot(
         string path, uint desiredAccess, uint shareMode, IntPtr sec,
         uint creation, uint flags, IntPtr template);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool IsTokenRestricted(SafeAccessTokenHandle token);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint Low;
+        public int High;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LuidAttributes
+    {
+        public Luid Value;
+        public uint Attributes;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupPrivilegeValueW(string? system, string name, out Luid luid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token,
+        int informationClass, IntPtr data, uint capacity, out uint size);
+
+    private static bool HasOnlyTraversalPrivilege(SafeAccessTokenHandle token)
+    {
+        // TokenPrivileges=3. Reject even disabled powerful privileges:
+        // a compromised service must not be able to enable them later.
+        GetTokenInformation(token, 3, IntPtr.Zero, 0, out uint size);
+        if (size < 4 || size > 65536 ||
+            !LookupPrivilegeValueW(null, "SeChangeNotifyPrivilege", out Luid traversal))
+            return false;
+        IntPtr data = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            if (!GetTokenInformation(token, 3, data, size, out size) || size < 4) return false;
+            int count = Marshal.ReadInt32(data);
+            int stride = Marshal.SizeOf<LuidAttributes>();
+            if (count < 0 || count > (size - 4) / stride || count > 1) return false;
+            if (count == 0) return true;
+            var privilege = Marshal.PtrToStructure<LuidAttributes>(IntPtr.Add(data, 4));
+            return privilege.Value.Low == traversal.Low && privilege.Value.High == traversal.High;
+        }
+        finally { Marshal.FreeHGlobal(data); }
+    }
+
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    private static extern int DeriveAppContainerSidFromAppContainerName(
+        string name, out IntPtr sid);
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr FreeSid(IntPtr sid);
+
+    private static SecurityIdentifier? ExpectedReadSid()
+    {
+        IntPtr sid = IntPtr.Zero;
+        try
+        {
+            if (DeriveAppContainerSidFromAppContainerName(ReadProfile, out sid) != 0 ||
+                sid == IntPtr.Zero) return null;
+            return new SecurityIdentifier(sid);
+        }
+        finally { if (sid != IntPtr.Zero) FreeSid(sid); }
+    }
+
+    internal static bool HasRestrictedServiceToken()
+    {
+        try
+        {
+            if (!MatchesServiceUser()) return false;
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            return IsTokenRestricted(identity.AccessToken)
+                && HasOnlyTraversalPrivilege(identity.AccessToken)
+                && !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
+    internal static bool IsExplicitAccessDenial(bool invalidHandle, int error) =>
+        invalidHandle && error == ERROR_ACCESS_DENIED;
 
     private static SecurityIdentifier ExpectedSid()
     {
@@ -143,7 +225,7 @@ internal static class NativeHostAdmission
         catch { return null; }
     }
 
-    internal static bool PrivateStateIsConfined()
+    internal static bool PrivateStateIsConfined(bool provisioning = false)
     {
         try
         {
@@ -158,8 +240,14 @@ internal static class NativeHostAdmission
             DirectorySecurity sec = FileSystemAclExtensions.GetAccessControl(
                 state, AccessControlSections.Access | AccessControlSections.Owner);
             if (!RestrictedDacl(sec)) return false;
+            bool deviceReady = provisioning
+                ? !Directory.EnumerateFileSystemEntries(state.FullName, "device.json",
+                    SearchOption.TopDirectoryOnly).Any()
+                : IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "device.json")));
             return IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "manifest.json")))
-                && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "device.json")))
+                && deviceReady
+                && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "ca.crt")))
+                && IsOrdinaryFile(new FileInfo(Path.Combine(state.FullName, "ca.sha256")))
                 && ReleaseReceiptPath(state.FullName) is not null;
         }
         catch { return false; }
@@ -181,13 +269,14 @@ internal static class NativeHostAdmission
             uint[] writes =
             [
                 FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
-                FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER,
+                FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER,
             ];
             foreach (uint requested in writes)
             {
                 using SafeFileHandle forbiddenWrite = OpenRoot(root, requested,
                     SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING, FLAGS, IntPtr.Zero);
-                if (!forbiddenWrite.IsInvalid)
+                int error = Marshal.GetLastWin32Error();
+                if (!IsExplicitAccessDenial(forbiddenWrite.IsInvalid, error))
                     return false;
             }
             return true;
@@ -197,13 +286,30 @@ internal static class NativeHostAdmission
 
     internal static bool OriginalRootsAreKernelReadOnly()
     {
-        return MatchesServiceUser() && Roots.All(ReadWithoutWrite);
+        return HasRestrictedServiceToken() && Roots.All(ReadWithoutWrite) && ExcludedPilotRootDenied();
+    }
+
+    private static bool ExcludedPilotRootDenied()
+    {
+        // The owner approved this four-root pilot. Absence or a kernel
+        // access denial is acceptable; a newly accessible ADT root is not.
+        uint[] rights = [FILE_READ_ATTRIBUTES, 1, 0x80000000,
+            FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_WRITE_EA, FILE_DELETE_CHILD,
+            FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER];
+        foreach (uint requested in rights)
+        {
+            using SafeFileHandle handle = OpenRoot(ExcludedPilotRoot, requested,
+                SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING, FLAGS, IntPtr.Zero);
+            int error = Marshal.GetLastWin32Error();
+            if (!handle.IsInvalid || error is not (2 or 3 or ERROR_ACCESS_DENIED)) return false;
+        }
+        return true;
     }
 
     // In-memory DACL policy is separately exercised by real Windows ACL
     // APIs on disposable hosted CI before any owner-machine provisioning.
     internal static bool WritableWorkerTempDaclForIdentity(
-        DirectorySecurity sec, SecurityIdentifier serviceSid)
+        DirectorySecurity sec, SecurityIdentifier serviceSid, SecurityIdentifier? readSid = null)
     {
         try
         {
@@ -218,26 +324,37 @@ internal static class NativeHostAdmission
             if (owner != system && owner != admins) return false;
             bool serviceCanWrite = false;
             bool serviceCanRead = false;
+            bool readCanWrite = false;
+            bool readCanRead = false;
             foreach (FileSystemAccessRule rule in sec.GetAccessRules(
                 true, true, typeof(SecurityIdentifier)))
             {
                 string sid = ((SecurityIdentifier)rule.IdentityReference).Value;
                 if (rule.IsInherited || rule.AccessControlType != AccessControlType.Allow
-                    || (sid != system && sid != admins && sid != service))
+                    || (sid != system && sid != admins && sid != service && sid != readSid?.Value))
                     return false;
-                if (sid == service)
+                if (sid == service || sid == readSid?.Value)
                 {
                     if ((rule.FileSystemRights &
                         (FileSystemRights.ChangePermissions |
                          FileSystemRights.TakeOwnership)) != 0)
                         return false;
-                    if ((rule.FileSystemRights & FileSystemRights.WriteData) != 0)
-                        serviceCanWrite = true;
-                    if ((rule.FileSystemRights & FileSystemRights.ReadData) != 0)
-                        serviceCanRead = true;
+                    bool canWrite = (rule.FileSystemRights & FileSystemRights.WriteData) != 0;
+                    bool canRead = (rule.FileSystemRights & FileSystemRights.ReadData) != 0;
+                    if (sid == service)
+                    {
+                        serviceCanWrite |= canWrite;
+                        serviceCanRead |= canRead;
+                    }
+                    else
+                    {
+                        readCanWrite |= canWrite;
+                        readCanRead |= canRead;
+                    }
                 }
             }
-            return serviceCanWrite && serviceCanRead;
+            return serviceCanWrite && serviceCanRead &&
+                (readSid is null || (readCanWrite && readCanRead));
         }
         catch { return false; }
     }
@@ -259,12 +376,28 @@ internal static class NativeHostAdmission
                 return false;
             DirectorySecurity sec = FileSystemAclExtensions.GetAccessControl(
                 temp, AccessControlSections.Access | AccessControlSections.Owner);
-            return WritableWorkerTempDaclForIdentity(sec, ExpectedSid());
+            if (!WritableWorkerTempDaclForIdentity(sec, ExpectedSid())) return false;
+            DirectoryInfo replayDir = new(Path.Combine(basePath, "Replay"));
+            replayDir.Refresh();
+            if (!replayDir.Exists || (replayDir.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                !WritableWorkerTempDaclForIdentity(FileSystemAclExtensions.GetAccessControl(
+                    replayDir, AccessControlSections.Access | AccessControlSections.Owner), ExpectedSid()))
+                return false;
+            DirectoryInfo readTemp = new(Path.Combine(Environment.GetFolderPath(
+                Environment.SpecialFolder.CommonApplicationData), "HermesCommanderNativeReadTemp"));
+            readTemp.Refresh();
+            if (!readTemp.Exists || (readTemp.Attributes & FileAttributes.ReparsePoint) != 0)
+                return false;
+            var readSid = ExpectedReadSid();
+            return readSid is not null && WritableWorkerTempDaclForIdentity(
+                FileSystemAclExtensions.GetAccessControl(readTemp,
+                    AccessControlSections.Access | AccessControlSections.Owner), ExpectedSid(), readSid);
         }
         catch { return false; }
     }
 
-    internal static bool InstallDaclForIdentity(FileSystemSecurity sec, SecurityIdentifier serviceSid)
+    internal static bool InstallDaclForIdentity(FileSystemSecurity sec, SecurityIdentifier serviceSid,
+        SecurityIdentifier? readSid = null)
     {
         try
         {
@@ -274,6 +407,7 @@ internal static class NativeHostAdmission
             var owner = sec.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
             if (owner is null || (owner.Value != system && owner.Value != admins)) return false;
             bool serviceRead = false;
+            bool readerRead = false;
             FileSystemRights unsafeRights = FileSystemRights.Write | FileSystemRights.Delete |
                 FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
                 FileSystemRights.TakeOwnership;
@@ -281,14 +415,18 @@ internal static class NativeHostAdmission
             {
                 string id = ((SecurityIdentifier)rule.IdentityReference).Value;
                 if (rule.IsInherited || rule.AccessControlType != AccessControlType.Allow ||
-                    (id != system && id != admins && id != serviceSid.Value)) return false;
-                if (id == serviceSid.Value)
+                    (id != system && id != admins && id != serviceSid.Value && id != readSid?.Value)) return false;
+                if (id == serviceSid.Value || id == readSid?.Value)
                 {
                     if ((rule.FileSystemRights & unsafeRights) != 0) return false;
-                    if ((rule.FileSystemRights & FileSystemRights.ReadData) != 0) serviceRead = true;
+                    if ((rule.FileSystemRights & FileSystemRights.ReadData) != 0)
+                    {
+                        if (id == serviceSid.Value) serviceRead = true;
+                        else readerRead = true;
+                    }
                 }
             }
-            return serviceRead;
+            return serviceRead && (readSid is null || readerRead);
         }
         catch { return false; }
     }
@@ -308,8 +446,10 @@ internal static class NativeHostAdmission
             string? parent = file.DirectoryName;
             if (parent is null || !ReadWithoutWrite(parent)) return false;
             var sections = AccessControlSections.Access | AccessControlSections.Owner;
-            if (!InstallDaclForIdentity(FileSystemAclExtensions.GetAccessControl(file, sections), ExpectedSid()) ||
-                !InstallDaclForIdentity(FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(parent), sections), ExpectedSid()))
+            var reader = ExpectedReadSid();
+            if (reader is null ||
+                !InstallDaclForIdentity(FileSystemAclExtensions.GetAccessControl(file, sections), ExpectedSid(), reader) ||
+                !InstallDaclForIdentity(FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(parent), sections), ExpectedSid(), reader))
                 return false;
             using SafeFileHandle read = OpenRoot(path, FILE_READ_ATTRIBUTES,
                 SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING,
@@ -317,12 +457,13 @@ internal static class NativeHostAdmission
             if (read.IsInvalid) return false;
             foreach (uint right in new uint[]
                 { FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
-                  FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER })
+                  FILE_WRITE_EA, FILE_WRITE_ATTRIBUTES, DELETE_RIGHT, WRITE_DAC, WRITE_OWNER })
             {
                 using SafeFileHandle writable = OpenRoot(path, right,
                     SHARE_READ_WRITE_DELETE, IntPtr.Zero, OPEN_EXISTING,
                     FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
-                if (!writable.IsInvalid) return false;
+                int error = Marshal.GetLastWin32Error();
+                if (!IsExplicitAccessDenial(writable.IsInvalid, error)) return false;
             }
             return true;
         }

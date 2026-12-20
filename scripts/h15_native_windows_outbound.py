@@ -214,7 +214,8 @@ def run_session(config: Settings, connector: Callable[..., Any],
                 on_verified_welcome: Callable[[], None] | None = None,
                 continue_on_idle: bool = False,
                 claim_call: Callable[[str], bool] | None = None,
-                legacy_catalog: bool = False) -> str:
+                legacy_catalog: bool = False,
+                local_session_factory: Callable[[], Any] | None = None) -> str:
     """One authenticated outbound TLS socket, one bounded local tool session.
 
     The connector is injected for offline tests. Production uses the
@@ -227,6 +228,8 @@ def run_session(config: Settings, connector: Callable[..., Any],
         or type(config) is not Settings
         or (claim_call is not None and not callable(claim_call))
         or (claim_call is not None and not (fresh_native and continue_on_idle))
+        or (local_session_factory is not None and
+            (not callable(local_session_factory) or not fresh_native))
         or (on_verified_welcome is not None and not callable(on_verified_welcome))):
         raise NativeTransportDenied("invalid_native_profile")
     if fresh_native:
@@ -236,15 +239,20 @@ def run_session(config: Settings, connector: Callable[..., Any],
             raise NativeTransportDenied("legacy_device_id_denied")
         greeting = hello(config)
     def new_local_session() -> McpSession:
-        value = McpSession()
-        init = value.handle({
+        value = local_session_factory() if local_session_factory is not None else McpSession()
+        try:
+            init = value.handle({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
             "params": {"protocolVersion": PROTOCOL, "capabilities": {},
                        "clientInfo": {"name": "brc-readonly-adapter", "version": "1"}},
-        })
-        if not isinstance(init, dict) or "result" not in init:
-            raise NativeTransportDenied("internal_mcp_init_failed")
-        return value
+            })
+            if not isinstance(init, dict) or "result" not in init:
+                raise NativeTransportDenied("internal_mcp_init_failed")
+            return value
+        except Exception:
+            if local_session_factory is not None:
+                value.close()
+            raise NativeTransportDenied("internal_mcp_init_failed") from None
     session = new_local_session()
     seen: set[str] = seen_ids if seen_ids is not None else set()
     sent = 0
@@ -327,6 +335,8 @@ def run_session(config: Settings, connector: Callable[..., Any],
                         # READ. Keep its socket open during the same five-second
                         # bounded pause formerly used between sessions.
                         time.sleep(5)
+                        if local_session_factory is not None:
+                            session.close()
                         session = new_local_session()
                         seen.clear()
                         sent = 0
@@ -342,6 +352,9 @@ def run_session(config: Settings, connector: Callable[..., Any],
         # Any OS/library exception can contain bearer tokens, file names or
         # connection headers. Never log or return it.
         raise NativeTransportDenied("transport_failed") from None
+    finally:
+        if local_session_factory is not None:
+            session.close()
 
 
 def run_bounded_reconnect(
@@ -352,6 +365,7 @@ def run_bounded_reconnect(
     recheck: Callable[[], None] | None = None,
     claim_call: Callable[[str], bool] | None = None,
     legacy_catalog: bool = False,
+    local_session_factory: Callable[[], Any] | None = None,
 ) -> str:
     """At most five sequential *read-only* sessions, no queued call replay.
 
@@ -365,6 +379,8 @@ def run_bounded_reconnect(
         or (on_verified_welcome is not None and not callable(on_verified_welcome))
         or (fresh_native and not callable(recheck))
         or (claim_call is not None and not callable(claim_call))
+        or (local_session_factory is not None and
+            (not callable(local_session_factory) or not fresh_native))
         or {tool.get("name") for tool in TOOLS} != READONLY_NAMES or len(TOOLS) != len(READONLY_NAMES)):
         raise NativeTransportDenied("reconnect_requires_readonly_catalog")
     seen_ids: set[str] = set()
@@ -380,6 +396,8 @@ def run_bounded_reconnect(
                     options["claim_call"] = claim_call
                 if legacy_catalog:
                     options["legacy_catalog"] = True
+                if local_session_factory is not None:
+                    options["local_session_factory"] = local_session_factory
                 end = run_session(config, connector, **options)
             else:
                 end = run_session(config, connector, seen_ids=seen_ids)

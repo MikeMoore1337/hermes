@@ -8,6 +8,9 @@ on:
       - docs/operations/h454-native-windows-msi.md
       - scripts/h454_package_win32_worker.ps1
       - scripts/h454_native_win32_worker.py
+      - device_fabric/windows_native_read_pipe.py
+      - device_fabric/windows_native_service_desktop.py
+      - device_fabric/windows_appcontainer_terminal.py
       - tests/test_h454_native_windows_msi.py
       - .github/workflows/h454-native-windows-msi.yml
 

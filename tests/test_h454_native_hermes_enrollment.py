@@ -51,11 +51,14 @@ class OriginalHermesNativeEnrollmentTests(unittest.TestCase):
         native = checkout / "tests" / "fixtures" / "installed-native-release"
         pinned = checkout / "tests" / "fixtures" / "h454-native-private-tls-30db.py.txt"
         runtime = checkout / "tests" / "fixtures" / "h454-native-linux-runtime-b6e4383.py.txt"
+        preview = checkout / "tests" / "fixtures" / "h454-native-install-preview-72b1e866.py.txt"
         def read(path, **_kwargs):
             if path == native / "device_fabric/native_private_tls.py":
                 return pinned.read_bytes()
             if path == checkout / "scripts/h454_native_linux_runtime.py":
                 return runtime.read_bytes()
+            if path == checkout / "device_fabric/native_install_preview.py":
+                return preview.read_bytes()
             return path.read_bytes()
         with mock.patch.object(op, "SOURCE", checkout), \
              mock.patch.object(op, "NATIVE", native), \
@@ -72,11 +75,14 @@ class OriginalHermesNativeEnrollmentTests(unittest.TestCase):
         native = checkout / "tests" / "fixtures" / "installed-native-release"
         pinned = checkout / "tests" / "fixtures" / "h454-native-private-tls-30db.py.txt"
         runtime = checkout / "tests" / "fixtures" / "h454-native-linux-runtime-b6e4383.py.txt"
+        preview = checkout / "tests" / "fixtures" / "h454-native-install-preview-72b1e866.py.txt"
         def read(path, **_kwargs):
             if path == native / "device_fabric/native_private_tls.py":
                 return pinned.read_bytes() + b"\n# drift"
             if path == checkout / "scripts/h454_native_linux_runtime.py":
                 return runtime.read_bytes()
+            if path == checkout / "device_fabric/native_install_preview.py":
+                return preview.read_bytes()
             return path.read_bytes()
         with mock.patch.object(op, "SOURCE", checkout), \
              mock.patch.object(op, "NATIVE", native), \
@@ -87,11 +93,28 @@ class OriginalHermesNativeEnrollmentTests(unittest.TestCase):
 
     def test_updated_runtime_is_rejected_by_historical_source_pin(self):
         checkout = Path(op.__file__).resolve().parents[1]
+        preview = checkout / "tests" / "fixtures" / "h454-native-install-preview-72b1e866.py.txt"
+
+        def read(path, **_kwargs):
+            if path == checkout / "device_fabric/native_install_preview.py":
+                return preview.read_bytes()
+            return path.read_bytes()
+
         with mock.patch.object(op, "SOURCE", checkout), \
              mock.patch.object(op, "_dir"), \
-             mock.patch.object(op, "_read", side_effect=lambda path, **_kwargs: path.read_bytes()), \
+             mock.patch.object(op, "_read", side_effect=read) as captured, \
              self.assertRaisesRegex(op.EnrollmentHold, "TRUSTED_SOURCE_DRIFT"):
             op._source_gate()
+        self.assertEqual(captured.call_args.args[0], checkout / "scripts/h454_native_linux_runtime.py")
+
+    def test_updated_preview_is_rejected_by_historical_source_pin(self):
+        checkout = Path(op.__file__).resolve().parents[1]
+        with mock.patch.object(op, "SOURCE", checkout), \
+             mock.patch.object(op, "_dir"), \
+             mock.patch.object(op, "_read", side_effect=lambda path, **_kwargs: path.read_bytes()) as read, \
+             self.assertRaisesRegex(op.EnrollmentHold, "TRUSTED_SOURCE_DRIFT"):
+            op._source_gate()
+        self.assertEqual(read.call_args.args[0], checkout / "device_fabric/native_install_preview.py")
 
     def test_old_enrollment_client_is_rejected_by_source_pin(self):
         checkout = Path(op.__file__).resolve().parents[1]

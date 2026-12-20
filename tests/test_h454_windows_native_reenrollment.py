@@ -12,7 +12,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from device_fabric.native_install_preview import SCHEMA as INSTALL, SERVICE, WINDOWS_ROOTS
+from device_fabric.native_install_preview import SCHEMA as INSTALL, SERVICE, WINDOWS_ROOTS, WINDOWS_SERVICE_PILOT_ROOTS
 from device_fabric import windows_native_reenrollment as native
 from scripts import h15_native_windows_outbound as outbound
 
@@ -29,7 +29,7 @@ def canonical(obj: object) -> bytes:
                       ensure_ascii=True, allow_nan=False).encode("ascii")
 
 
-def manifest() -> bytes:
+def manifest(*, pilot: bool = False) -> bytes:
     service, identity = SERVICE["windows"]
     return canonical({
         "schema": INSTALL, "target": "windows", "release_sha": RELEASE,
@@ -38,22 +38,30 @@ def manifest() -> bytes:
         "access_mode": "READ_ONLY",
         "roots": [
             {"project": key, "path": value}
-            for key, value in sorted(WINDOWS_ROOTS.items())
+            for key, value in sorted((WINDOWS_SERVICE_PILOT_ROOTS if pilot else WINDOWS_ROOTS).items())
         ],
     })
 
 
 def config(*, device: str = DEVICE, expiry: int = NOW + 200,
-           sealed: bytes = SEALED, **extra: object) -> bytes:
+           sealed: bytes = SEALED, pilot: bool = False, **extra: object) -> bytes:
     value = {
         "schema": native.SCHEMA, "target": "windows",
         "release_sha": RELEASE,
-        "manifest_sha256": hashlib.sha256(manifest()).hexdigest(),
+        "manifest_sha256": hashlib.sha256(manifest(pilot=pilot)).hexdigest(),
         "device_id": device, "relay_url": native.RELAY,
         "sealed_bearer_b64": base64.b64encode(sealed).decode("ascii"),
         "expires_at": expiry,
     }
     return canonical({**value, **extra})
+
+
+def service_manifest() -> bytes:
+    return manifest(pilot=True)
+
+
+def service_config(**kwargs) -> bytes:
+    return config(pilot=True, **kwargs)
 
 
 def candidate() -> native.PrivateWindowsSession:
@@ -65,6 +73,20 @@ def candidate() -> native.PrivateWindowsSession:
 
 
 class NewWindowsIdentityParserTests(unittest.TestCase):
+    def test_owner_approved_service_pilot_is_an_exact_distinct_root_set(self):
+        pilot = service_manifest()
+        config_bytes = service_config()
+        admitted = native.parse_local_session(pilot, config_bytes, expected_release=RELEASE,
+            expected_manifest_sha256=hashlib.sha256(pilot).hexdigest(), windows_service_pilot=True)
+        self.assertEqual(admitted.device_id, DEVICE)
+        with self.assertRaises(native.WindowsNativeIdentityDenied):
+            native.parse_local_session(pilot, config_bytes, expected_release=RELEASE,
+                expected_manifest_sha256=hashlib.sha256(pilot).hexdigest())
+        complete = manifest()
+        with self.assertRaises(native.WindowsNativeIdentityDenied):
+            native.parse_local_session(complete, config(), expected_release=RELEASE,
+                expected_manifest_sha256=hashlib.sha256(complete).hexdigest(), windows_service_pilot=True)
+
     def parse(self, cfg: bytes, *, manifest_bytes: bytes | None = None,
               pinned: str | None = None) -> native.PrivateWindowsSession:
         m = manifest() if manifest_bytes is None else manifest_bytes
