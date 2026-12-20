@@ -181,7 +181,98 @@ def confirm_one(
         raise InputError("delivery_storage_unavailable") from exc
 
 
-def stats(directory: Path) -> dict[str, int]:
+REVIEW_DECISION = "reviewed_unconfirmed_no_resend"
+
+
+def _reviewed_count(db: sqlite3.Connection, tables: set[str]) -> int:
+    """Count only dispositions still bound to their original exhausted receipt."""
+    if "delivery_reviews" not in tables:
+        return 0
+    if "delivery_receipts" not in tables:
+        raise InputError("delivery_review_invalid")
+    count = 0
+    rows = db.execute(
+        "SELECT v.decision,v.reviewed_at,v.lease_until,d.status,d.attempts,"
+        "d.lease_until,d.telegram_message_id,d.acknowledged_at,e.id "
+        "FROM delivery_reviews v LEFT JOIN delivery_receipts d ON d.event_id=v.event_id "
+        "LEFT JOIN events e ON e.id=v.event_id"
+    )
+    for decision, reviewed, lease, status, attempts, current_lease, ack, ack_at, event_id in rows:
+        try:
+            reviewed_at = _time(datetime.fromisoformat(reviewed))
+            expiry = _time(datetime.fromisoformat(lease))
+        except (ValueError, TypeError) as exc:
+            raise InputError("delivery_review_invalid") from exc
+        if (decision != REVIEW_DECISION or event_id is None or status != "leased"
+                or attempts != MAX_ATTEMPTS or current_lease != lease
+                or ack is not None or ack_at is not None or reviewed_at <= expiry):
+            raise InputError("delivery_review_invalid")
+        count += 1
+    return count
+
+
+def review_exhausted(directory: Path, event_ids: tuple[int, ...], *, now: datetime) -> int:
+    """Record an owner-reviewed, unconfirmed no-resend disposition.
+
+    No receipt is modified, no message is sent, and no ACK is synthesized.
+    All requested IDs must be expired exhausted catalog events; a mixed invalid
+    batch rolls back atomically. Repeated identical reviews are idempotent.
+    """
+    moment = _time(now)
+    if (not event_ids or len(event_ids) > 32
+            or any(type(i) is not int or i <= 0 for i in event_ids)
+            or len(set(event_ids)) != len(event_ids)):
+        raise InputError("delivery_review_ids_invalid")
+    if not (directory / "incidents.sqlite3").is_file():
+        raise InputError("delivery_storage_unavailable")
+    try:
+        with closing(_connection(directory)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"events", "delivery_receipts"} <= tables:
+                raise InputError("delivery_review_invalid")
+            _reviewed_count(db, tables)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS delivery_reviews ("
+                "event_id INTEGER PRIMARY KEY, decision TEXT NOT NULL "
+                "CHECK(decision='reviewed_unconfirmed_no_resend'), "
+                "reviewed_at TEXT NOT NULL, lease_until TEXT NOT NULL)"
+            )
+            added = 0
+            for event_id in event_ids:
+                row = db.execute(
+                    "SELECT e.id,e.fingerprint,e.phase,e.severity,e.title,e.action,e.created_at,"
+                    "d.status,d.lease_until,d.attempts,d.telegram_message_id,d.acknowledged_at "
+                    "FROM events e JOIN delivery_receipts d ON d.event_id=e.id WHERE e.id=?",
+                    (event_id,),
+                ).fetchone()
+                if row is None:
+                    raise InputError("delivery_review_invalid")
+                _verified_event(row[:7])
+                status, lease, attempts, ack, ack_at = row[7:]
+                try:
+                    expiration = _time(datetime.fromisoformat(lease))
+                except (ValueError, TypeError) as exc:
+                    raise InputError("delivery_review_invalid") from exc
+                if (status != "leased" or attempts != MAX_ATTEMPTS or ack is not None
+                        or ack_at is not None or moment <= expiration):
+                    raise InputError("delivery_review_invalid")
+                existing = db.execute(
+                    "SELECT 1 FROM delivery_reviews WHERE event_id=?", (event_id,)
+                ).fetchone()
+                if existing is None:
+                    db.execute(
+                        "INSERT INTO delivery_reviews(event_id,decision,reviewed_at,lease_until) "
+                        "VALUES (?,?,?,?)", (event_id, REVIEW_DECISION, moment.isoformat(), lease)
+                    )
+                    added += 1
+            _reviewed_count(db, tables | {"delivery_reviews"})
+            return added
+    except sqlite3.Error as exc:
+        raise InputError("delivery_storage_unavailable") from exc
+
+
+def stats(directory: Path, *, include_review: bool = False) -> dict[str, int]:
     """Aggregate state using a read-only SQLite connection (no DDL)."""
     path = directory / "incidents.sqlite3"
     if path.is_symlink() or not path.is_file():
@@ -194,7 +285,8 @@ def stats(directory: Path) -> dict[str, int]:
         # as_uri percent-encodes '?' and '#' in legitimate directory names,
         # preventing those characters from changing SQLite URI parameters.
         uri = path.absolute().as_uri() + "?mode=ro"
-        with sqlite3.connect(uri, uri=True, timeout=2) as db:
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+            db.execute("BEGIN")
             tables = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )}
@@ -212,7 +304,14 @@ def stats(directory: Path) -> dict[str, int]:
                 ).fetchone()[0])
             if acknowledged > total:
                 raise InputError("delivery_storage_invalid")
-            return {"total": total, "acknowledged": acknowledged,
-                    "unacknowledged": total - acknowledged, "exhausted": exhausted}
+            result = {"total": total, "acknowledged": acknowledged,
+                      "unacknowledged": total - acknowledged, "exhausted": exhausted}
+            if include_review:
+                reviewed = _reviewed_count(db, tables)
+                if reviewed > exhausted:
+                    raise InputError("delivery_review_invalid")
+                result.update(reviewed_unconfirmed=reviewed,
+                              unresolved_exhausted=exhausted - reviewed)
+            return result
     except sqlite3.Error as exc:
         raise InputError("delivery_storage_unavailable") from exc

@@ -108,6 +108,18 @@ else:
 if "--write-out" in args:
     print(code, end="")
 """)
+        executable(self.bin / "df", """#!/usr/bin/env python3
+import os, pathlib
+p = pathlib.Path(os.environ["MOCK_DISK_COUNT"])
+n = int(p.read_text()) + 1 if p.exists() else 1
+p.write_text(str(n))
+drop_at = int(os.environ["MOCK_DISK_DROP_AT"])
+value = os.environ["MOCK_DISK_AVAILABLE"]
+if drop_at and n >= drop_at:
+    value = str(5 * 1024**3)
+print("Avail")
+print(value)
+""")
         executable(self.bin / "systemctl", """#!/usr/bin/env python3
 import json, os, pathlib, sys
 a = sys.argv[1:]
@@ -135,6 +147,8 @@ import json, os, sys
 with open(os.environ["MOCK_SYSTEMD_ARGS"], "a", encoding="utf-8") as calls:
     calls.write(json.dumps(sys.argv[1:]) + "\\n")
 if "unittest" in sys.argv:
+    if os.environ.get("MOCK_LOG_OVERFLOW") == "yes":
+        sys.stdout.write("x" * (17 * 1024 * 1024))
     print("Ran 1 tests in 0.001s\\n\\nOK", file=sys.stderr)
 """)
         for cmd in ("runuser", "chown", "sleep"):
@@ -158,7 +172,8 @@ if "unittest" in sys.argv:
         data = subprocess.check_output(["git", "-C", str(repo), "archive", "--format=tar.gz", sha])
         return sha, data
 
-    def deploy(self, http="200:ok", sha=None, digest=None, data=None, stop_at=0, command=None, mutate_gc=False):
+    def deploy(self, http="200:ok", sha=None, digest=None, data=None, stop_at=0, command=None, mutate_gc=False,
+               disk_available=8 * 1024**3, disk_drop_at=0, log_overflow=False):
         env = dict(os.environ, SSH_ORIGINAL_COMMAND=command or
                    ("deploy " + (sha or self.sha) + " " + (digest or self.digest)),
                    MOCK_HTTP=http, MOCK_HTTP_COUNT=str(self.dir / "curl-count"),
@@ -167,6 +182,10 @@ if "unittest" in sys.argv:
                    MOCK_STOP_AT=str(stop_at), MOCK_CLOCK=str(self.clock),
                    MOCK_GC_MUTATE=str(self.base / "scripts" / "h01_docker_gc_safe.py") if mutate_gc else "",
                    MOCK_SYSTEMD_ARGS=str(self.dir / "systemd-args.jsonl"),
+                   MOCK_DISK_COUNT=str(self.dir / "disk-count"),
+                   MOCK_DISK_AVAILABLE=str(disk_available),
+                   MOCK_DISK_DROP_AT=str(disk_drop_at),
+                   MOCK_LOG_OVERFLOW="yes" if log_overflow else "no",
                    MOCK_SYSTEMCTL_CALLS=str(self.dir / "systemctl-calls.jsonl"))
         return subprocess.run(["bash", str(self.script)], input=self.data if data is None else data,
                               capture_output=True, env=env, timeout=30)
@@ -642,6 +661,35 @@ if "unittest" in sys.argv:
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         self.assertIn(("ALREADY_DEPLOYED=" + self.sha).encode(), r.stdout)
         self.assertEqual((self.dir / "restart-count").read_text(), "1")
+
+    def test_disk_reserve_refuses_before_staging(self):
+        result = self.deploy(disk_available=5 * 1024**3)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"DISK_RESERVE_HOLD", result.stderr)
+        self.assertEqual(list((self.base / "releases").iterdir()), [])
+        self.assertEqual((self.base / "ops_watch" / "old").read_text(), "old")
+        self.assertFalse(self.state.exists())
+
+    def test_disk_drop_mid_copy_rolls_back_without_abandoned_stage(self):
+        result = self.deploy(disk_drop_at=22)
+        self.assertIn(b"DISK_RESERVE_HOLD", result.stderr)
+        self.assert_rollback(result)
+        self.assertFalse(list(self.base.glob(".incoming-*")))
+
+    def test_unbounded_test_output_fails_before_switch(self):
+        result = self.deploy(log_overflow=True)
+        self.assertIn(b"OFFLINE_UNIT_SUITE_FAILED_OR_TIMED_OUT", result.stderr)
+        self.assert_rollback(result)
+        self.assertFalse(list((self.base / "releases").glob(".incoming-*")))
+
+    def test_preexisting_stage_never_removed(self):
+        path = self.base / (".incoming-" + self.sha[:12] + "-ops_watch")
+        path.mkdir()
+        (path / "untouched").write_text("preserved")
+        result = self.deploy()
+        self.assertIn(b"incoming module path already exists", result.stderr)
+        self.assert_rollback(result)
+        self.assertEqual((path / "untouched").read_text(), "preserved")
 
     def test_bad_sha_digest_archive(self):
         for case in ({"sha": "invalid"}, {"digest": "nothex"},

@@ -265,3 +265,20 @@ Read-only bridge `ops_watch.advisor_adapter` принимает только я�
 контекст. База не создаётся, очередь не изменяется, ACK и Telegram не вызываются.
 Повторные/контекстные события получают `ADVISOR_CANDIDATE`, восстановленные и
 простые фиксированные коды — `RULES_ONLY`; provenance всегда указывается явно.
+
+
+### Owner review of exhausted receipts (no resend)
+
+An explicitly authorized operator can record a no-resend disposition for a
+specific expired, exhausted catalog event. This uses a separate
+`delivery_reviews` ledger; the original event, attempt count, lease and
+unconfirmed delivery receipt remain unchanged. No Telegram message ID or
+acknowledged timestamp is generated. The operator-only entrypoint requires
+an explicit event ID list and a no-resend confirmation. It has no transport
+or credential access. Invalid batches are atomic failures and repeats are
+idempotent. Reviewed unconfirmed rows remain in the historical
+`unacknowledged` / `exhausted` counters, with separate
+`reviewed_unconfirmed` and `unresolved_exhausted` counts in the extended
+dry-run report. Unresolved exhaustion continues to fail closed. Only after
+a reviewed exact-source release and the separate owner-approved operation
+may the real queue be reconciled. A disposition is not proof of delivery.
