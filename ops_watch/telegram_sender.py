@@ -183,8 +183,12 @@ def send_one(
         raise TelegramGateError("telegram_clock_invalid")
     event = claim_one(directory, now=now)
     if event is None:
-        if stats(directory)["exhausted"]:
+        queue = stats(directory, include_review=True)
+        if queue["unresolved_exhausted"]:
             raise TelegramGateError("telegram_delivery_exhausted")
+        if queue["reviewed_unconfirmed"]:
+            return {"status": "EMPTY_OR_LEASED_WITH_REVIEWED_UNCONFIRMED",
+                    "reviewed_unconfirmed": queue["reviewed_unconfirmed"]}
         return {"status": "EMPTY_OR_LEASED"}
     receipt = transport(token=token, chat_id=chat_id, text=_message(event))
     confirm_one(
@@ -195,7 +199,7 @@ def send_one(
     # message was delivered while an older incident is still exhausted.
     # Keep the service visibly unhealthy for operator review, but preserve
     # delivery of subsequent healthy events (including recovery).
-    exhausted = stats(directory)["exhausted"]
+    exhausted = stats(directory, include_review=True)["unresolved_exhausted"]
     if exhausted:
         return {
             "status": "ACCEPTED_WITH_EXHAUSTED",
@@ -215,7 +219,7 @@ def main() -> int:
     os.umask(0o077)
     try:
         if not args.execute:
-            result = {"status": "DRY_RUN_ONLY", "queue": stats(TARGET)}
+            result = {"status": "DRY_RUN_ONLY", "queue": stats(TARGET, include_review=True)}
         else:
             result = send_one(
                 TARGET, token=os.environ.get("HERMES_ALERT_BOT_TOKEN", ""),
@@ -225,7 +229,7 @@ def main() -> int:
     except (TelegramGateError, InputError) as exc:
         result = {"status": "REJECTED", "reason": str(exc)}
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] in ("DRY_RUN_ONLY", "EMPTY_OR_LEASED",
+    return 0 if result["status"] in ("DRY_RUN_ONLY", "EMPTY_OR_LEASED", "EMPTY_OR_LEASED_WITH_REVIEWED_UNCONFIRMED",
                                     "ACCEPTED_BY_TELEGRAM") else 2
 
 

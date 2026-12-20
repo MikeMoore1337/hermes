@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.execute:
             result = dispatch_once()
         else:
-            result = {"status": "DRY_RUN_ONLY", "queue": stats(TARGET)}
+            result = {"status": "DRY_RUN_ONLY", "queue": stats(TARGET, include_review=True)}
     except (VerificationError, TelegramGateError, InputError):
         # Never emit a credential, an HTTP URL, an untrusted exception or a body.
         print(json.dumps({"status": "REJECTED", "retry": "MANUAL_REVIEW_IF_UNCERTAIN"}))
@@ -45,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] in (
-        "DRY_RUN_ONLY", "EMPTY_OR_LEASED", "ACCEPTED_BY_TELEGRAM",
+        "DRY_RUN_ONLY", "EMPTY_OR_LEASED", "EMPTY_OR_LEASED_WITH_REVIEWED_UNCONFIRMED",
+        "ACCEPTED_BY_TELEGRAM",
     ) else 2
 
 

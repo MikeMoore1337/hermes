@@ -26,8 +26,8 @@ wait_for_control_center_health() {
     budget=$(( remaining < 3000 ? remaining : 3000 ))
     printf -v max_time '%d.%03d' "$((budget / 1000))" "$((budget % 1000))"
     : > "$response_file"
-    if http_code=$(curl -sS --noproxy '*' --max-time "$max_time" \
-      --connect-timeout "$max_time" --max-redirs 0 \
+    if http_code=$(ulimit -f 1024; curl -sS --noproxy '*' --max-time "$max_time" \
+      --connect-timeout "$max_time" --max-redirs 0 --max-filesize 1048576 \
       --output "$response_file" --write-out '%{http_code}' \
       http://127.0.0.1:9133/healthz 2>/dev/null); then
       if [[ "$http_code" == 200 ]] && grep -q '[^[:space:]]' "$response_file"; then
@@ -185,11 +185,36 @@ if [[ -r "$state" && "$(cat "$state")" == "$sha" && \
   echo "ALREADY_DEPLOYED=$sha"
   exit 0
 fi
+# Reserve is not available for release-owned writes. All durable release paths
+# must share a filesystem; a split mount needs a separately reviewed budget.
+# Margin allows bounded metadata and background writes; external writers are
+# not controlled by this transaction.
+reserve_bytes=$((5 * 1024 * 1024 * 1024))
+margin_bytes=$((64 * 1024 * 1024))
+test_log_bytes=$((16 * 1024 * 1024))
+disk_guard() {
+  local required="$1" path avail device expected=""
+  [[ "$required" =~ ^[0-9]+$ ]] || die "invalid disk budget"
+  for path in "$base/releases" "$ui/releases" "$(dirname "$state")"; do
+    device=$(stat -c '%d' -- "$path") || die "disk filesystem unknown"
+    [[ -z "$expected" || "$device" == "$expected" ]] || die "split release filesystem"
+    expected="$device"
+    avail=$(LC_ALL=C df -B1 --output=avail -- "$path" | tail -1) ||
+      die "disk headroom unknown"
+    avail="${avail//[[:space:]]/}"
+    [[ "$avail" =~ ^[0-9]+$ ]] || die "disk headroom unknown"
+    (( avail >= reserve_bytes + margin_bytes + required )) ||
+      die "DISK_RESERVE_HOLD"
+  done
+}
+# The incoming archive is capped at 30,000,001 bytes below.
+disk_guard 31000000
 work=$(mktemp -d "$base/releases/.incoming-$short-XXXXXXXX")
 backup="$base/releases/.backup-$short-$(date -u +%Y%m%dT%H%M%SZ)"
 release="$base/releases/main-$sha"
 ui_release="$ui/releases/main-$sha"
 updated=""
+staged=""
 ui_old=""
 ui_switched=no
 release_created=no
@@ -210,6 +235,8 @@ cleanup() {
     if [[ "$ui_created" == yes ]]; then rm -rf -- "$ui_release"; fi
     if [[ "$release_created" == yes ]]; then rm -rf -- "$release"; fi
   fi
+  # Only paths reserved by this transaction, never a preexisting stage.
+  for m in $staged; do rm -rf -- "$base/.incoming-$short-$m"; done
   rm -rf -- "$work"
   exit "$result"
 }
@@ -222,21 +249,35 @@ set +o pipefail
 actual=$(gzip -dc "$work/source.tar.gz" | git get-tar-commit-id 2>/dev/null)
 set -o pipefail
 [[ "$actual" == "$sha" ]] || die "Git archive SHA mismatch"
-python3 - "$work/source.tar.gz" <<'PY'
+block_size=$(stat -f -c '%S' -- "$work") || die "disk block size unknown"
+source_budget=$(python3 - "$work/source.tar.gz" "$block_size" <<'PY'
 import sys, tarfile
 from pathlib import PurePosixPath
 with tarfile.open(sys.argv[1], "r:gz") as tf:
     entries = tf.getmembers()
-    if not entries or sum(e.size for e in entries) > 200_000_000:
+    block = int(sys.argv[2])
+    if not 512 <= block <= 65536 or not entries or len(entries) > 10000 or sum(e.size for e in entries) > 200_000_000:
         raise SystemExit("invalid archive size")
+    budget = 0
+    names = set()
     for e in entries:
         p = PurePosixPath(e.name)
-        if p.is_absolute() or ".." in p.parts or not (e.isfile() or e.isdir()):
+        if (p.is_absolute() or ".." in p.parts or not (e.isfile() or e.isdir())
+                or str(p) in names or e.issparse()):
             raise SystemExit("unsafe archive member")
+        names.add(str(p))
+        # Pessimistic rounded allocation plus metadata per member. Bound the
+        # extracted tree and at most two further full-tree copies.
+        budget += ((e.size + block - 1) // block) * block + max(16384, 4 * block)
+    print(budget)
 PY
+) || die "archive budget invalid"
+[[ "$source_budget" =~ ^[0-9]+$ ]] || die "archive budget invalid"
+disk_guard "$((3 * source_budget + test_log_bytes))"
 mkdir "$work/src"
 tar -xzf "$work/source.tar.gz" -C "$work/src" --no-same-owner --no-same-permissions
 cd "$work/src"
+disk_guard "$((2 * source_budget + test_log_bytes))"
 for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins control_center; do
   [[ -d "$m" ]] || die "missing module $m"
 done
@@ -317,7 +358,9 @@ isolated_python scripts/check_markdown_links.py || die "markdown links failed"
 # Use a bounded 540s suite-only budget, preserving all other safeguards.
 # On failure, print only allowlisted unittest summary lines: the arbitrary
 # fixture stdout/HTTP payload stays in the root-only on-host test log.
-isolated_python --full-unit-suite -m unittest discover -s tests -q > "$work/tests.log" 2>&1 || {
+# Bound the persistent output file written by the foreground systemd-run client.
+# The transient unit already has bounded tmpfs scratch and a runtime limit.
+(ulimit -f 16384; isolated_python --full-unit-suite -m unittest discover -s tests -q) > "$work/tests.log" 2>&1 || {
   grep -E '^(FAIL:|ERROR:|FAILED|Ran [0-9]+ tests|OK( |$)|FULL_SUITE_SCRATCH_INVALID$)' "$work/tests.log" |
     tail -20 >&2 || :
   echo "OFFLINE_UNIT_SUITE_FAILED_OR_TIMED_OUT" >&2
@@ -346,11 +389,17 @@ done
    ! -L "$work/src/scripts/h01_docker_gc_safe.py" ]] || die "release GC module unavailable"
 [[ ! -e "$release" && ! -e "$ui_release" ]] || die "release path already exists"
 verify_prior_gc_receipt_unchanged
+disk_guard "$((2 * source_budget))"
 mv -T -- "$work/src" "$release"
 release_created=yes
 mkdir -m 0700 "$backup"
 for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins; do
+  [[ ! -e "$base/.incoming-$short-$m" && ! -L "$base/.incoming-$short-$m" ]] ||
+    die "incoming module path already exists"
+  disk_guard "$source_budget"
+  staged="$m $staged"
   cp -a -- "$release/$m" "$base/.incoming-$short-$m"
+  disk_guard 0
   if [[ "$m" == scripts ]]; then
     verify_prior_gc_receipt_unchanged
     if [[ "$gc_present" == yes ]]; then
@@ -370,11 +419,13 @@ for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_revi
   updated="$m $updated"
   mv -T -- "$base/.incoming-$short-$m" "$base/$m"
 done
+disk_guard "$source_budget"
 mkdir -m 0755 "$ui_release"
 ui_created=yes
 cp -a -- "$release/control_center" "$ui_release/"
 # H-03 owner review consumes the existing read-only Research Scout packet.
 cp -a -- "$release/research_scout" "$ui_release/"
+disk_guard 0
 chown -R root:root "$ui_release"
 chmod -R a+rX,go-w "$ui_release"
 # Verify imports exactly as the UI service starts: cwd-based python -m,
@@ -407,6 +458,7 @@ else
   [[ "$(gc_hash "$gc_path")" == "$(gc_hash "$release/scripts/h01_docker_gc_safe.py")" ]] ||
     die "GC changed after swap"
 fi
+disk_guard 0
 printf 'SHA=%s\nARCHIVE_SHA256=%s\nPREVIOUS_UI=%s\nBACKUP=%s\nRESIDENT_ACTIVATED=no\nGC_MODE=%s\n' "$sha" "$digest" "$ui_old" "$backup" "$gc_mode" > "$release/.deployment-receipt.txt"
 chmod -R a-w "$release"
 printf '%s\n' "$sha" > "$work/last-success.sha"
