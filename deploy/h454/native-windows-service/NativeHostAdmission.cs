@@ -107,13 +107,35 @@ internal static class NativeHostAdmission
         finally { if (sid != IntPtr.Zero) FreeSid(sid); }
     }
 
+    internal static bool IsServiceContext(int session, int elevated, bool serviceLogon) =>
+        session == 0 && elevated == 0 && serviceLogon;
+
+    internal static bool HasServiceContext(WindowsIdentity identity)
+    {
+        // TokenSessionId and TokenElevation are DWORDs. Reject unknown values.
+        IntPtr data = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            if (!GetTokenInformation(identity.AccessToken, 12, data, 4, out uint size)
+                || size != 4) return false;
+            int session = Marshal.ReadInt32(data);
+            if (!GetTokenInformation(identity.AccessToken, 20, data, 4, out size)
+                || size != 4) return false;
+            var service = new SecurityIdentifier(WellKnownSidType.ServiceSid, null);
+            return IsServiceContext(session, Marshal.ReadInt32(data),
+                new WindowsPrincipal(identity).IsInRole(service));
+        }
+        finally { Marshal.FreeHGlobal(data); }
+    }
+
     internal static bool HasRestrictedServiceToken()
     {
         try
         {
             if (!MatchesServiceUser()) return false;
             using WindowsIdentity identity = WindowsIdentity.GetCurrent();
-            return IsTokenRestricted(identity.AccessToken)
+            return HasServiceContext(identity)
+                && IsTokenRestricted(identity.AccessToken)
                 && HasOnlyTraversalPrivilege(identity.AccessToken)
                 && !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         }
