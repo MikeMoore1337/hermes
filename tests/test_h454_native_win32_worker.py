@@ -7,16 +7,21 @@ projects or contact the owner's Hermes relay.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import os
+from pathlib import Path
+import struct
 import sys
 import time
 import unittest
 from unittest.mock import Mock, patch
 
 from device_fabric import windows_native_reenrollment as admission
+from device_fabric import windows_native_service_desktop as desktop
 from scripts import h454_native_win32_worker as worker
 from tests.test_h454_windows_native_reenrollment import (
-    BEARER, DEVICE, RELEASE, SEALED, manifest, config,
+    BEARER, DEVICE, RELEASE, SEALED, service_manifest as manifest, service_config as config,
 )
 
 class NoHostWorkerSecurity(unittest.TestCase):
@@ -76,6 +81,44 @@ class NoHostWorkerSecurity(unittest.TestCase):
         self.assertTrue(read.call_args.kwargs["service_os_verified"]())
         self.assertTrue(read.call_args.kwargs["owner_pair_verified"]())
         self.assertFalse(read.call_args.kwargs["is_device_revoked"]())
+
+    def test_isolated_session_is_required_for_real_transport_and_passed_through(self):
+        factory = Mock()
+        with patch.object(worker, "read_session", return_value="idle_timeout") as read:
+            self.assertEqual(self.call(local_session_factory=factory), "idle_timeout")
+        self.assertIs(read.call_args.kwargs["local_session_factory"], factory)
+        self.source.reset_mock()
+        with self.assertRaises(worker.Win32WorkerDenied):
+            self.call(connector=None, owner_status=None)
+        self.source.assert_not_called()
+
+    def test_isolated_session_init_never_falls_back_to_inline_reader(self):
+        from scripts import h15_native_windows_outbound as outbound
+        session = Mock()
+        session.handle.side_effect = ValueError()
+        settings = outbound.Settings(admission.RELAY, DEVICE, BEARER)
+        with patch.object(outbound, "McpSession", side_effect=AssertionError("inline reader")):
+            with self.assertRaises(outbound.NativeTransportDenied):
+                outbound.run_session(settings, self.transport, fresh_native=True,
+                                     local_session_factory=lambda: session)
+        self.transport.assert_not_called()
+        session.close.assert_called_once()
+
+    def test_real_transport_denies_missing_replay_or_mismatched_ca_before_dpapi(self):
+        factory = Mock()
+        with patch.object(worker, "PersonalReplay", side_effect=ValueError()):
+            with self.assertRaises(worker.Win32WorkerDenied):
+                self.call(connector=None, owner_status=None, local_session_factory=factory)
+        self.unseal.assert_not_called()
+        self.source.side_effect = lambda path, limit: {
+            worker.MANIFEST: self.manifest, worker.CONFIG: self.config,
+            worker.CA: b"synthetic ca", worker.CA_PIN: b"0" * 64,
+        }[path]
+        with patch.object(worker, "PersonalReplay", return_value=Mock()):
+            with self.assertRaises(worker.Win32WorkerDenied):
+                self.call(connector=None, owner_status=None, local_session_factory=factory)
+        self.unseal.assert_not_called()
+        factory.assert_not_called()
 
     def test_missing_real_os_sid_refuses_without_reading_file_or_network(self):
         with patch.object(worker, "read_session") as session:
@@ -267,6 +310,78 @@ class NoHostWorkerSecurity(unittest.TestCase):
 
 
 class Win32KernelIdentityNegative(unittest.TestCase):
+    def test_owner_token_cannot_modify_service_window_station(self):
+        with patch.object(desktop, "_apis") as apis:
+            with self.assertRaises(desktop.DesktopDenied) as error:
+                desktop.ServiceReaderDesktop(1)
+            self.assertEqual(error.exception.stage, "service_token")
+            apis.assert_not_called()
+
+    def test_owner_token_cannot_act_as_isolated_native_reader(self):
+        self.assertFalse(worker.read_pipe.verified_read_token())
+
+    def test_pilot_tool_scope_never_admits_the_excluded_adt_root(self):
+        read_pipe = worker.read_pipe
+        with (patch.dict(read_pipe.native.READ_ROOTS, read_pipe.WINDOWS_ROOTS, clear=True),
+              patch.object(read_pipe, "verified_read_token", return_value=True)):
+            self.assertTrue(read_pipe.configure_service_pilot_roots())
+            self.assertEqual(read_pipe.native.READ_ROOTS, read_pipe.WINDOWS_SERVICE_PILOT_ROOTS)
+            with self.assertRaises(read_pipe.native.NativeReadRefused):
+                read_pipe.native.build_request("ai-development-toolkit", "README.md", "stat")
+            session = read_pipe.mcp.McpSession()
+            session.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": read_pipe.mcp.PROTOCOL, "capabilities": {}, "clientInfo": {}}})
+            tools = session.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+            for tool in tools:
+                self.assertEqual(tool["inputSchema"]["properties"]["project"]["enum"],
+                                 sorted(read_pipe.WINDOWS_SERVICE_PILOT_ROOTS))
+
+    def test_reader_pipe_closes_process_before_restoring_station(self):
+        calls = Mock()
+        calls.process.poll.return_value = 0
+        reader = worker.read_pipe.NativeReadPipe(calls.process, calls.desktop)
+        reader.close()
+        self.assertEqual([call[0] for call in calls.mock_calls],
+                         ["process.close_input", "process.poll", "process.poll", "process.close", "desktop.close"])
+
+    def test_frozen_scratch_requires_canonical_child_directory_handles(self):
+        root = str(Path.cwd() / "synthetic-scratch")
+        child = str(Path(root) / "_MEIfixture")
+        read_pipe = worker.read_pipe
+        api = Mock()
+        def normalize(path):
+            return os.path.normcase(os.path.normpath(path))
+        with (patch.object(read_pipe.sys, "frozen", True, create=True),
+              patch.object(read_pipe.sys, "_MEIPASS", child, create=True),
+              patch.object(read_pipe.native, "_winapi", return_value=api),
+              patch.object(read_pipe.native, "_opened", side_effect=[11, 12, 21, 22]),
+              patch.object(read_pipe.native, "_metadata", return_value=Mock(
+                  dwFileAttributes=read_pipe.native.FILE_ATTRIBUTE_DIRECTORY)),
+              patch.object(read_pipe.native, "_final_path", side_effect=[normalize(root), normalize(child),
+                  normalize(root), normalize(str(Path(root).parent / "outside"))])):
+            self.assertTrue(read_pipe.verified_frozen_scratch(root))
+            self.assertFalse(read_pipe.verified_frozen_scratch(root))
+        self.assertEqual([item.args[0] for item in api.CloseHandle.call_args_list], [11, 12, 21, 22])
+
+    def test_isolated_normalized_volume_mapping_rejects_cross_volume(self):
+        native = worker.read_pipe.native
+        root = r"C:\fixture"
+        api = Mock()
+        with (patch.object(native, "_isolated_volume_map", None),
+              patch.object(native, "_winapi", return_value=api),
+              patch.object(native, "_opened", return_value=11),
+              patch.object(native, "_metadata", return_value=Mock(
+                  dwFileAttributes=native.FILE_ATTRIBUTE_DIRECTORY)),
+              patch.object(native, "_handle_name", side_effect=[r"\\?\C:\fixture",
+                  r"\Device\HarddiskVolume4\fixture", r"\Device\HarddiskVolume4\fixture\a.txt",
+                  r"\Device\HarddiskVolume5\fixture\a.txt"]) as names):
+            raw = native.prepare_isolated_volume_map([root])
+            native.configure_isolated_volume_map(raw, [root])
+            self.assertEqual(native._final_path(api, 12), r"c:\fixture\a.txt")
+            with self.assertRaises(native.NativeReadRefused):
+                native._final_path(api, 13)
+            self.assertEqual([item.args[2] for item in names.call_args_list], [0, 2, 2, 2])
+
     def test_disposable_runner_is_not_the_owner_service_identity(self):
         # The actual GitHub-hosted Windows user is NOT the target
         # NT SERVICE\\HermesCommanderNative. No token is provisioned.
@@ -274,6 +389,90 @@ class Win32KernelIdentityNegative(unittest.TestCase):
             self.assertFalse(worker.service_sid_verified())
         else:
             self.assertFalse(worker.service_sid_verified())
+
+    def test_owner_token_cannot_use_service_dpapi_entrypoints(self):
+        digest = hashlib.sha256(manifest()).hexdigest()
+        with patch.object(worker.dpapi, "_crypt") as crypt:
+            with self.assertRaises(worker.Win32WorkerDenied):
+                worker.seal_service_bearer(BEARER, manifest_sha256=digest, device_id=DEVICE)
+            with self.assertRaises(worker.Win32WorkerDenied):
+                worker.unseal_service_bearer(SEALED, manifest_sha256=digest, device_id=DEVICE)
+            with self.assertRaises(worker.Win32WorkerDenied):
+                worker.prepare_service_device_config(
+                    manifest(), worker.Paired("windows", DEVICE, BEARER, worker.RELAY),
+                    expected_release=RELEASE, expires_at=int(time.time()) + 200)
+            crypt.assert_not_called()
+
+    def test_provision_stdio_rejects_bad_frames_before_accessing_manifest(self):
+        source_reader = Mock()
+        for bad in (b"", struct.pack(">I", 4097), struct.pack(">I", 4) + b"{}",
+                    struct.pack(">I", 2) + b"{}"):
+            sink = io.BytesIO()
+            with patch.object(worker, "service_sid_verified", return_value=True):
+                with self.assertRaises(worker.Win32WorkerDenied):
+                    worker.provision_stdio(RELEASE, io.BytesIO(bad), sink,
+                                           source_reader=source_reader)
+            self.assertEqual(sink.getvalue(), b"")
+        source_reader.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows DPAPI required")
+    def test_service_envelope_is_incompatible_with_owner_envelope(self):
+        digest = hashlib.sha256(manifest()).hexdigest()
+        scope = {"manifest_sha256": digest, "device_id": DEVICE}
+        owner_blob = worker.dpapi.seal_for_current_user(BEARER, **scope)
+        # Simulate the service identity gate only; the crypto is real DPAPI
+        # under the disposable runner's account, not the service account.
+        with patch.object(worker, "service_sid_verified", return_value=True):
+            with self.assertRaises(worker.Win32WorkerDenied):
+                worker.unseal_service_bearer(owner_blob, **scope)
+            service_blob = worker.seal_service_bearer(BEARER, **scope)
+            self.assertEqual(worker.unseal_service_bearer(service_blob, **scope), BEARER)
+            with self.assertRaises(worker.dpapi.NativeDpapiDenied):
+                worker.dpapi.unseal_for_current_user(service_blob, **scope)
+
+            expiry = int(time.time()) + 200
+            config_bytes = worker.prepare_service_device_config(
+                manifest(), worker.Paired("windows", DEVICE, BEARER, worker.RELAY),
+                expected_release=RELEASE, expires_at=expiry)
+            self.assertNotIn(BEARER.encode("ascii"), config_bytes)
+            candidate = worker.parse_local_session(
+                manifest(), config_bytes, expected_release=RELEASE,
+                expected_manifest_sha256=digest)
+            self.assertEqual(candidate.expires_at, expiry)
+            self.assertEqual(worker.unseal_service_bearer(candidate.sealed_bearer, **scope), BEARER)
+            request = json.dumps({"device_id": DEVICE, "bearer": BEARER,
+                                  "expires_at": expiry}).encode("ascii")
+            output = io.BytesIO()
+            worker.provision_stdio(RELEASE,
+                io.BytesIO(struct.pack(">I", len(request)) + request), output,
+                source_reader=lambda *_: manifest())
+            output_bytes = output.getvalue()
+            self.assertEqual(struct.unpack(">I", output_bytes[:4])[0], len(output_bytes) - 4)
+            self.assertNotIn(BEARER.encode("ascii"), output_bytes)
+            candidate = worker.parse_local_session(
+                manifest(), output_bytes[4:], expected_release=RELEASE,
+                expected_manifest_sha256=digest)
+            self.assertEqual(worker.unseal_service_bearer(candidate.sealed_bearer, **scope), BEARER)
+            with patch.object(worker.dpapi, "_crypt") as crypt:
+                for bad in (
+                    worker.Paired("windows", admission.REVOKED_LEGACY_ID, BEARER, worker.RELAY),
+                    worker.Paired("yfc-vps", DEVICE, BEARER, worker.RELAY),
+                ):
+                    with self.assertRaises(worker.Win32WorkerDenied):
+                        worker.prepare_service_device_config(
+                            manifest(), bad, expected_release=RELEASE, expires_at=expiry)
+                crypt.assert_not_called()
+
+
+def load_tests(loader, tests, pattern):
+    if sys.platform == "win32":
+        return tests
+    names = [name for name in loader.getTestCaseNames(Win32KernelIdentityNegative)
+             if name != "test_service_envelope_is_incompatible_with_owner_envelope"]
+    return unittest.TestSuite([
+        loader.loadTestsFromTestCase(NoHostWorkerSecurity),
+        unittest.TestSuite(Win32KernelIdentityNegative(name) for name in names),
+    ])
 
 
 if __name__ == "__main__":

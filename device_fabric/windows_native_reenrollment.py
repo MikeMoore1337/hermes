@@ -23,7 +23,7 @@ import time
 from typing import Any, Callable
 
 from device_fabric.native_install_preview import (
-    InstallPlanDenied, SERVICE, WINDOWS_ROOTS, parse_candidate,
+    InstallPlanDenied, SERVICE, WINDOWS_ROOTS, WINDOWS_SERVICE_PILOT_ROOTS, parse_candidate,
 )
 from scripts import h15_native_windows_outbound as outbound
 
@@ -76,6 +76,7 @@ def parse_local_session(
     *,
     expected_release: str,
     expected_manifest_sha256: str,
+    windows_service_pilot: bool = False,
 ) -> PrivateWindowsSession:
     """Parse two *locally protected* snapshots, never remote MCP arguments.
 
@@ -97,10 +98,11 @@ def parse_local_session(
 
         candidate = parse_candidate(
             manifest, expected_release=expected_release,
-            expected_target="windows",
+            expected_target="windows", windows_service_pilot=windows_service_pilot,
         )
+        expected_roots = WINDOWS_SERVICE_PILOT_ROOTS if windows_service_pilot else WINDOWS_ROOTS
         if ((candidate.service_name, candidate.service_identity) != SERVICE["windows"]
-            or candidate.roots != tuple(sorted(WINDOWS_ROOTS.items()))):
+            or candidate.roots != tuple(sorted(expected_roots.items()))):
             raise WindowsNativeIdentityDenied("native_win32_identity_denied")
 
         fields = json.loads(
@@ -222,6 +224,7 @@ def run_once(
     bounded_reconnect: bool = False,
     claim_call: Callable[[str], bool] | None = None,
     legacy_catalog: bool = False,
+    local_session_factory: Callable[[], Any] | None = None,
 ) -> str:
     """A single future host session, deliberately NOT exposed as CLI/service.
 
@@ -235,6 +238,7 @@ def run_once(
     )) or type(candidate) is not PrivateWindowsSession
         or (on_verified_welcome is not None and not callable(on_verified_welcome))
         or (claim_call is not None and (not callable(claim_call) or not bounded_reconnect))
+        or (local_session_factory is not None and not callable(local_session_factory))
         or type(bounded_reconnect) is not bool or type(legacy_catalog) is not bool
         or (legacy_catalog and not bounded_reconnect)):
         raise WindowsNativeIdentityDenied("native_win32_identity_denied")
@@ -266,13 +270,18 @@ def run_once(
                 options["claim_call"] = claim_call
             if legacy_catalog:
                 options["legacy_catalog"] = True
+            if local_session_factory is not None:
+                options["local_session_factory"] = local_session_factory
             return outbound.run_bounded_reconnect(settings, restricted_connector, **options)
+        options = {}
+        if local_session_factory is not None:
+            options["local_session_factory"] = local_session_factory
         if on_verified_welcome is not None:
             return outbound.run_session(
                 settings, restricted_connector, fresh_native=True,
-                on_verified_welcome=on_verified_welcome)
+                on_verified_welcome=on_verified_welcome, **options)
         return outbound.run_session(
-            settings, restricted_connector, fresh_native=True)
+            settings, restricted_connector, fresh_native=True, **options)
     except Exception:
         # A DPAPI, transport or kernel exception might contain token/path data.
         raise WindowsNativeIdentityDenied("native_win32_identity_denied") from None

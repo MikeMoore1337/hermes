@@ -62,7 +62,7 @@ process running under the same service key is refused with 1066/455.
 The owner and protected ACL of the private ProgramData/HermesCommanderNative
 directory and two private manifest/device files are inspected through
 Windows FileSystemAclExtensions. Broad/inherited rules and junction or
-reparse targets are refused. Each of the five owner-approved original
+reparse targets are refused. Each of the four owner-approved pilot original
 project root DIRECTORY handles must be kernel-readable but not openable
 with FILE_ADD_FILE. No content reads, account changes or write operations
 are performed by these checks.
@@ -112,7 +112,7 @@ must pass all of these checks BEFORE it launches the bundled worker:
    must have protected non-inherited ACL and three read-only state files:
    `manifest.json`, `device.json`, `signed-release.json`.
 2. Kernel OPEN_EXISTING checks deny write/create/delete/owner rights on
-   all five explicitly approved original project root directories, on
+   all four explicitly approved pilot project root directories, on
    the installed worker binary and on the Program Files install folder.
 3. The protected signed-release receipt, originally emitted only after
    SignPath triple-Authenticode verification, pins the exact running
@@ -178,3 +178,145 @@ receipt format does not create, provision, pair or start the service: a trusted
 administrator must establish and verify the build inputs, ACLs, state and
 service identity. Native Windows enrollment, DPAPI provisioning, recovery
 and original-host end-to-end tests remain unverified.
+
+## #371 restricted runtime admission
+
+The owner approved a four-root service pilot on 2026-12-19. AI Development
+Toolkit's original Windows root was absent (WinError 2), and the existing
+native route returned a refusal. The pilot manifest must contain exactly
+Hermes, Your Fitness Coach, Financial Horizon and the Second Brain application
+root. The service and read AppContainer explicitly deny the excluded ADT root
+even if a directory later appears there. The native reader's tool schema lists
+only the four project identifiers. Reinstating ADT requires separate review and
+approval. The legacy Windows policy and Linux roots retain their own contracts.
+
+The live owner-session READ worker was observed with an unrestricted
+owner token and write access to project files. Use the existing SCM
+candidate for a separate least-privilege deployment. Before provisioning,
+the administrator must configure the disabled service with
+`sc.exe sidtype HermesCommanderNative restricted` and independently
+verify the service account, service DACL and actual token. This command is
+a proposed operation for separate approval, not an instruction to run it now.
+
+The admission gate rejects a service token without restricting SIDs or
+with enabled administrator membership. A denied kernel open counts as
+write denial only for ERROR_ACCESS_DENIED, not sharing violations, missing
+paths, or unexpected I/O errors. Directory probes include extended attributes
+and deletion of children. These checks cover selected roots and binaries;
+a write-restricted service SID alone does not enforce a complete read
+boundary or all descendant ACLs.
+
+Before any activation, verify protected installation/state, a service-bound
+DPAPI credential, fixed read-only descendants, denied synthetic outside
+paths, reparse and rename races, process containment, and actual native
+MCP behavior. A separately reviewed provisioning and rollback transaction
+must preserve the existing owner-session reader and previous release until
+the replacement is accepted. No live change follows from this source gate.
+
+The worker checks the actual restricting SID list and requires the exact
+service SID before any protected-state or DPAPI read. Its credential
+envelope uses a dedicated SCM domain and DPAPI CurrentUser. The
+`prepare_service_device_config` primitive validates the pinned manifest,
+fresh owner-paired device and expiry before sealing. The older owner-session
+envelope cannot be admitted by this worker. Source-only one-time
+provisioning is available through the protected local pipe; the existing
+owner-authenticated pairing remains a separate authorized operation.
+
+Before launching the frozen worker, SCM attaches its own process to a
+Windows Job with kill-on-close, a five-process limit (SCM plus two
+PyInstaller launcher/interpreter pairs), and a 512 MiB aggregate memory limit.
+Breakaway is disabled. A failure to configure or join the Job prevents launch.
+The disposable SCM CI fixture exercises a real restricted virtual service
+account, read-only and denied synthetic files, service DPAPI round-trip and
+cross-identity denial. This does not establish access to every original
+project descendant, the production credential transfer, or owner-host
+rollback and live revocation.
+
+The service transport broker and the file handler are separate processes.
+The broker uses the protected `ca.crt` and `ca.sha256` files in
+ProgramData/HermesCommanderNative to connect only through the existing
+private TLS loopback. Provision the exact already approved CA and hash;
+the broker has no public transport fallback. The credential-free file
+handler runs the existing bounded MCP stdio reader as the fixed,
+zero-capability `HermesCommanderNativeRead` AppContainer. It receives
+only JSON-RPC requests through inherited pipes. The broker fails closed
+before an authenticated welcome if the isolated reader cannot initialize.
+The file process verifies its actual package SID, base service user SID,
+Session 0 token, root read and mutation
+rights, and denial of the protected device file without opening its data.
+The trusted broker proves the DOS and normalized NT volume names of the
+approved roots and scratch on the same live handles. The isolated reader
+uses the corresponding full normalized NT device path to preserve physical
+volume identity when Windows denies DOS volume-name queries to AppContainers.
+Within the AppContainer, target opens are relative to the verified project
+or directory handle with reparse traversal disabled. Directory enumeration is
+performed on that handle and returned entries are checked against their file
+identity. This avoids granting access to listing the ancestors outside the
+approved project merely to enumerate a project directory.
+Session 0 startup uses a separate noninteractive desktop within the verified
+service-owned logon window station. Only that station receives the exact
+package SID and low mandatory label for the child lifetime. The broker's
+default desktop ACL is preserved, and the child must be denied access to
+that desktop, changes to desktop/station security, and creation of additional
+desktops. The broker restores and compares the original station DACL
+and label when the reader job closes. Interactive stations are ineligible.
+
+An approved installation needs the AppContainer profile in the service
+identity, read/execute grants on the pinned binaries, a distinct
+administrator-owned low-integrity `C:\ProgramData\HermesCommanderNativeReadTemp`
+scratch directory writable by the service and package, and package RX
+only on approved source objects. Do not grant the package access to the
+private service state or Temp. The pinned Windows bootloader uses the
+private `HERMES_NATIVE_TMP` variable set by each trusted launcher because
+Windows redirects the standard TMP/TEMP variables when entering an
+AppContainer. The extracted runtime must resolve under its own fixed scratch
+before it processes requests. Provision a separate protected
+`C:\ProgramData\HermesCommanderNative\Replay` directory writable only
+by the service and administrators. A bounded SQLite journal reserves
+each request before dispatch and refuses the same request after process
+restart. The AppContainer has no access to the journal. Establish safe ACLs for protected
+descendants and newly created files; broad inherited package access on
+the whole workspace would invalidate this boundary. The fresh hosted
+Windows fixture tests the package on a disposable directory and synthetic
+credential. Owner-machine ACL/profile provisioning and a protected
+one-time transfer of a new owner-approved pairing still require a
+separately reviewed transaction.
+On ordinary reader shutdown the broker closes the request pipe, allowing the
+bootloader to remove its own extraction directory before the bounded job
+teardown. Forced termination can leave a private extraction directory; retain
+evidence and reconcile only the confirmed inactive, owner-approved scratch.
+
+### One-time owner-local service provisioning
+
+The proposed owner transaction uses an exact reviewed release and a
+disabled `HermesCommanderNative` service under its virtual account.
+Before any start, the administrator must verify the binary/receipt/state
+ACLs, exact existing private CA pin, project/package ACL plan and rollback.
+The source admission requires `sc.exe sidtype HermesCommanderNative restricted`
+and `sc.exe privs HermesCommanderNative SeChangeNotifyPrivilege`, with
+actual kernel token verification. These commands require the separate
+owner approval for the specific host and release.
+
+After a separately approved fresh owner-bound pairing and with no
+`device.json` present, a concrete administrative `sc.exe start
+HermesCommanderNative --provision` opens one local, remote-rejecting,
+administrator-only pipe for at most 60 seconds. The source-pinned
+operator `python -B -m scripts.h371_native_windows_provision
+--release-sha <approved-release> --manifest-sha256 <approved-manifest>
+--service-sha256 <approved-service-binary>` requires an elevated private
+interactive Windows terminal. It verifies the pipe's actual SCM PID and
+binary hash, uses identification-only SQOS, accepts the already paired
+credential through non-echoed input, and exclusively writes only the
+encrypted service-bound result. The service creates the fixed package
+profile and durable replay journal once; existing or interrupted
+profile/config/replay state is a HOLD.
+The service never receives an administrative impersonation token and
+does not open a public provisioning endpoint.
+
+Provisioning stops the service. Confirm the protected state and the
+service-bound DPAPI check before requesting a separate normal-start
+approval. The first grant expires after at most one hour. Reconcile
+incomplete pairing/profile/config state before another attempt; never
+reuse the old revoked identity or silently replace the existing owner
+reader. On failure retain evidence, keep the service disabled, and use
+the existing owner reader until the new isolated route is accepted.

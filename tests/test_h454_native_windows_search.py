@@ -47,6 +47,29 @@ class WindowsSearchTests(unittest.TestCase):
         self.assertEqual(content["bytes_scanned"], len(b"first\nFind-Needle\nlast\n") + len(b"\x00Needle"))
         self.assertNotIn("private", repr(content))
 
+    def test_isolated_volume_mode_reads_lists_and_searches_by_real_relative_handles(self):
+        outside = Path(self.tmp.name) / "outside-dir"
+        outside.mkdir()
+        (outside / "leak.py").write_text("needle", encoding="utf-8")
+        junction = self.root / "linked"
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(outside)],
+                       check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        with patch.object(native, "_isolated_volume_map", None):
+            native.configure_isolated_volume_map(native.prepare_isolated_volume_map([str(self.root)]),
+                                                  [str(self.root)])
+            self.assertEqual(native.handle_native_list("hermes")["entries"],
+                             [{"name": "src", "kind": "directory"}])
+            self.assertEqual(native.handle_native_request("hermes", r"src\safe.py", "stat")["kind"], "file")
+            self.assertEqual(native.handle_native_request("hermes", r"src\safe.py", "read")["size_bytes"], 23)
+            with self.assertRaises(native.NativeReadRefused):
+                native.handle_native_request("hermes", r"linked\leak.py", "read")
+            with self.assertRaises(native.NativeReadRefused):
+                native.handle_native_request("hermes", "hardlink.py", "read")
+            self.assertEqual(search.search("hermes", "needle", mode="content", relative_root="")["matches"],
+                             [{"path": r"src\safe.py", "line": 2}])
+            page = search.search("hermes", "safe", mode="names", relative_root="src", cursor="")
+            self.assertEqual(page["matches"], [{"path": r"src\safe.py", "kind": "file"}])
+
     def test_paged_search_reaches_more_than_512_entries(self):
         for index in range(550):
             (self.code / f'needle-{index:04}.py').write_bytes(b'')

@@ -147,6 +147,22 @@ internal static class Program
                 NATIVE_OS_IDENTITY_DENIED, 0);
             return;
         }
+        // Only a concrete administrative SCM start with the one-time
+        // provisioning argument may open the local protected pipe.
+        if (argc == 2 && argv != IntPtr.Zero &&
+            Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, IntPtr.Size)) == "--provision")
+        {
+            Report(SERVICE_START_PENDING, NO_ERROR, 0, 65000);
+            bool provisioned = NativeProvisionPipe.Run(Revision()).GetAwaiter().GetResult();
+            Report(SERVICE_STOPPED, provisioned ? NO_ERROR : ERROR_SERVICE_SPECIFIC_ERROR,
+                provisioned ? 0u : NATIVE_NOT_PROVISIONED, 0);
+            return;
+        }
+        if (argc != 1)
+        {
+            Report(SERVICE_STOPPED, ERROR_SERVICE_SPECIFIC_ERROR, NATIVE_NOT_PROVISIONED, 0);
+            return;
+        }
         // Kernel file-handle and protected NTFS ACL preflight, not a grant.
         // Missing state or broad original project ACL always fail closed.
         if (!NativeHostAdmission.PrivateStateIsConfined() ||

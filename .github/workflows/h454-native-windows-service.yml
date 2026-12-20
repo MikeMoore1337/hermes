@@ -9,6 +9,11 @@ on:
       - tests/test_h454_native_windows_service.py
       - tests/h454_native_windows_scm_worker_auth/**
       - scripts/h454_native_win32_worker.py
+      - scripts/h371_native_windows_provision.py
+      - tests/test_h371_native_windows_provision.py
+      - device_fabric/windows_native_read_pipe.py
+      - device_fabric/windows_native_service_desktop.py
+      - device_fabric/windows_appcontainer_terminal.py
       - scripts/h15_native_windows_outbound.py
       - device_fabric/windows_native_reenrollment.py
       - .github/workflows/h454-native-windows-service.yml
@@ -32,6 +37,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python -B -m unittest -v tests.test_h454_native_windows_service
           if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_SERVICE_SOURCE_DENIED' }
+          python -B -m unittest -v tests.test_h371_native_windows_provision
+          if ($LASTEXITCODE -ne 0) { throw 'H371_WIN32_PROVISION_CLIENT_DENIED' }
       - name: Set up free .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
@@ -125,4 +132,186 @@ jobs:
               & sc.exe delete $name | Out-Null
               if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_SCM_CLEANUP_DENIED' }
             }
+          }
+      - name: Prove restricted virtual service identity, NTFS and DPAPI on disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'HermesCommanderNative'
+          $root = Join-Path $env:ProgramData "HermesH371Fixture-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $build = Join-Path $env:RUNNER_TEMP 'h371-frozen-reader-fixture'
+          $exe = (Resolve-Path 'tests/h454_native_windows_scm_worker_auth/bin/Release/net10.0-windows/HermesNativeWorkerReceiptTests.exe').Path
+          $python = (Get-Command python.exe).Source
+          $probe = (Resolve-Path 'tests/h454_native_windows_scm_worker_auth/probe_service.py').Path
+          if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $build) -or
+              (Get-Service -Name $name -ErrorAction SilentlyContinue)) {
+            throw 'H371_FIXTURE_COLLISION'
+          }
+          $created = $false
+          try {
+            $binary = '"' + $exe + '" --service-fixture "' + $python + '" "' + $probe + '" "' + $root + '"'
+            & sc.exe create $name binPath= $binary start= disabled type= own obj= "NT SERVICE\HermesCommanderNative" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_CREATE_DENIED' }
+            $created = $true
+            & sc.exe sidtype $name restricted | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SIDTYPE_DENIED' }
+            & sc.exe privs $name SeChangeNotifyPrivilege | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PRIVILEGES_DENIED' }
+            $sid = ([System.Security.Principal.NTAccount]::new("NT SERVICE\HermesCommanderNative")).Translate([System.Security.Principal.SecurityIdentifier]).Value
+            $service = "*$sid"
+            # Derive the deterministic package SID without creating an
+            # owner profile. Only the disposable service fixture creates it.
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Security.Principal;
+          public static class H371PackageSid {
+            [DllImport("userenv.dll", CharSet=CharSet.Unicode)]
+            static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+            [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
+            [DllImport("kernel32.dll", SetLastError=true)]
+            public static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
+            public static string Read() {
+              IntPtr sid;
+              if (DeriveAppContainerSidFromAppContainerName("HermesCommanderNativeRead", out sid) != 0 || sid == IntPtr.Zero)
+                throw new InvalidOperationException();
+              try { return new SecurityIdentifier(sid).Value; }
+              finally { FreeSid(sid); }
+            }
+          }
+          '@
+            $package = '*' + [H371PackageSid]::Read()
+            foreach ($leaf in @('read', 'outside', 'receipt', 'app-temp', 'image')) {
+              New-Item -ItemType Directory -Path (Join-Path $root $leaf) -Force | Out-Null
+            }
+            # Use the same frozen Python bootloader as production. The
+            # package SID receives RX only on the synthetic binary, not
+            # the Python installation, repository or other runner files.
+            python -m pip install --disable-pip-version-check --no-cache-dir --no-input 'pyinstaller==6.22.3'
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGER_DENIED' }
+            New-Item -ItemType Directory -Path (Join-Path $build 'work'), (Join-Path $build 'spec') -Force | Out-Null
+            python -m PyInstaller --onefile --clean --noconfirm --console --runtime-tmpdir '%HERMES_NATIVE_TMP%' --paths $env:GITHUB_WORKSPACE --distpath (Join-Path $root 'image') --workpath (Join-Path $build 'work') --specpath (Join-Path $build 'spec') --name H371ReadFixture tests/h454_native_windows_scm_worker_auth/probe_appcontainer.py
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $root 'image/H371ReadFixture.exe'))) {
+              throw 'H371_FIXTURE_FROZEN_BUILD_DENIED'
+            }
+            [IO.File]::WriteAllBytes((Join-Path $root 'read/sample.txt'), [Text.Encoding]::ASCII.GetBytes('public fixture'))
+            [IO.File]::WriteAllBytes((Join-Path $root 'read/.env'), [Text.Encoding]::ASCII.GetBytes('synthetic protected fixture'))
+            New-Item -ItemType Directory -Path (Join-Path $root 'read/.git') | Out-Null
+            [IO.File]::WriteAllBytes((Join-Path $root 'read/.git/config'), [Text.Encoding]::ASCII.GetBytes('synthetic protected fixture'))
+            [IO.File]::WriteAllBytes((Join-Path $root 'outside/sample.txt'), [Text.Encoding]::ASCII.GetBytes('synthetic denied fixture'))
+            # Only these disposable test paths are changed. Give the service
+            # traversal on the parent, read on one leaf and write on receipt.
+            foreach ($entry in @(
+              @{ Path=$root; Grant="${service}:(RX)" },
+              @{ Path=(Join-Path $root 'read'); Grant="${service}:(OI)(CI)(RX)" },
+              @{ Path=(Join-Path $root 'outside'); Grant=$null },
+              @{ Path=(Join-Path $root 'receipt'); Grant="${service}:(OI)(CI)(M)" },
+              @{ Path=(Join-Path $root 'app-temp'); Grant="${service}:(OI)(CI)(M)" },
+              @{ Path=(Join-Path $root 'image'); Grant="${service}:(OI)(CI)(RX)" }
+            )) {
+              & icacls.exe $entry.Path /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)(F)' '*S-1-5-18:(OI)(CI)(F)' | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_ACL_DENIED' }
+              if ($entry.Grant) {
+                & icacls.exe $entry.Path /grant:r $entry.Grant | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_SERVICE_ACL_DENIED' }
+              }
+            }
+            foreach ($entry in @(
+              @{ Path=$root; Grant="${package}:(RX)" },
+              @{ Path=(Join-Path $root 'read'); Grant="${package}:(OI)(CI)(RX)" },
+              @{ Path=(Join-Path $root 'app-temp'); Grant="${package}:(OI)(CI)(M)" },
+              @{ Path=(Join-Path $root 'image'); Grant="${package}:(OI)(CI)(RX)" }
+            )) {
+              & icacls.exe $entry.Path /grant:r $entry.Grant | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_ACL_DENIED' }
+            }
+            foreach ($path in @((Join-Path $root 'read/.env'), (Join-Path $root 'read/.git'))) {
+              & icacls.exe $path /inheritance:r /grant:r '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PROTECTED_DESCENDANT_ACL_DENIED' }
+            }
+            & icacls.exe (Join-Path $root 'read/.git/config') /inheritance:r /grant:r '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PROTECTED_FILE_ACL_DENIED' }
+            & icacls.exe (Join-Path $root 'app-temp') /setintegritylevel '(OI)(CI)L' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_PACKAGE_INTEGRITY_DENIED' }
+            New-Item -ItemType Junction -Path (Join-Path $root 'read/linked') -Target (Join-Path $root 'outside') | Out-Null
+            & sc.exe config $name start= demand | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_DEMAND_DENIED' }
+            $PSNativeCommandUseErrorActionPreference = $false
+            & sc.exe start $name *> $null
+            $actual = $null
+            $pipePassed = $false
+            for ($attempt=0; $attempt -lt 190; $attempt++) {
+              Start-Sleep -Milliseconds 500
+              $actual = Get-CimInstance Win32_Service -Filter "Name='$name'"
+              if ($actual.State -eq 'Stopped' -and
+                  ($actual.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $root 'receipt/synthetic-envelope.bin')))) { break }
+              if (-not $pipePassed -and $actual.ProcessId -gt 0) {
+                $client = [IO.Pipes.NamedPipeClientStream]::new('.', 'HermesCommanderNativeProvision',
+                  [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::None,
+                  [Security.Principal.TokenImpersonationLevel]::Identification)
+                try {
+                  try { $client.Connect(100) } catch [TimeoutException] { continue }
+                  $serverPid = [uint32]0
+                  if (-not [H371PackageSid]::GetNamedPipeServerProcessId($client.SafePipeHandle.DangerousGetHandle(), [ref]$serverPid) -or
+                      $serverPid -ne $actual.ProcessId) { throw 'H371_FIXTURE_PIPE_WRONG_SERVER' }
+                  $challenge = [Text.Encoding]::ASCII.GetBytes('synthetic')
+                  $client.Write([byte[]](0,0,0,9), 0, 4)
+                  $client.Write($challenge, 0, 9)
+                  $client.Flush()
+                  $header = [byte[]]::new(4)
+                  $client.ReadExactly($header, 0, 4)
+                  if (($header -join ',') -ne '0,0,0,10') { throw 'H371_FIXTURE_PIPE_FRAME_DENIED' }
+                  $reply = [byte[]]::new(10)
+                  $client.ReadExactly($reply, 0, 10)
+                  if ([Text.Encoding]::ASCII.GetString($reply) -cne 'fixture-ok') { throw 'H371_FIXTURE_PIPE_REPLY_DENIED' }
+                  $pipePassed = $true
+                } finally { $client.Dispose() }
+              }
+            }
+            if ($actual.State -ne 'Stopped' -or $actual.ExitCode -ne 0 -or
+                -not $pipePassed -or -not (Test-Path -LiteralPath (Join-Path $root 'receipt/synthetic-envelope.bin'))) {
+              $stage = Join-Path $root 'receipt/fixture-stage.txt'
+              if(Test-Path -LiteralPath $stage) { Get-Content -LiteralPath $stage }
+              throw "H371_FIXTURE_FAILED_STATE=$($actual.State)_CODE=$($actual.ExitCode)_SPECIFIC=$($actual.ServiceSpecificExitCode)"
+            }
+            $env:H371_SYNTHETIC_ENVELOPE = Join-Path $root 'receipt/synthetic-envelope.bin'
+            @'
+          import hashlib, os
+          from pathlib import Path
+          from scripts import h454_native_win32_worker as worker
+          from tests.test_h454_windows_native_reenrollment import DEVICE, service_manifest as manifest
+          sealed = Path(os.environ["H371_SYNTHETIC_ENVELOPE"]).read_bytes()
+          entropy = worker._service_entropy(manifest_sha256=hashlib.sha256(manifest()).hexdigest(), device_id=DEVICE)
+          try:
+              worker.dpapi._crypt(sealed, entropy, decrypt=True)
+          except worker.dpapi.NativeDpapiDenied:
+              print("H371_OWNER_DPAPI_CROSS_IDENTITY=DENIED")
+          else:
+              raise SystemExit(2)
+          '@ | python -B -
+            if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_OWNER_UNSEAL_NOT_DENIED' }
+            if (Get-ChildItem -LiteralPath (Join-Path $root 'app-temp') -Directory -Force | Where-Object Name -Like '_MEI*') {
+              throw 'H371_FIXTURE_READER_EXTRACTION_NOT_CLEAN'
+            }
+            Write-Output 'H371_RESTRICTED_SERVICE_NTFS_DPAPI_FIXTURE=PASS'
+            Write-Output 'H371_APPCONTAINER_READ_PIPE_FIXTURE=PASS'
+            Write-Output 'H371_APPCONTAINER_READ_LIST_SEARCH_JUNCTION_FIXTURE=PASS'
+            Write-Output 'H371_APPCONTAINER_PRIVATE_TMP_CLEAN=PASS'
+            Write-Output 'H371_ADMIN_ONLY_PROVISION_PIPE_FIXTURE=PASS'
+          } finally {
+            if ($created) {
+              & sc.exe stop $name *> $null
+              & sc.exe config $name start= disabled | Out-Null
+              & sc.exe delete $name | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'H371_FIXTURE_CLEANUP_DENIED' }
+            }
+            $junction = Join-Path $root 'read/linked'
+            if (Test-Path -LiteralPath $junction) {
+              if (-not ((Get-Item -LiteralPath $junction -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'H371_FIXTURE_JUNCTION_CLEANUP_DENIED'
+              }
+              Remove-Item -LiteralPath $junction -Force
+            }
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+            if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
           }

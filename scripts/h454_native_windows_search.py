@@ -33,7 +33,10 @@ def _locked_directory(project: str, relative: str):
         for index in range(len(parts) + 1):
             if index:
                 _, path = native.build_request(project, "\\".join(parts[:index]), "stat")
-            handle = native._opened(api, path, content=False, lock_rename=True)
+            if index and native._isolated_volume_map is not None:
+                handle = native._opened_relative(handles[-1], parts[index - 1], content=False, lock_rename=True)
+            else:
+                handle = native._opened(api, path, content=False, lock_rename=True)
             handles.append(handle)
             info = native._metadata(api, handle)
             final = native._final_path(api, handle)
@@ -43,7 +46,7 @@ def _locked_directory(project: str, relative: str):
                 or (index == 0 and final != expected_root)
                 or (index and not final.startswith(expected_root + "\\"))):
                 raise native.NativeReadRefused("search_path_denied")
-        yield api, path, expected_root
+        yield api, path, expected_root, handles[-1]
     finally:
         for handle in reversed(handles):
             api.CloseHandle(handle)
@@ -79,24 +82,39 @@ def search(project: str, query: str, *, mode: str, relative_root: str,
                 truncated = True
                 break
             handles_opened += handles_needed
-            with _locked_directory(project, directory) as (api, path, root):
+            with _locked_directory(project, directory) as (api, path, root, directory_handle):
                 names = []
-                with os.scandir(path) as iterator:
-                    for entry in iterator:
+                if native._isolated_volume_map is not None:
+                    for entry in native._directory_entries(api, directory_handle):
                         if entries_scanned >= MAX_ENTRIES:
                             truncated = True
                             halted = True
                             break
                         entries_scanned += 1
-                        names.append(entry.name)
-                for name in sorted(names, key=lambda value: (value.casefold(), value)):
+                        if not entry[1] & native.FILE_ATTRIBUTE_REPARSE_POINT:
+                            names.append((entry[0], entry[2]))
+                else:
+                    with os.scandir(path) as iterator:
+                        for entry in iterator:
+                            if entries_scanned >= MAX_ENTRIES:
+                                truncated = True
+                                halted = True
+                                break
+                            entries_scanned += 1
+                            names.append((entry.name, None))
+                for name, file_id in sorted(names, key=lambda value: (value[0].casefold(), value[0])):
                     relative = directory + "\\" + name if directory else name
                     try:
                         _, child_path = native.build_request(project, relative, "stat")
-                        child = native._opened(api, child_path, content=False, lock_rename=True)
+                        if native._isolated_volume_map is not None:
+                            child = native._opened_relative(directory_handle, name, content=False, lock_rename=True)
+                        else:
+                            child = native._opened(api, child_path, content=False, lock_rename=True)
                         try:
                             info = native._metadata(api, child)
                             expected = ntpath.normcase(ntpath.normpath(child_path))
+                            if file_id is not None and (info.nFileIndexHigh << 32 | info.nFileIndexLow) != file_id:
+                                continue
                             if native._final_path(api, child) != expected or not expected.startswith(root + "\\"):
                                 continue
                             is_dir = bool(info.dwFileAttributes & native.FILE_ATTRIBUTE_DIRECTORY)
@@ -120,8 +138,20 @@ def search(project: str, query: str, *, mode: str, relative_root: str,
                                     truncated = True
                                     continue
                                 try:
-                                    result = native.handle_native_request(project, relative, "read")
-                                    data = base64.b64decode(result["data"], validate=True)
+                                    if native._isolated_volume_map is not None:
+                                        native.build_request(project, relative, "read")
+                                        source = native._opened_relative(directory_handle, name, content=True)
+                                        try:
+                                            source_info = native._metadata(api, source)
+                                            if ((source_info.nFileIndexHigh << 32 | source_info.nFileIndexLow) != file_id
+                                                or native._final_path(api, source) != expected):
+                                                raise native.NativeReadRefused("file_changed_during_read")
+                                            data = native._read_verified_handle(api, source, source_info, expected)
+                                        finally:
+                                            api.CloseHandle(source)
+                                    else:
+                                        result = native.handle_native_request(project, relative, "read")
+                                        data = base64.b64decode(result["data"], validate=True)
                                 except (native.NativeReadRefused, OSError, ValueError):
                                     # A failed read may already have consumed bytes; stop the search.
                                     truncated = True
