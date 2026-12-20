@@ -39,6 +39,12 @@ internal static class NativeAclFixture
                 Require(!NativeHostAdmission.IsExplicitAccessDenial(true, error), "UNRELATED_OPEN_FAILURE_ACCEPTED");
             Require(!NativeHostAdmission.IsExplicitAccessDenial(false, 5), "SUCCESSFUL_WRITE_OPEN_ACCEPTED");
             Require(!NativeHostAdmission.HasRestrictedServiceToken(), "NON_SERVICE_TOKEN_ACCEPTED");
+            Require(NativeHostAdmission.IsServiceContext(0, 0, true), "SERVICE_CONTEXT");
+            Require(!NativeHostAdmission.IsServiceContext(1, 0, true), "INTERACTIVE_SESSION");
+            Require(!NativeHostAdmission.IsServiceContext(0, 1, true), "ELEVATED");
+            Require(!NativeHostAdmission.IsServiceContext(0, 0, false), "NO_SERVICE_LOGON");
+            if (Environment.UserInteractive)
+                Require(!NativeHostAdmission.HasServiceContext(user), "INTERACTIVE_CONTEXT");
             DirectorySecurity baseline = SafeAcl(sid);
             Require(NativeHostAdmission.RestrictedDaclForIdentity(
                 baseline, sid), "SAFE_READ_REFUSED");
