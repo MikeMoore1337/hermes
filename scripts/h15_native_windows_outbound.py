@@ -232,7 +232,16 @@ def run_session(config: Settings, connector: Callable[..., Any],
             (not callable(local_session_factory) or not fresh_native))
         or (on_verified_welcome is not None and not callable(on_verified_welcome))):
         raise NativeTransportDenied("invalid_native_profile")
-    if fresh_native:
+    if (fresh_native and local_session_factory is not None and not legacy_catalog
+        and type(config.device_id) is str
+        and re.fullmatch(r"h454-win-scm-[0-9a-f]{32}", config.device_id)):
+        if (type(config.device_token) is not str
+            or not FRESH_BEARER.fullmatch(config.device_token)
+            or config.websocket_url != "wss://hermes.mikemoore.top/ws"):
+            raise NativeTransportDenied("scm_hello_denied")
+        greeting = hello(config)
+        greeting["device"]["name"] = "H454 Windows SCM read-only"
+    elif fresh_native:
         greeting = fresh_native_hello(config, legacy_catalog=legacy_catalog)
     else:
         if config.device_id != EXPECTED_DEVICE_ID:

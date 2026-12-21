@@ -30,6 +30,7 @@ from scripts import h15_native_windows_outbound as outbound
 SCHEMA = "h454-new-win32-read-session-v1"
 RELAY = "wss://hermes.mikemoore.top/ws"
 REVOKED_LEGACY_ID = "h454-win-01335a1f6e6705b4"
+SCM_ID = re.compile(r"h454-win-scm-[0-9a-f]{32}\Z")
 NEW_ID = re.compile(r"h454-win-native-[0-9a-f]{32}\Z")
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -117,7 +118,7 @@ def parse_local_session(
             or type(fields["manifest_sha256"]) is not str
             or fields["manifest_sha256"] != expected_manifest_sha256
             or type(fields["device_id"]) is not str
-            or NEW_ID.fullmatch(fields["device_id"]) is None
+            or (SCM_ID if windows_service_pilot else NEW_ID).fullmatch(fields["device_id"]) is None
             or fields["device_id"] == REVOKED_LEGACY_ID
             or type(fields["relay_url"]) is not str
             or fields["relay_url"] != RELAY
@@ -148,6 +149,7 @@ def _strict_gate(
     service_os_verified: Callable[[], bool],
     owner_pair_verified: Callable[[], bool],
     is_device_revoked: Callable[[], bool],
+    isolated_reader: bool = False,
     utcnow: Callable[[], float],
 ) -> None:
     """All callbacks must originate from a future trusted local operator."""
@@ -160,7 +162,8 @@ def _strict_gate(
             or type(candidate.manifest_sha256) is not str
             or SHA64.fullmatch(candidate.manifest_sha256) is None
             or type(candidate.device_id) is not str
-            or NEW_ID.fullmatch(candidate.device_id) is None
+            or (NEW_ID.fullmatch(candidate.device_id) is None and not (
+                isolated_reader and SCM_ID.fullmatch(candidate.device_id)))
             or candidate.device_id == REVOKED_LEGACY_ID
             or type(candidate.relay_url) is not str
             or candidate.relay_url != RELAY
@@ -246,6 +249,7 @@ def run_once(
     def gate() -> None:
         _strict_gate(
             candidate, service_os_verified=service_os_verified,
+            isolated_reader=local_session_factory is not None and not legacy_catalog,
             owner_pair_verified=owner_pair_verified,
             is_device_revoked=is_device_revoked, utcnow=utcnow,
         )

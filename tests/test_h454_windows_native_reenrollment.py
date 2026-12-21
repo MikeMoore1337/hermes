@@ -18,6 +18,7 @@ from scripts import h15_native_windows_outbound as outbound
 
 RELEASE = "a" * 40
 ARTIFACT = "b" * 64
+SCM_DEVICE = "h454-win-scm-" + "c"*32
 DEVICE = "h454-win-native-" + "c" * 32
 SEALED = b"mock-encrypted-not-a-real-token-" + b"z" * 64
 BEARER = "brc_dev_" + "z" * 64
@@ -61,6 +62,7 @@ def service_manifest() -> bytes:
 
 
 def service_config(**kwargs) -> bytes:
+    kwargs.setdefault("device", SCM_DEVICE)
     return config(pilot=True, **kwargs)
 
 
@@ -78,7 +80,7 @@ class NewWindowsIdentityParserTests(unittest.TestCase):
         config_bytes = service_config()
         admitted = native.parse_local_session(pilot, config_bytes, expected_release=RELEASE,
             expected_manifest_sha256=hashlib.sha256(pilot).hexdigest(), windows_service_pilot=True)
-        self.assertEqual(admitted.device_id, DEVICE)
+        self.assertEqual(admitted.device_id, SCM_DEVICE)
         with self.assertRaises(native.WindowsNativeIdentityDenied):
             native.parse_local_session(pilot, config_bytes, expected_release=RELEASE,
                 expected_manifest_sha256=hashlib.sha256(pilot).hexdigest())

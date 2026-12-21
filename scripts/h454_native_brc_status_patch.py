@@ -26,6 +26,8 @@ ROUTE = """  // H454: owner-paired status introspection for native agent revocat
     const row = store.getDeviceByToken(auth.slice(7));
     const owner = store.getUserByName(cfg.adminUser);
     const profiles = [
+      {name:'H454 Windows SCM read-only',platform:'win32',
+       id:/^h454-win-scm-[a-f0-9]{32}$/},
       {name:'H454 Windows native read-only',platform:'win32',
        id:/^h454-win-native-[a-f0-9]{32}$/},
       {name:'H454 Windows personal Commander',platform:'win32',

@@ -180,11 +180,11 @@ def service_sid_verified() -> bool:
 
 
 def _service_entropy(*, manifest_sha256: str, device_id: str) -> bytes:
-    # Separate the service envelope from the owner-session READ envelope.
-    return hashlib.sha256(
-        b"H454\0NATIVE_SCM_SERVICE\0V1\0" +
-        dpapi._entropy(manifest_sha256=manifest_sha256, device_id=device_id)
-    ).digest()
+    if (type(device_id) is str and re.fullmatch(r"h454-win-scm-[0-9a-f]{32}", device_id)
+            and type(manifest_sha256) is str and SHA64.fullmatch(manifest_sha256)):
+        return hashlib.sha256(b"H371\0SCM_V1\0" + manifest_sha256.encode("ascii")
+                              + device_id.encode("ascii")).digest()
+    raise Win32WorkerDenied("native_win32_worker_denied")
 
 
 def seal_service_bearer(bearer: str, *, manifest_sha256: str, device_id: str) -> bytes:
@@ -399,8 +399,8 @@ def run_trusted_once(
             def owner_status(*, target, device_id, bearer, base_url):
                 if base_url != PUBLIC:
                     raise Win32WorkerDenied("native_win32_worker_denied")
-                return lambda: private_tls.bearer_state(
-                    relay, target=target, device_id=device_id, bearer=bearer)
+                from device_fabric.h371_scm_status import active as scm_active
+                return lambda: scm_active(relay, device_id, bearer)
         bearer = unseal(
             candidate.sealed_bearer,
             manifest_sha256=digest, device_id=candidate.device_id,
@@ -455,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
             or not read_pipe.configure_reader_volumes(read_pipe.SCRATCH)
             or not read_pipe.verified_frozen_scratch(read_pipe.SCRATCH)
             or not read_pipe.verified_reader_desktop() or not read_pipe.verified_read_roots()
+            or not read_pipe.verified_scm_descendants()
             or not read_pipe.verified_excluded_pilot_root()):
             return 2
         return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
