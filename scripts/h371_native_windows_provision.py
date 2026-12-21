@@ -190,6 +190,8 @@ def _write_new(kernel, advapi, data: bytes) -> None:
 
 def main(argv=None) -> int:
     parser = worker._SafeParser(description=__doc__)
+    parser.add_argument("--pair-scm", action="store_true",
+                        help="Use owner-confirmed private SCM registration before local handoff")
     parser.add_argument("--release-sha", required=True)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--service-sha256", required=True)
@@ -220,10 +222,21 @@ def main(argv=None) -> int:
             wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
         kernel.FlushFileBuffers.argtypes = [wintypes.HANDLE]
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            device = getpass.getpass("Owner-paired native device ID: ")
-            bearer = getpass.getpass("Owner-paired bearer: ")
+        if args.pair_scm:
+            from scripts.h371_windows_scm_client import enroll
+            if not sys.stdout.isatty() or input("Type PAIR SCM to register: ") != "PAIR SCM":
+                raise ProvisionDenied()
+            paired = enroll(args.release_sha, lambda code: print(
+                "Owner code (private VPS terminal only):", code, flush=True))
+            device, bearer = paired.device_id, paired.token
+            # The service pipe lasts only 60 seconds. Never start it during polling.
+            if input("Start approved --provision session, then type READY: ") != "READY":
+                raise ProvisionDenied()
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                device = getpass.getpass("Owner-paired native device ID: ")
+                bearer = getpass.getpass("Owner-paired bearer: ")
         expiry = int(time.time()) + 3600
         request = json.dumps({"device_id": device, "bearer": bearer, "expires_at": expiry},
                              ensure_ascii=True, separators=(",", ":")).encode("ascii")

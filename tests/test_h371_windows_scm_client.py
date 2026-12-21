@@ -54,3 +54,23 @@ class TestWindowsSCM(unittest.TestCase):
                 access.side_effect = lambda a, p, r: (
                     (True, 0) if p.endswith(suffix) and r == bit else probe(a, p, r))
                 self.assertFalse(pipe.verified_scm_descendants())
+
+    def test_scm_status_and_envelope(self):
+        from device_fabric import h371_scm_status
+        from scripts import h454_native_win32_worker as worker
+
+        identity = "h454-win-scm-" + "a"*32
+        digest = "b"*64
+        self.assertNotEqual(
+            worker._service_entropy(manifest_sha256=digest, device_id=identity),
+            worker._service_entropy(manifest_sha256=digest, device_id="h454-win-native-"+"a"*32))
+        relay = client.tls.PrivateRelay("windows", "a"*40, client.tls.WINDOWS_LOOPBACK, b"fixture")
+        sock = MagicMock()
+        sock.__enter__.return_value = sock
+        with patch.object(client.tls, "_connection", return_value=sock):
+            for device, ok in [(identity, True), ("h454-win-scm-"+"b"*32, False)]:
+                raw = ('{"schema":"h454-native-device-status-v1","device_id":"' + device
+                       + '","active":true,"owner_bound":true}').encode()
+                sock.makefile.return_value = io.BytesIO(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + raw)
+                self.assertEqual(h371_scm_status.active(relay, identity, "brc_dev_"+"x"*48), ok)

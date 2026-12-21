@@ -180,6 +180,10 @@ def service_sid_verified() -> bool:
 
 
 def _service_entropy(*, manifest_sha256: str, device_id: str) -> bytes:
+    if (type(device_id) is str and re.fullmatch(r"h454-win-scm-[0-9a-f]{32}", device_id)
+            and type(manifest_sha256) is str and SHA64.fullmatch(manifest_sha256)):
+        return hashlib.sha256(b"H371\0SCM_V1\0" + manifest_sha256.encode("ascii")
+                              + device_id.encode("ascii")).digest()
     # Separate the service envelope from the owner-session READ envelope.
     return hashlib.sha256(
         b"H454\0NATIVE_SCM_SERVICE\0V1\0" +
@@ -399,6 +403,9 @@ def run_trusted_once(
             def owner_status(*, target, device_id, bearer, base_url):
                 if base_url != PUBLIC:
                     raise Win32WorkerDenied("native_win32_worker_denied")
+                if device_id.startswith("h454-win-scm-"):
+                    from device_fabric.h371_scm_status import active as scm_active
+                    return lambda: scm_active(relay, device_id, bearer)
                 return lambda: private_tls.bearer_state(
                     relay, target=target, device_id=device_id, bearer=bearer)
         bearer = unseal(
