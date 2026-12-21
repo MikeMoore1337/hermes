@@ -21,7 +21,7 @@ from device_fabric import windows_native_reenrollment as admission
 from device_fabric import windows_native_service_desktop as desktop
 from scripts import h454_native_win32_worker as worker
 from tests.test_h454_windows_native_reenrollment import (
-    BEARER, SCM_DEVICE as DEVICE, RELEASE, SEALED, service_manifest as manifest, service_config as config,
+    BEARER, DEVICE as OWNER_DEVICE, SCM_DEVICE as DEVICE, RELEASE, SEALED, service_manifest as manifest, service_config as config,
 )
 
 class FakeReader(worker.read_pipe.mcp.McpSession):
@@ -425,7 +425,10 @@ class Win32KernelIdentityNegative(unittest.TestCase):
     def test_service_envelope_is_incompatible_with_owner_envelope(self):
         digest = hashlib.sha256(manifest()).hexdigest()
         scope = {"manifest_sha256": digest, "device_id": DEVICE}
-        owner_blob = worker.dpapi.seal_for_current_user(BEARER, **scope)
+        owner_scope = {"manifest_sha256": digest, "device_id": OWNER_DEVICE}
+        with self.assertRaises(worker.dpapi.NativeDpapiDenied):
+            worker.dpapi.seal_for_current_user(BEARER, **scope)
+        owner_blob = worker.dpapi.seal_for_current_user(BEARER, **owner_scope)
         # Simulate the service identity gate only; the crypto is real DPAPI
         # under the disposable runner's account, not the service account.
         with patch.object(worker, "service_sid_verified", return_value=True):
@@ -434,7 +437,7 @@ class Win32KernelIdentityNegative(unittest.TestCase):
             service_blob = worker.seal_service_bearer(BEARER, **scope)
             self.assertEqual(worker.unseal_service_bearer(service_blob, **scope), BEARER)
             with self.assertRaises(worker.dpapi.NativeDpapiDenied):
-                worker.dpapi.unseal_for_current_user(service_blob, **scope)
+                worker.dpapi.unseal_for_current_user(service_blob, **owner_scope)
 
             expiry = int(time.time()) + 200
             config_bytes = worker.prepare_service_device_config(

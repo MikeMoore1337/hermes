@@ -17,7 +17,7 @@ from device_fabric import windows_native_read_pipe as pipe
 from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, TerminalDenied
 from device_fabric.windows_native_service_desktop import ServiceReaderDesktop, DesktopDenied
 from device_fabric.personal_replay import PersonalReplay
-from tests.test_h454_windows_native_reenrollment import BEARER, DEVICE, RELEASE, service_manifest as manifest
+from tests.test_h454_windows_native_reenrollment import BEARER, SCM_DEVICE as DEVICE, RELEASE, service_manifest as manifest
 
 
 class FixtureProcess:
