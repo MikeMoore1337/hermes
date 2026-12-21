@@ -17,6 +17,8 @@ ANCHOR = "    const deviceId = device_id || row.device_id || "
 BLOCK = """    // H454: native ID comes from the authenticated owner's bound device
     // code, NEVER from agent-controlled device_id or a spoofed name.
     const nativeProfile = [
+      { name: 'H454 Windows SCM read-only', platform: 'win32',
+        id: /^h454-win-scm-[0-9a-f]{32}$/ },
       { name: 'H454 Windows native read-only', platform: 'win32',
         id: /^h454-win-native-[0-9a-f]{32}$/ },
       { name: 'H454 Windows personal Commander', platform: 'win32',
