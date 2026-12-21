@@ -440,6 +440,30 @@ def run_trusted_once(
         raise Win32WorkerDenied("native_win32_worker_denied") from None
 
 
+def offline_isolation_check() -> int:
+    """A fixed handshake only. No configuration, DPAPI, MCP tools or relay."""
+    try:
+        if not service_sid_verified() or not read_pipe.verified_frozen_scratch(str(STATE / "Temp")):
+            return 2
+        read_pipe.prepare_profile()
+        reader = read_pipe.NativeReadPipe.launch()
+        try:
+            # The isolated child serves only after all kernel probes succeed.
+            reply = reader.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                   "params": {"protocolVersion": read_pipe.mcp.PROTOCOL,
+                                              "capabilities": {}, "clientInfo": {
+                                                  "name": "offline-acl", "version": "1"}}})
+            result = reply.get("result")
+            if (not isinstance(result, dict) or result.get("serverInfo") != read_pipe.mcp.SERVER
+                    or result.get("protocolVersion") != read_pipe.mcp.PROTOCOL):
+                return 2
+        finally:
+            reader.close()
+        return 0
+    except Exception:
+        return 2
+
+
 class _SafeParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         # argparse's default error includes unknown values, which could
@@ -449,6 +473,8 @@ class _SafeParser(argparse.ArgumentParser):
 
 def main(argv: list[str] | None = None) -> int:
     actual_args = sys.argv[1:] if argv is None else argv
+    if actual_args == ["--offline-isolation"]:
+        return offline_isolation_check()
     if actual_args == ["--isolated-read-stdio"]:
         # This branch accepts no bearer, manifest, executable or root input.
         if (not read_pipe.configure_service_pilot_roots()

@@ -155,8 +155,9 @@ internal static class NativeWorkerSupervisor
         return Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
     }
 
-    internal static Process? TryLaunch(string revision, bool provisioning = false)
+    internal static Process? TryLaunch(string revision, bool provisioning = false, bool isolation = false)
     {
+        if (isolation && !provisioning) return null;
         Process? child = null;
         try
         {
@@ -215,13 +216,20 @@ internal static class NativeWorkerSupervisor
                 RedirectStandardError = true,
                 RedirectStandardInput = provisioning,
             };
-            if (provisioning)
-                settings.ArgumentList.Add("--provision-stdio");
+            if (isolation)
+            {
+                settings.ArgumentList.Add("--offline-isolation");
+            }
             else
-                settings.ArgumentList.Add("--run-once");
-            settings.ArgumentList.Add("--service-supervised");
-            settings.ArgumentList.Add("--release-sha");
-            settings.ArgumentList.Add(revision);
+            {
+                if (provisioning)
+                    settings.ArgumentList.Add("--provision-stdio");
+                else
+                    settings.ArgumentList.Add("--run-once");
+                settings.ArgumentList.Add("--service-supervised");
+                settings.ArgumentList.Add("--release-sha");
+                settings.ArgumentList.Add(revision);
+            }
             // Explicit minimal environment, no inherited PYTHONPATH, token,
             // proxy override or user-selected library search path.
             settings.Environment.Clear();

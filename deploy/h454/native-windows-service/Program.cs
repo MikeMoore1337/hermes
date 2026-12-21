@@ -151,6 +151,27 @@ internal static class Program
         uint result = argc == 1 ? OfflineFixture.Check() : 3719u;
         Report(SERVICE_STOPPED, ERROR_SERVICE_SPECIFIC_ERROR, result, 0);
 #else
+        // Pre-enrollment only. The child never receives a manifest or bearer.
+        if (argc == 2 && argv != IntPtr.Zero &&
+            Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, IntPtr.Size)) == "--offline-isolation")
+        {
+            Report(SERVICE_START_PENDING, NO_ERROR, 0, 65000);
+            bool passed = false;
+            using Process? probe = NativeWorkerSupervisor.TryLaunch(
+                Revision(), provisioning: true, isolation: true);
+            try
+            {
+                passed = probe is not null && probe.WaitForExit(50000) && probe.ExitCode == 0
+                    && NativeHostAdmission.MatchesServiceUser()
+                    && NativeHostAdmission.PrivateStateIsConfined(true)
+                    && NativeHostAdmission.OriginalRootsAreKernelReadOnly();
+            }
+            catch { passed = false; }
+            finally { NativeWorkerSupervisor.StopWorker(probe); }
+            Report(SERVICE_STOPPED, passed ? NO_ERROR : ERROR_SERVICE_SPECIFIC_ERROR,
+                passed ? 0u : NATIVE_RUNTIME_NOT_READY, 0);
+            return;
+        }
         // Only a concrete administrative SCM start with the one-time
         // provisioning argument may open the local protected pipe.
         if (argc == 2 && argv != IntPtr.Zero &&
