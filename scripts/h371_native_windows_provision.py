@@ -1,8 +1,9 @@
-"""Owner-local, one-shot service DPAPI handoff. No pairing or service control.
+"""Owner-local, one-shot service DPAPI handoff. No service control.
 
-Run only in the approved elevated, interactive Windows console after the
-verified disabled service has been explicitly started with --provision.
-Credentials are entered privately, never in arguments or environment.
+Use only an elevated private Windows console. With --pair-scm, confirm the
+fresh code on the trusted VPS before starting the --provision session.
+Manual mode requires a previously paired identity and an open service pipe.
+Never put credentials in arguments or environment.
 """
 from __future__ import annotations
 
