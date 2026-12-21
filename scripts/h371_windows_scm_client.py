@@ -35,7 +35,7 @@ def _post(relay, path: str, data: bytes) -> tuple[int, bytes]:
             return response.status, response.read(scm.MAX_BODY + 1)
 
 
-def enroll(release: str, show_code: Callable[[str], None]) -> scm.Paired:
+def begin(release: str, show_code: Callable[[str], None]) -> Callable[[], scm.Paired]:
     """Only call after local administrator, interactive TTY and manifest gates."""
     from scripts import h454_native_win32_worker as worker
 
@@ -52,6 +52,15 @@ def enroll(release: str, show_code: Callable[[str], None]) -> scm.Paired:
 
         pending = scm.start(TARGET, post=post)
         show_code(pending.user_code)
-        return scm.poll(pending, post=post, expected_ws_url=EXPECTED_WS)
+        used = False
+
+        def finish():
+            nonlocal used
+            if used:
+                raise scm.EnrollmentDenied()
+            used = True
+            return scm.poll(pending, post=post, expected_ws_url=EXPECTED_WS)
+
+        return finish
     except Exception:
         raise scm.EnrollmentDenied("scm_pairing_denied") from None

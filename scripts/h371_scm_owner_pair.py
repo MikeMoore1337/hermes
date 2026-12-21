@@ -11,6 +11,7 @@ No SSH/HTTP listener, service activation or token delivery in this module.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import sqlite3
@@ -128,10 +129,46 @@ def approve(
         raise PairDenied("H454_NATIVE_PAIR_DENIED") from None
 
 
+def recovery_reference(device_id: str) -> str:
+    return hashlib.sha256(device_id.encode("ascii")).hexdigest()[:24]
+
+
+def retire_failed_pair(conn, reference: str) -> None:
+    """Owner TTY only, after the failed client has stopped. Preserve the row."""
+    target = "windows-scm"
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        user = _owner(conn)
+        rows = conn.execute(
+            "SELECT device_id,token_hash FROM devices WHERE name=? AND user_id=? "
+            "AND platform='win32' AND paused=0", (NAME[target], user)).fetchall()
+        if len(rows) != 1:
+            raise PairDenied("SCM_RECOVERY_NOT_UNIQUE")
+        device, old = rows[0]
+        if (not IDENTITY[target].fullmatch(device)
+                or recovery_reference(device) != reference or not old):
+            raise PairDenied("SCM_RECOVERY_MISMATCH")
+        invalid = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
+        retired = "Retired SCM " + reference
+        result = conn.execute(
+            "UPDATE devices SET name=?,paused=1,token_hash=? WHERE device_id=? "
+            "AND user_id=? AND name=? AND paused=0 AND token_hash=?",
+            (retired, invalid, device, user, NAME[target], old))
+        row = conn.execute("SELECT name,paused,token_hash FROM devices WHERE device_id=?",
+                           (device,)).fetchone()
+        if result.rowcount != 1 or not row or tuple(row) != (retired, 1, invalid):
+            raise PairDenied("SCM_RECOVERY_FAILED")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise PairDenied("SCM_RECOVERY_FAILED") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    parser = argparse.ArgumentParser(description="H454 new owner-paired device")
+    parser = argparse.ArgumentParser(description="H371 SCM owner approval and failed pairing recovery")
     parser.add_argument("--target", choices=sorted(NAME), required=True)
+    parser.add_argument("--retire-failed", action="store_true")
     args = parser.parse_args(argv)
     try:
         # The existing owner-verified host gate also ensures root TTY,
@@ -139,9 +176,9 @@ def main(argv: list[str] | None = None) -> int:
         identity = host_db_preflight()
         with open("/dev/tty", "r", encoding="ascii") as reader, \
              open("/dev/tty", "w", encoding="ascii", buffering=1) as writer:
-            code = prompt_tty(reader, writer,
+            code = "" if args.retire_failed else prompt_tty(reader, writer,
                 "Enter fresh H454 native pairing code (NEVER the bearer): ", 64)
-            if CODE.fullmatch(code) is None:
+            if not args.retire_failed and CODE.fullmatch(code) is None:
                 raise PairDenied("H454_NATIVE_CODE_FORMAT_DENIED")
             os.setgroups([])
             os.setgid(identity.pw_gid)
@@ -155,6 +192,14 @@ def main(argv: list[str] | None = None) -> int:
                 if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
                     raise PairDenied("H454_NATIVE_DB_NOT_WAL")
                 _owner(conn)
+                if args.retire_failed:
+                    ref = prompt_tty(reader, writer, "Failed SCM recovery reference: ", 32)
+                    confirm = "RETIRE FAILED SCM " + ref
+                    if prompt_tty(reader, writer, f"Type exactly: {confirm}\n> ", 80) != confirm:
+                        raise PairDenied("SCM_CANCELLED")
+                    retire_failed_pair(conn, ref)
+                    print("SCM_FAILED_PAIR_RETIRED")
+                    return 0
                 current = pending(conn, args.target, code, int(time.time()*1000))
                 # Exact owner review: target, code, ID namespace, no writes
                 # outside this one device_codes row.
@@ -167,11 +212,11 @@ def main(argv: list[str] | None = None) -> int:
                     f"Confirm exactly: PAIR H371 {args.target} {code}\n> ", 160)
                 if check != f"PAIR H371 {args.target} {code}":
                     raise PairDenied("H454_NATIVE_CONFIRMATION_DENIED")
-                approve(conn, target=args.target, user_code=code,
+                bound = approve(conn, target=args.target, user_code=code,
                         original=current, new_hex=secrets.token_hex(16),
                         now_ms=int(time.time()*1000))
                 print("H454_NATIVE_PAIRING_APPROVAL=PASS")
-                print("NATIVE_ID=BOUND_TO_PENDING_CODE")
+                writer.write("Private recovery reference: " + recovery_reference(bound) + "\n")
                 print("DEVICE_TOKEN=RELAY_POLL_ONLY")
             finally:
                 conn.close()

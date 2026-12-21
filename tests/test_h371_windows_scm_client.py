@@ -61,9 +61,9 @@ class TestWindowsSCM(unittest.TestCase):
 
         identity = "h454-win-scm-" + "a"*32
         digest = "b"*64
-        self.assertNotEqual(
-            worker._service_entropy(manifest_sha256=digest, device_id=identity),
-            worker._service_entropy(manifest_sha256=digest, device_id="h454-win-native-"+"a"*32))
+        self.assertEqual(len(worker._service_entropy(manifest_sha256=digest, device_id=identity)), 32)
+        with self.assertRaises(worker.Win32WorkerDenied):
+            worker._service_entropy(manifest_sha256=digest, device_id="h454-win-native-"+"a"*32)
         relay = client.tls.PrivateRelay("windows", "a"*40, client.tls.WINDOWS_LOOPBACK, b"fixture")
         sock = MagicMock()
         sock.__enter__.return_value = sock
@@ -74,3 +74,56 @@ class TestWindowsSCM(unittest.TestCase):
                 sock.makefile.return_value = io.BytesIO(
                     b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n" + raw)
                 self.assertEqual(h371_scm_status.active(relay, identity, "brc_dev_"+"x"*48), ok)
+
+    def test_cancel_before_verified_pipe_never_polls(self):
+        import hashlib
+        from scripts import h454_native_win32_worker as worker
+        ca = b"fixture"
+        pin = hashlib.sha256(ca).hexdigest().encode()
+        with (patch.object(worker, "_private_file", side_effect=[ca, pin]),
+              patch.object(client.scm, "start", return_value=SimpleNamespace(user_code="ABCD-EFGH")),
+              patch.object(client.scm, "poll") as poll):
+            finish = client.begin("a"*40, lambda code: None)
+            poll.assert_not_called()
+            finish()
+            with self.assertRaises(client.scm.EnrollmentDenied):
+                finish()
+            poll.assert_called_once()
+
+    def test_old_identity_rejected_in_scm_manifest(self):
+        import hashlib
+        from device_fabric import windows_native_reenrollment as native
+        from tests import test_h454_windows_native_reenrollment as fixture
+        for pilot, device in ((True, fixture.DEVICE), (False, fixture.SCM_DEVICE)):
+            manifest = fixture.manifest(pilot=pilot)
+            data = fixture.config(pilot=pilot, device=device)
+            with self.assertRaises(native.WindowsNativeIdentityDenied):
+                native.parse_local_session(manifest, data, expected_release=fixture.RELEASE,
+                    expected_manifest_sha256=hashlib.sha256(manifest).hexdigest(),
+                    windows_service_pilot=pilot)
+
+    @unittest.skipUnless(__import__("os").name == "posix", "VPS only")
+    def test_exact_recovery(self):
+        import sqlite3
+        from scripts import h371_scm_owner_pair as owner
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE users(id,username);
+            INSERT INTO users VALUES('owner','admin');
+            CREATE TABLE devices(device_id,name,user_id,platform,paused,token_hash);
+            INSERT INTO devices VALUES('reader','H454 Windows native read-only','owner','win32',0,'old');
+        """)
+        ident = "h454-win-scm-"+"c"*32
+        db.execute("INSERT INTO devices VALUES(?,?,'owner','win32',0,'fixture')",
+                   (ident, owner.NAME["windows-scm"]))
+        with self.assertRaises(owner.PairDenied):
+            owner.retire_failed_pair(db, "wrong")
+        owner.retire_failed_pair(db, owner.recovery_reference(ident))
+        self.assertEqual(tuple(db.execute("SELECT paused,token_hash FROM devices WHERE device_id='reader'").fetchone()), (0, "old"))
+        row = db.execute("SELECT paused,token_hash FROM devices WHERE device_id=?", (ident,)).fetchone()
+        self.assertEqual(row[0], 1)
+        self.assertNotEqual(row[1], "fixture")
+        with self.assertRaises(owner.PairDenied):
+            owner.retire_failed_pair(db, owner.recovery_reference(ident))
+        db.close()

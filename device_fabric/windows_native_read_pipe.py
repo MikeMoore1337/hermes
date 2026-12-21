@@ -160,7 +160,7 @@ def verified_scm_descendants() -> bool:
             source = os.path.join(root, "README.md")
             private = os.path.join(root, ".git")
             # Refuse symlinks/junctions before probing a nested path.
-            for path in (root, source, private):
+            for path in (root, source):
                 if os.lstat(path).st_file_attributes & 0x400:
                     return False
             if not _open_access(api, source, native.FILE_READ_DATA)[0]:
@@ -168,7 +168,19 @@ def verified_scm_descendants() -> bool:
             for right in (2, 4, 0x10, 0x100, 0x10000, 0x40000, 0x80000):
                 if _open_access(api, source, right) != (False, 5):
                     return False
-            for path in (private, os.path.join(private, "config")):
+            # A fully inaccessible .git cannot be safely traversed. Require
+            # access denied for the directory itself even in that case.
+            protected = [private]
+            try:
+                entry = os.lstat(private)
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) != 5:
+                    return False
+            else:
+                if entry.st_file_attributes & 0x400:
+                    return False
+                protected.append(os.path.join(private, "config"))
+            for path in protected:
                 for right in (native.FILE_READ_DATA, 2, 4, 0x10000, 0x40000):
                     if _open_access(api, path, right) != (False, 5):
                         return False

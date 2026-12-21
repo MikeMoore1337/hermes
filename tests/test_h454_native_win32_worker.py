@@ -21,8 +21,13 @@ from device_fabric import windows_native_reenrollment as admission
 from device_fabric import windows_native_service_desktop as desktop
 from scripts import h454_native_win32_worker as worker
 from tests.test_h454_windows_native_reenrollment import (
-    BEARER, DEVICE, RELEASE, SEALED, service_manifest as manifest, service_config as config,
+    BEARER, SCM_DEVICE as DEVICE, RELEASE, SEALED, service_manifest as manifest, service_config as config,
 )
+
+class FakeReader(worker.read_pipe.mcp.McpSession):
+    def close(self):
+        pass
+
 
 class NoHostWorkerSecurity(unittest.TestCase):
     def setUp(self):
@@ -203,12 +208,12 @@ class NoHostWorkerSecurity(unittest.TestCase):
 
         socket = Socket()
         self.transport.side_effect = lambda *_args, **_kwargs: socket
-        outcome = self.call()
+        outcome = self.call(local_session_factory=FakeReader)
         self.assertEqual(outcome, "idle_timeout")
         self.assertTrue(socket.closed)
         self.assertEqual(len(socket.sent), 1)
         hello = socket.sent[0]
-        self.assertEqual(hello["device"]["name"], "H454 Windows native read-only")
+        self.assertEqual(hello["device"]["name"], "H454 Windows SCM read-only")
         self.assertEqual(hello["device"]["deviceId"], DEVICE)
         self.assertEqual([t["name"] for t in hello["tools"]],
             ["native_file_stat", "native_file_read", "native_file_list", "native_file_search"])
@@ -251,7 +256,7 @@ class NoHostWorkerSecurity(unittest.TestCase):
             "scripts.h15_native_windows_mcp_stdio.native.handle_native_request"
         ) as original_read:
             with self.assertRaises(worker.Win32WorkerDenied):
-                self.call()
+                self.call(local_session_factory=FakeReader)
             original_read.assert_not_called()
         self.assertTrue(socket.closed)
 
@@ -273,7 +278,8 @@ class NoHostWorkerSecurity(unittest.TestCase):
         socket = FakeSocket()
         self.transport.side_effect = lambda *_args, **_kwargs: socket
         ready = []
-        result = self.call(on_verified_welcome=lambda: ready.append("yes"))
+        result = self.call(on_verified_welcome=lambda: ready.append("yes"),
+                           local_session_factory=FakeReader)
         self.assertEqual(result, "session_budget_exhausted")
         self.assertEqual(ready, ["yes"])
         self.assertEqual(socket.received, 80)

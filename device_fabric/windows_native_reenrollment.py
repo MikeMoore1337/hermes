@@ -118,8 +118,7 @@ def parse_local_session(
             or type(fields["manifest_sha256"]) is not str
             or fields["manifest_sha256"] != expected_manifest_sha256
             or type(fields["device_id"]) is not str
-            or (NEW_ID.fullmatch(fields["device_id"]) is None and not (
-                windows_service_pilot and SCM_ID.fullmatch(fields["device_id"])))
+            or (SCM_ID if windows_service_pilot else NEW_ID).fullmatch(fields["device_id"]) is None
             or fields["device_id"] == REVOKED_LEGACY_ID
             or type(fields["relay_url"]) is not str
             or fields["relay_url"] != RELAY

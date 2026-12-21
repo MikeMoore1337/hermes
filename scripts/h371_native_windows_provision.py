@@ -115,7 +115,7 @@ def _exact(stream, count: int) -> bytes:
     return bytes(chunks)
 
 
-def _exchange(kernel, advapi, request: bytes, expected_hash: str) -> bytes:
+def _exchange(kernel, advapi, make_request, expected_hash: str) -> bytes:
     import msvcrt
     # SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION. The recipient
     # cannot impersonate the elevated administrator for access checks.
@@ -128,6 +128,7 @@ def _exchange(kernel, advapi, request: bytes, expected_hash: str) -> bytes:
         fd = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_RDWR)
         handle = None  # The file descriptor owns the handle now.
         with os.fdopen(fd, "r+b", buffering=0) as stream:
+            request = make_request()
             frame = struct.pack(">I", len(request)) + request
             if stream.write(frame) != len(frame):
                 raise ProvisionDenied()
@@ -223,14 +224,17 @@ def main(argv=None) -> int:
             wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
             ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
         kernel.FlushFileBuffers.argtypes = [wintypes.HANDLE]
+        from device_fabric.windows_native_reenrollment import SCM_ID
+        finish = None
+        device = bearer = None
+        expiry = 0
         if args.pair_scm:
-            from scripts.h371_windows_scm_client import enroll
+            from scripts.h371_windows_scm_client import begin
             if not sys.stdout.isatty() or input("Type PAIR SCM to register: ") != "PAIR SCM":
                 raise ProvisionDenied()
-            paired = enroll(args.release_sha, lambda code: print(
+            finish = begin(args.release_sha, lambda code: print(
                 "Owner code (private VPS terminal only):", code, flush=True))
-            device, bearer = paired.device_id, paired.token
-            # The service pipe lasts only 60 seconds. Never start it during polling.
+            # No poll or token until the SCM process and protected pipe are verified.
             if input("Start approved --provision session, then type READY: ") != "READY":
                 raise ProvisionDenied()
         else:
@@ -238,12 +242,21 @@ def main(argv=None) -> int:
                 warnings.simplefilter("error", getpass.GetPassWarning)
                 device = getpass.getpass("Owner-paired native device ID: ")
                 bearer = getpass.getpass("Owner-paired bearer: ")
-        expiry = int(time.time()) + 3600
-        request = json.dumps({"device_id": device, "bearer": bearer, "expires_at": expiry},
-                             ensure_ascii=True, separators=(",", ":")).encode("ascii")
-        if len(request) > 4096:
-            raise ProvisionDenied()
-        result = _exchange(kernel, advapi, request, args.service_sha256)
+        def make_request():
+            nonlocal device, bearer, expiry
+            if finish is not None:
+                paired = finish()
+                device, bearer = paired.device_id, paired.token
+            if not SCM_ID.fullmatch(device):
+                raise ProvisionDenied()
+            expiry = int(time.time()) + 3600
+            request = json.dumps({"device_id": device, "bearer": bearer, "expires_at": expiry},
+                                 ensure_ascii=True, separators=(",", ":")).encode("ascii")
+            if len(request) > 4096:
+                raise ProvisionDenied()
+            return request
+
+        result = _exchange(kernel, advapi, make_request, args.service_sha256)
         candidate = worker.parse_local_session(
             manifest, result, expected_release=args.release_sha,
             expected_manifest_sha256=args.manifest_sha256)
