@@ -1,4 +1,5 @@
 """Simulate interruption at each reversible boundary, without Docker."""
+import os
 import unittest
 from unittest.mock import MagicMock, call, patch
 
@@ -15,11 +16,20 @@ class PairUpgrade(unittest.TestCase):
         self.host.admit.return_value = self.old, self.new, self.sessions
         self.host.verify.return_value = True
         self.enterContext(patch.object(upgrade, "baseline"))
+        self.bundle = self.enterContext(patch.object(upgrade, "verify_bundle"))
+
+    def test_bad_bundle_before_checkpoint(self):
+        self.bundle.side_effect = ValueError("OCI")
+        with self.assertRaisesRegex(ValueError, "OCI"):
+            upgrade.transition(self.host)
+        self.host.checkpoint.assert_not_called()
+        self.host.park.assert_not_called()
 
     def test_order_and_capacity(self):
         upgrade.transition(self.host)
         self.host.assert_has_calls([
             call.checkpoint(self.old, self.new, self.sessions),
+            call.journal.checkpoint(self.old, self.new, self.sessions),
             call.park("proxy"), call.park("relay"),
             call.activate("relay2"), call.activate("proxy2"),
             call.verify(self.new, self.sessions, 32), call.commit(self.new)])
@@ -94,3 +104,31 @@ class DockerActions(unittest.TestCase):
         objects[old[0]]["Name"] = "/foreign"
         with self.assertRaisesRegex(ValueError, "AMBIGUOUS_CONTAINER"):
             ops.park(old[0])
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX journal")
+class JournalTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.path = self.enterContext(tempfile.TemporaryDirectory())
+        self.journal = upgrade.PairJournal(self.path, "a" * 64)
+        self.args = (("1", "2"), ("3", "4"), {"private-session"})
+        self.journal.checkpoint(*self.args)
+
+    def test_interruption(self):
+        self.journal.pending(*self.args)
+        self.assertNotIn(b"private-session", (self.journal.path / "prepared").read_bytes())
+        with self.assertRaises(ValueError):
+            self.journal.pending(*self.args[:2], {"different"})
+        with self.assertRaises(ValueError):
+            self.journal.checkpoint(*self.args)
+        self.journal.finish("restored")
+        with self.assertRaises(ValueError):
+            self.journal.pending(*self.args)
+        with self.assertRaises(FileExistsError):
+            self.journal.finish("committed")
+
+    def test_insecure_record(self):
+        (self.journal.path / "prepared").chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.journal.pending(*self.args)
