@@ -1,9 +1,10 @@
 """Build the SCM variant in memory. Private registration defaults to off."""
+from scripts.h454_wss_capacity_patch import patch as capacity_patch
 from scripts.h454_wss_personal_status_patch import AFTER, patch
 
 
 def build(source: bytes) -> bytes:
-    base = patch(source)
+    base = capacity_patch(patch(source))
     handler = b"(req, res) => nativeStatusResponse(req, res, upstreamPort, allowedPeer)"
     factory = b"export function createProxy({ key, cert, upstreamPort, allowedPeer }) {"
     if any(base.count(fragment) != 1 for fragment in (handler, factory, AFTER, b"upstreamPort: 3000, allowedPeer });")):
