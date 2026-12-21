@@ -455,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
             or not read_pipe.configure_reader_volumes(read_pipe.SCRATCH)
             or not read_pipe.verified_frozen_scratch(read_pipe.SCRATCH)
             or not read_pipe.verified_reader_desktop() or not read_pipe.verified_read_roots()
+            or not read_pipe.verified_scm_descendants()
             or not read_pipe.verified_excluded_pilot_root()):
             return 2
         return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)

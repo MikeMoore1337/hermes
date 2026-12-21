@@ -11,7 +11,7 @@ forward is NOT considered authenticated simply because it is loopback.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 import time
@@ -41,6 +41,7 @@ class Pending:
     user_code: str
     interval: int
     expires_in: int
+    started: float = field(default_factory=time.monotonic)
 
     def __repr__(self) -> str:
         return "Pending([REDACTED])"
@@ -86,6 +87,7 @@ def start(target: str, *, post: Callable[[str, bytes], tuple[int, bytes]]) -> Pe
     try:
         if target not in NAME or not callable(post):
             raise EnrollmentDenied("native_enrollment_denied")
+        started = time.monotonic()
         status, body = post(
             "/device/start",
             json.dumps({"client_name": NAME[target]}, separators=(",", ":")).encode(),
@@ -106,7 +108,7 @@ def start(target: str, *, post: Callable[[str, bytes], tuple[int, bytes]]) -> Pe
             or type(result["verification_uri_complete"]) is not str):
             raise EnrollmentDenied("native_enrollment_denied")
         return Pending(target, result["device_code"], result["user_code"],
-                       result["interval"], result["expires_in"])
+                       result["interval"], result["expires_in"], started)
     except Exception:
         raise EnrollmentDenied("native_enrollment_denied") from None
 
@@ -138,7 +140,7 @@ def poll(
             or not callable(monotonic)
             or not _verified_ws_uri(expected_ws_url)):
             raise EnrollmentDenied("native_enrollment_denied")
-        deadline = monotonic() + pending.expires_in
+        deadline = pending.started + pending.expires_in
         for _ in range(MAX_POLLS):
             remaining = deadline - monotonic()
             if remaining <= 0:
@@ -151,6 +153,8 @@ def poll(
                 # binds the new ID in device_codes before issuing bearer.
             }, separators=(",", ":")).encode("ascii")
             status, body = post("/device/poll", request)
+            if monotonic() >= deadline:
+                raise EnrollmentDenied("native_enrollment_denied")
             data = _json(body)
             if status == 400 and data.get("error") == "authorization_pending":
                 if (set(data) - {"error", "interval"}

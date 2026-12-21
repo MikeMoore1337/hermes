@@ -150,6 +150,33 @@ def _open_access(api, path, right: int) -> tuple[bool, int]:
     return True, 0
 
 
+def verified_scm_descendants() -> bool:
+    """Probe access handles only. No writes or reads of repository contents."""
+    try:
+        if not verified_read_token() or native.READ_ROOTS != WINDOWS_SERVICE_PILOT_ROOTS:
+            return False
+        api = native._winapi()
+        for root in WINDOWS_SERVICE_PILOT_ROOTS.values():
+            source = os.path.join(root, "README.md")
+            private = os.path.join(root, ".git")
+            # Refuse symlinks/junctions before probing a nested path.
+            for path in (root, source, private):
+                if os.lstat(path).st_file_attributes & 0x400:
+                    return False
+            if not _open_access(api, source, native.FILE_READ_DATA)[0]:
+                return False
+            for right in (2, 4, 0x10, 0x100, 0x10000, 0x40000, 0x80000):
+                if _open_access(api, source, right) != (False, 5):
+                    return False
+            for path in (private, os.path.join(private, "config")):
+                for right in (native.FILE_READ_DATA, 2, 4, 0x10000, 0x40000):
+                    if _open_access(api, path, right) != (False, 5):
+                        return False
+        return True
+    except Exception:
+        return False
+
+
 def verified_read_roots() -> bool:
     """Use actual kernel opens for positive READ and negative mutation probes."""
     try:
