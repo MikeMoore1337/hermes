@@ -147,6 +147,10 @@ internal static class Program
                 NATIVE_OS_IDENTITY_DENIED, 0);
             return;
         }
+#if H371_OFFLINE_ONLY
+        uint result = argc == 1 ? OfflineFixture.Check() : 3719u;
+        Report(SERVICE_STOPPED, ERROR_SERVICE_SPECIFIC_ERROR, result, 0);
+#else
         // Only a concrete administrative SCM start with the one-time
         // provisioning argument may open the local protected pipe.
         if (argc == 2 && argv != IntPtr.Zero &&
@@ -224,6 +228,7 @@ internal static class Program
                 cleanStop ? 0u : authenticated ?
                     NATIVE_RUNTIME_NOT_READY : NATIVE_AUTHENTICATED_WSS_NOT_READY, 0);
         }
+#endif
     }
 
     private static uint OnControl(
