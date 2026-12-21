@@ -83,3 +83,34 @@ for (const row of [scm, old]) {
 }
 """
         subprocess.run(["node", "-"], input=harness, text=True, timeout=10, check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_scm_status_requires_current_owner(self):
+        path = Path(__file__).resolve().parents[1] / "scripts/h454_native_brc_status_patch.py"
+        route = next(ast.literal_eval(n.value) for n in ast.parse(path.read_text(encoding="utf8")).body
+                     if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "ROUTE")
+        harness = """
+const assert = require('node:assert/strict');
+let check;
+const app = {get: (path, handler) => {check = handler;}};
+const cfg = {adminUser: 'owner'};
+const row = {name:'H454 Windows SCM read-only', platform:'win32',
+             device_id:'h454-win-scm-'+'a'.repeat(32), user_id:1, paused:0};
+const store = {getDeviceByToken: t => t === 'x'.repeat(48) ? row : null,
+               getUserByName: () => ({id:1})};
+""" + route + """
+const res = {set:()=>{}, status:code=>({json:()=>code})};
+const run = t => check({originalUrl:'/device/native-status',
+                         headers:{authorization:'Bearer '+t.repeat(48)}},res);
+assert.equal(run('x'),200);
+assert.equal(run('y'),403);
+row.paused=1;
+assert.equal(run('x'),403);
+row.paused=0;
+row.user_id=2;
+assert.equal(run('x'),403);
+row.user_id=1;
+row.device_id='h454-win-native-'+'a'.repeat(32);
+assert.equal(run('x'),403);
+"""
+        subprocess.run(["node", "-"], input=harness, text=True, timeout=10, check=True)
