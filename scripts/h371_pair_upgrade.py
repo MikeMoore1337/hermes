@@ -31,6 +31,20 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+CANDIDATE_COMMIT = "73612ecaceebd617a49ad094b2a1ac3b280d27bd"
+CANDIDATE_CONFIG = "sha256:f1a1ebdf9c70da0aa25566a0d363bbe5195c09b416e481de957bf9bc9d10aa6a"
+ARCHIVE = "9f6745b21a409aa7f738a99121d2f88a0ff49f5cbc1e77738ded8a9aa13ed030"
+
+
+def verify_bundle(directory):
+    from scripts.h15_brc_offline_image_bundle import verify
+    receipt = verify(directory=directory, expected_archive_sha=ARCHIVE,
+                     expected_image_id=CANDIDATE_CONFIG, expected_hermes_sha=CANDIDATE_COMMIT)
+    require(receipt.get("owner_agents_paired") is False
+            and receipt.get("production_mcp_enabled") is False, "INVALID_OFFLINE_SCOPE")
+    return receipt
+
+
 def artifacts():
     base = Path(__file__).parent
     proxy = build((base / "h454_wss_relay_proxy.mjs").read_bytes().replace(b"\r\n", b"\n"))
@@ -128,6 +142,78 @@ class PairContainers:
         self._move(identity, self.old, True)
 
 
+class PairJournal:
+    """One protected directory per admission, under the owner's exclusive lock.
+
+    Bind a restart to the identical admission, including session fingerprints.
+    Never persist a bearer, device identifier, or the original session list.
+    """
+
+    def __init__(self, path, approval_digest):
+        import re
+        require(re.fullmatch("[a-f0-9]{64}", approval_digest), "BAD_APPROVAL_DIGEST")
+        self.path = Path(path)
+        self.approval = approval_digest
+
+    def _append(self, name, data):
+        import os
+        import stat
+        fd = os.open(self.path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            info = os.fstat(fd)
+            require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                    "INSECURE_JOURNAL")
+            out = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                          0o600, dir_fd=fd)
+            with os.fdopen(out, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def receipt(self, old, new, sessions):
+        require(bool(sessions) and all(isinstance(s, str) and s for s in sessions),
+                "NO_RECONNECT_BASELINE")
+        return json.dumps(dict(version=1, old=old, new=new, approval=self.approval,
+                               capacity=32, archive=ARCHIVE, artifacts=[digest(b) for b in artifacts()],
+                               sessions=digest(json.dumps(sorted(sessions)).encode())),
+                          sort_keys=True).encode()
+
+    def checkpoint(self, old, new, sessions):
+        require(not any(self.path.iterdir()), "PREVIOUS_JOURNAL")
+        self._append("prepared", self.receipt(old, new, sessions))
+
+    def finish(self, result):
+        require(result in ("restored", "committed"), "UNKNOWN_OUTCOME")
+        self._append("outcome", result.encode())
+
+    def pending(self, old, new, sessions):
+        import os
+        import stat
+        for path, mode in ((self.path, stat.S_IFDIR | 0o700),
+                           (self.path / "prepared", stat.S_IFREG | 0o600)):
+            info = path.lstat()
+            require(info.st_uid == os.geteuid() and info.st_mode == mode, "UNTRUSTED_JOURNAL")
+        require(set(self.path.iterdir()) == {self.path / "prepared"}
+                and (self.path / "prepared").read_bytes() == self.receipt(old, new, sessions),
+                "RECOVERY_NOT_ADMITTED")
+
+
+def restore_locked(host, old, new, sessions):
+    """Use only with freshly admitted IDs under the same exclusive host lock."""
+    host.journal.pending(old, new, sessions)
+    for identity in reversed(new):
+        host.unstage(identity)
+    for identity in old:
+        host.restore(identity)
+    baseline(host.live())
+    require(host.verify(old, sessions, 32) is True, "RECOVERY_REQUIRED")
+    host.record_rollback(old)
+    host.journal.finish("restored")
+
+
 def transition(host):
     """Locked owner adapter must durably record IDs and reconcile interrupted calls.
 
@@ -136,6 +222,7 @@ def transition(host):
     """
     with host.lock():
         baseline(host.live())
+        verify_bundle(host.bundle)
         old, new, sessions = host.admit(artifacts())
         require(bool(sessions) and len(old) == len(new) == 2
                 and len(set((*old, *new))) == 4, "INVALID_CHECKPOINT")
@@ -143,6 +230,7 @@ def transition(host):
         baseline(current)
         require(tuple(c["Id"] for c in current) == old, "STALE_CHECKPOINT")
         host.checkpoint(old, new, sessions)
+        host.journal.checkpoint(old, new, sessions)
         try:
             for identity in reversed(old):
                 host.park(identity)
@@ -151,15 +239,10 @@ def transition(host):
             require(host.verify(new, sessions, 32) is True, "RECONNECT_FAILED")
             host.commit(new)
         except BaseException:
-            # Idempotent operations by immutable ID, including lost Docker replies.
-            for identity in reversed(new):
-                host.unstage(identity)
-            for identity in old:
-                host.restore(identity)
-            baseline(host.live())
-            require(host.verify(old, sessions, 32) is True, "RECOVERY_REQUIRED")
-            host.record_rollback(old)
+            restore_locked(host, old, new, sessions)
             raise
+        # A failed final fsync is ambiguous. Never reverse an accepted commit.
+        host.journal.finish("committed")
 
 
 if __name__ == "__main__":
