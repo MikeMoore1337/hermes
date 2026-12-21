@@ -23,7 +23,6 @@ from scripts.h15_brc_owner_private_pair import (
 )
 
 PREFIX = {
-    "windows-scm": "h454-win-scm-",
     "windows": "h454-win-native-",
     "hermes-vps": "h454-linux-hermes-",
     "yfc-vps": "h454-linux-yfc-",

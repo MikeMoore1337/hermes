@@ -22,14 +22,12 @@ from urllib.request import Request, build_opener, HTTPSHandler, ProxyHandler, HT
 from typing import Callable, Any
 
 NAME = {
-    "windows-scm": "H454 Windows SCM read-only",
     "windows": "H454 Windows native read-only",
     "hermes-vps": "H454 Hermes VPS native read-only",
     "yfc-vps": "H454 YFC VPS native read-only",
 }
-PLATFORM = {"windows-scm": "win32", "windows": "win32", "hermes-vps": "linux", "yfc-vps": "linux"}
+PLATFORM = {"windows": "win32", "hermes-vps": "linux", "yfc-vps": "linux"}
 IDENTITY = {
-    "windows-scm": re.compile(r"h454-win-scm-[a-f0-9]{32}\Z"),
     "windows": re.compile(r"h454-win-native-[a-f0-9]{32}\Z"),
     "hermes-vps": re.compile(r"h454-linux-hermes-[a-f0-9]{32}\Z"),
     "yfc-vps": re.compile(r"h454-linux-yfc-[a-f0-9]{32}\Z"),

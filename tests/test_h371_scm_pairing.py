@@ -8,10 +8,25 @@ import subprocess
 import sys
 import unittest
 
-from device_fabric import native_brc_enrollment as client
+from device_fabric import h371_scm_enrollment as client
+from device_fabric import native_brc_enrollment as reader
 
 
 class TestServicePairing(unittest.TestCase):
+    def test_scm_only(self):
+        def post(path, body):
+            self.assertEqual(path, "/device/start")
+            self.assertEqual(json.loads(body), {"client_name": "H454 Windows SCM read-only"})
+            return 200, json.dumps(dict(device_code="x"*32, user_code="ABCD-EFGH",
+                                        verification_uri="", verification_uri_complete="",
+                                        interval=1, expires_in=120)).encode()
+
+        with self.assertRaises(client.EnrollmentDenied):
+            client.start("windows", post=post)
+        request = client.start("windows-scm", post=post)
+        self.assertEqual(request.target, "windows-scm")
+        self.assertNotIn("windows-scm", reader.NAME)
+
     def test_scm_poll_rejects_reader_identity(self):
         pending = client.Pending("windows-scm", "x" * 32, "ABCD-EFGH", 1, 120)
         url = "wss://mcp.mikemoore.top/ws"
@@ -30,7 +45,7 @@ class TestServicePairing(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "win32", "Linux owner operator")
     def test_separate_owner_binding(self):
-        from scripts import h454_native_owner_pair as owner
+        from scripts import h371_scm_owner_pair as owner
 
         db = sqlite3.connect(":memory:", isolation_level=None)
         db.row_factory = sqlite3.Row
@@ -51,7 +66,7 @@ class TestServicePairing(unittest.TestCase):
         identity = owner.approve(db, **kwargs)
         assert identity == "h454-win-scm-" + "b"*32
         assert client.IDENTITY["windows-scm"].fullmatch(identity)
-        assert not client.IDENTITY["windows"].fullmatch(identity)
+        assert not reader.IDENTITY["windows"].fullmatch(identity)
         with self.assertRaises(owner.PairDenied):
             owner.approve(db, **kwargs)
         assert [tuple(r) for r in db.execute("SELECT * FROM devices")] == [original]
