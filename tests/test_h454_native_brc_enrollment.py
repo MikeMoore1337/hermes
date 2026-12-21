@@ -28,6 +28,7 @@ def grant(target):
     return {
         "device_token": TOKEN,
         "device_id": {
+            "windows-scm": "h454-win-scm-" + "d"*32,
             "windows": "h454-win-native-" + "a"*32,
             "hermes-vps": "h454-linux-hermes-" + "a"*32,
             "yfc-vps": "h454-linux-yfc-" + "a"*32,
