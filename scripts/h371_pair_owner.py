@@ -79,10 +79,12 @@ class Owner:
         labels = live[1]["Config"]["Labels"]
         proxy_args(old[0], labels)
         self.stage_log._append("relay-intent", image.encode())
-        relay = create(relay_args(legacy))
+        from scripts.h371_reconcile import staged_args
+        tx = pair.private_record(self.stage_log.path / "transaction-id").decode()
+        relay = create(staged_args(relay_args(legacy), tx))
         self.stage_log._append("relay", relay.encode())
         self.stage_log._append("proxy-intent", relay.encode())
-        proxy = create(proxy_args(relay, labels))
+        proxy = create(staged_args(proxy_args(relay, labels), tx))
         self.stage_log._append("proxy", proxy.encode())
         return relay, proxy
 
