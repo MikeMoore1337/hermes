@@ -100,7 +100,7 @@ def verify_inventory(record, rows):
             "ROLLBACK_DRIFT")
 
 
-def history():
+def history(*, restoring=None):
     """Only consume the exact private receipt. No stale pin replacement or cleanup."""
     import stat
     info = ROOT.lstat()
@@ -130,7 +130,18 @@ def history():
     output = subprocess.check_output(
         ["/usr/bin/docker", "inspect", "--type", "container", "-f", fmt, *selected],
         text=True, timeout=30)
-    verify_inventory(record, {name[1:]: row for name, *row in map(json.loads, output.splitlines())})
+    rows = {name[1:]: row for name, *row in map(json.loads, output.splitlines())}
+    times = [rows[n][-1] for n in NAMES]
+    if times != [record["live"][n][-1] for n in NAMES]:
+        if restoring is None:
+            data = json.dumps([HISTORY, PAIR, times]).encode()
+            require(private_record(ROOT / ("h371-restored-" + digest(data))) == data,
+                    "UNRECORDED_RESTART")
+        else:
+            require(times == restoring, "RESTART_RACE")
+        for name in NAMES:
+            record["inventory"][name][-1] = record["live"][name][-1] = rows[name][-1]
+    verify_inventory(record, rows)
 
 
 def audit():
@@ -149,7 +160,9 @@ def staged_plan():
     """Check only the owner-staged pair. Never create or restart containers."""
     from scripts import h15_brc_upgrade_preflight as up
     audit()
-    directory = Path("/root/h371-oci-73612eca")
+    directory = Path("/run/h371-oci-73612eca")
+    info = directory.lstat()
+    require(info.st_uid == 0 and info.st_mode == 0o40700, "UNSAFE_BUNDLE_DIRECTORY")
     verify_bundle(directory)
     image, runtime = up.candidate_runtime_image(directory, CANDIDATE_CONFIG, CANDIDATE_COMMIT)
     up.candidate_gate(image, runtime)
@@ -244,12 +257,13 @@ class PairJournal:
             info = os.fstat(fd)
             require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
                     "INSECURE_JOURNAL")
-            out = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
-                          0o600, dir_fd=fd)
+            # Linux anonymous inode, linked without replacement only after fsync.
+            out = os.open(".", os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=fd)
             with os.fdopen(out, "wb") as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
+                os.link(f"/proc/self/fd/{out}", name, dst_dir_fd=fd, follow_symlinks=True)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -268,7 +282,17 @@ class PairJournal:
 
     def finish(self, result):
         require(result in ("restored", "committed"), "UNKNOWN_OUTCOME")
-        self._append("outcome", result.encode())
+        import os
+        # A single durable directory entry selects the outcome. Both ID sets
+        # are already in prepared. No second receipt can hide pending recovery.
+        fd = os.open(self.path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            if set(os.listdir(fd)) != {"prepared"}:
+                raise FileExistsError("OUTCOME_OR_DRIFT")
+            os.link("prepared", result, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def pending(self, old, new, sessions):
         import os
