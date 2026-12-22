@@ -19,8 +19,15 @@ class Samples:
 
     def __call__(self):
         nonce = secrets.token_hex(16)
-        os.write(self.writer, ("LIST_DEVICES " + nonce + "\n").encode())
         end = time.monotonic() + self.timeout
+        request = ("LIST_DEVICES " + nonce + "\n").encode()
+        if not select.select([], [self.writer], [], self.timeout)[1]:
+            raise TimeoutError("MCP_WRITE_TIMEOUT")
+        os.set_blocking(self.writer, False)
+        try:
+            pair.require(os.write(self.writer, request) == len(request), "SHORT_REQUEST")
+        except BlockingIOError:
+            raise TimeoutError("MCP_WRITE_TIMEOUT") from None
         raw = bytearray()
         while len(raw) < 8192:
             remaining = end - time.monotonic()
