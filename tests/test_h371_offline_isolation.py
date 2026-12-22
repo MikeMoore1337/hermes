@@ -75,3 +75,28 @@ class OfflineIsolation(unittest.TestCase):
         self.cleanup.side_effect = OSError()
         self.assertEqual(worker.main(["--offline-isolation"]), 46)
         self.reader.close.assert_called_once()
+
+    def test_only_reader_gate_codes_propagate(self):
+        for raw, expected in [(51, 51), (57, 57), (50, 45), (58, 45), (0, 45),
+                              (None, 45), ("51", 45), (True, 45)]:
+            with self.subTest(raw=raw):
+                self.reader.handle.side_effect = worker.read_pipe.NativeReadPipeDenied(exit_code=raw)
+                self.assertEqual(worker.main(["--offline-isolation"]), expected)
+
+    def test_each_gate_stops_before_stdio(self):
+        from contextlib import ExitStack
+        gates = ("configure_service_pilot_roots", "configure_reader_volumes",
+                 "verified_frozen_scratch", "verified_reader_desktop", "verified_read_roots",
+                 "verified_scm_descendants", "verified_excluded_pilot_root")
+        for index, name in enumerate(gates):
+            with self.subTest(name=name), ExitStack() as stack:
+                probes = [stack.enter_context(patch.object(worker.read_pipe, n, return_value=True))
+                          for n in gates]
+                serve = stack.enter_context(patch.object(worker.read_pipe.mcp, "serve"))
+                probes[index].return_value = False
+                self.assertEqual(worker.main(["--isolated-read-stdio"]), 51 + index)
+                probes[index].side_effect = ValueError()
+                self.assertEqual(worker.main(["--isolated-read-stdio"]), 51 + index)
+                for skipped in probes[index + 1:]:
+                    skipped.assert_not_called()
+                serve.assert_not_called()
