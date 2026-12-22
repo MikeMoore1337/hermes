@@ -157,19 +157,33 @@ internal static class Program
         {
             Report(SERVICE_START_PENDING, NO_ERROR, 0, 65000);
             bool passed = false;
+            uint failure = 3701; // admission or launch
             using Process? probe = NativeWorkerSupervisor.TryLaunch(
                 Revision(), provisioning: true, isolation: true);
             try
             {
-                passed = probe is not null && probe.WaitForExit(50000) && probe.ExitCode == 0
-                    && NativeHostAdmission.MatchesServiceUser()
-                    && NativeHostAdmission.PrivateStateIsConfined(true)
-                    && NativeHostAdmission.OriginalRootsAreKernelReadOnly();
+                if (probe is not null)
+                {
+                    failure = 3702; // timeout
+                    if (probe.WaitForExit(50000))
+                    {
+                        // Only the six fixed probe stages may cross the SCM boundary.
+                        int code = probe.ExitCode;
+                        failure = code is >= 41 and <= 46 ? 3700u + (uint)code : 3703u;
+                        if (code == 0)
+                        {
+                            failure = 3704; // host state changed
+                            passed = NativeHostAdmission.MatchesServiceUser()
+                                && NativeHostAdmission.PrivateStateIsConfined(true)
+                                && NativeHostAdmission.OriginalRootsAreKernelReadOnly();
+                        }
+                    }
+                }
             }
             catch { passed = false; }
             finally { NativeWorkerSupervisor.StopWorker(probe); }
             Report(SERVICE_STOPPED, passed ? NO_ERROR : ERROR_SERVICE_SPECIFIC_ERROR,
-                passed ? 0u : NATIVE_RUNTIME_NOT_READY, 0);
+                passed ? 0u : failure, 0);
             return;
         }
         // Only a concrete administrative SCM start with the one-time
