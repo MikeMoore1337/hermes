@@ -257,12 +257,13 @@ class PairJournal:
             info = os.fstat(fd)
             require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
                     "INSECURE_JOURNAL")
-            out = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
-                          0o600, dir_fd=fd)
+            # Linux anonymous inode, linked without replacement only after fsync.
+            out = os.open(".", os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=fd)
             with os.fdopen(out, "wb") as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
+                os.link(f"/proc/self/fd/{out}", name, dst_dir_fd=fd, follow_symlinks=True)
             os.fsync(fd)
         finally:
             os.close(fd)
