@@ -100,7 +100,7 @@ def verify_inventory(record, rows):
             "ROLLBACK_DRIFT")
 
 
-def history():
+def history(*, restoring=None):
     """Only consume the exact private receipt. No stale pin replacement or cleanup."""
     import stat
     info = ROOT.lstat()
@@ -130,7 +130,18 @@ def history():
     output = subprocess.check_output(
         ["/usr/bin/docker", "inspect", "--type", "container", "-f", fmt, *selected],
         text=True, timeout=30)
-    verify_inventory(record, {name[1:]: row for name, *row in map(json.loads, output.splitlines())})
+    rows = {name[1:]: row for name, *row in map(json.loads, output.splitlines())}
+    times = [rows[n][-1] for n in NAMES]
+    if times != [record["live"][n][-1] for n in NAMES]:
+        if restoring is None:
+            data = json.dumps([HISTORY, PAIR, times]).encode()
+            require(private_record(ROOT / ("h371-restored-" + digest(data))) == data,
+                    "UNRECORDED_RESTART")
+        else:
+            require(times == restoring, "RESTART_RACE")
+        for name in NAMES:
+            record["inventory"][name][-1] = record["live"][name][-1] = rows[name][-1]
+    verify_inventory(record, rows)
 
 
 def audit():
