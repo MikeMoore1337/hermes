@@ -440,28 +440,51 @@ def run_trusted_once(
         raise Win32WorkerDenied("native_win32_worker_denied") from None
 
 
+def _release_probe_profile() -> None:
+    """Only invoked after this probe created and verified the fixed profile."""
+    api = ctypes.WinDLL("userenv", use_last_error=True)
+    api.DeleteAppContainerProfile.argtypes = [wintypes.LPCWSTR]
+    api.DeleteAppContainerProfile.restype = ctypes.c_long
+    if api.DeleteAppContainerProfile(read_pipe.PROFILE) != 0:
+        raise Win32WorkerDenied("probe_cleanup_denied")
+
+
 def offline_isolation_check() -> int:
-    """A fixed handshake only. No configuration, DPAPI, MCP tools or relay."""
+    """Fixed stage codes only. No configuration, DPAPI, MCP tools or relay."""
+    stage = 41
     try:
-        if not service_sid_verified() or not read_pipe.verified_frozen_scratch(str(STATE / "Temp")):
-            return 2
+        if not service_sid_verified():
+            return stage
+        stage = 42
+        if not read_pipe.verified_frozen_scratch(str(STATE / "Temp")):
+            return stage
+        stage = 43
+        # The creator rejects existing profiles. Never delete on creation failure.
         read_pipe.prepare_profile()
-        reader = read_pipe.NativeReadPipe.launch()
         try:
-            # The isolated child serves only after all kernel probes succeed.
-            reply = reader.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                                   "params": {"protocolVersion": read_pipe.mcp.PROTOCOL,
-                                              "capabilities": {}, "clientInfo": {
-                                                  "name": "offline-acl", "version": "1"}}})
-            result = reply.get("result")
-            if (not isinstance(result, dict) or result.get("serverInfo") != read_pipe.mcp.SERVER
-                    or result.get("protocolVersion") != read_pipe.mcp.PROTOCOL):
-                return 2
+            stage = 44
+            reader = read_pipe.NativeReadPipe.launch()
+            try:
+                stage = 45
+                reply = reader.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                       "params": {"protocolVersion": read_pipe.mcp.PROTOCOL,
+                                                  "capabilities": {}, "clientInfo": {
+                                                      "name": "offline-acl", "version": "1"}}})
+                result = reply.get("result")
+                if (not isinstance(result, dict) or result.get("serverInfo") != read_pipe.mcp.SERVER
+                        or result.get("protocolVersion") != read_pipe.mcp.PROTOCOL):
+                    return stage
+            finally:
+                reader.close()
         finally:
-            reader.close()
+            try:
+                _release_probe_profile()
+            except Exception:
+                stage = 46
+                raise
         return 0
     except Exception:
-        return 2
+        return stage
 
 
 class _SafeParser(argparse.ArgumentParser):
