@@ -16,7 +16,15 @@ class PairUpgrade(unittest.TestCase):
         self.host.admit.return_value = self.old, self.new, self.sessions
         self.host.verify.return_value = True
         self.enterContext(patch.object(upgrade, "baseline"))
+        self.history = self.enterContext(patch.object(upgrade, "history"))
         self.bundle = self.enterContext(patch.object(upgrade, "verify_bundle"))
+
+    def test_history_drift_before_checkpoint(self):
+        self.history.side_effect = ValueError("history")
+        with self.assertRaisesRegex(ValueError, "history"):
+            upgrade.transition(self.host)
+        self.bundle.assert_not_called()
+        self.host.park.assert_not_called()
 
     def test_bad_bundle_before_checkpoint(self):
         self.bundle.side_effect = ValueError("OCI")
@@ -132,3 +140,27 @@ class JournalTests(unittest.TestCase):
         (self.journal.path / "prepared").chmod(0o644)
         with self.assertRaises(ValueError):
             self.journal.pending(*self.args)
+
+
+class History(unittest.TestCase):
+    def test_inventory(self):
+        relay, proxy = upgrade.NAMES
+        live = {relay: ["a", "i", "running"], proxy: ["b", "j", "running"]}
+        rows = {**live, relay + "-h454-prev": ["c", "i", "exited"],
+                proxy + "-h454-prev": ["d", "j", "exited", "container:c"]}
+        record = dict(live=live, inventory=rows, rollback="prev")
+        upgrade.verify_inventory(record, rows)
+        with self.assertRaisesRegex(ValueError, "CHECKPOINT_DRIFT"):
+            upgrade.verify_inventory(record, live)
+        rows[proxy + "-h454-prev"][3] = "container:a"
+        with self.assertRaisesRegex(ValueError, "ROLLBACK_DRIFT"):
+            upgrade.verify_inventory(record, rows)
+
+    def test_untrusted_record_not_parsed(self):
+        import stat
+        with patch.object(upgrade, "ROOT") as root, patch.object(
+                upgrade, "private_record", return_value=b"not-json"):
+            root.lstat.return_value.st_uid = 0
+            root.lstat.return_value.st_mode = stat.S_IFDIR | 0o700
+            with self.assertRaisesRegex(ValueError, "HISTORY_DIGEST"):
+                upgrade.history()
