@@ -37,3 +37,47 @@ class Recovery(unittest.TestCase):
             r.restored(Mock(), old)
             self.assertEqual(audit.call_count, 2)
             audit.assert_called_with()
+
+    @unittest.skipUnless(hasattr(__import__("os"), "O_TMPFILE"), "Linux")
+    def test_interruption_before_publish(self):
+        with TemporaryDirectory() as tmp:
+            journal = r.pair.PairJournal(tmp, "1"*64)
+            with patch("os.fsync", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    journal._append("prepared", b"receipt")
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            journal._append("prepared", b"receipt")
+            self.assertEqual((Path(tmp)/"prepared").read_bytes(), b"receipt")
+
+    def test_history_restart(self):
+        import json
+        p = r.pair
+        names = p.NAMES
+        live = {n: [n, "img", "running", "net", "unless-stopped", "old"] for n in names}
+        inventory = dict(live)
+        inventory[names[0]+"-h454-prev"] = ["r", "img", "exited", "net", "no", "old"]
+        inventory[names[1]+"-h454-prev"] = ["p", "img", "exited", "container:r", "no", "old"]
+        record = dict(schema="hermes.h371.history.v1", capacity=32, activation=False, gc=False,
+                      markers={"capacity-1031-cutover.pending": {"sha256": p.digest(b"marker")}},
+                      legacy={}, readonly_mounts={}, live=live, inventory=inventory, rollback="prev")
+        raw = json.dumps(record).encode()
+        files = {"h371-reconciled-"+p.digest(raw)+".json": raw, "capacity-1031-cutover.pending": b"marker"}
+        for n in names:
+            live[n][-1] = "new"
+        def output(args, **kw):
+            if args[1] == "ps":
+                return "\n".join(inventory)
+            return "\n".join(json.dumps(["/"+n, *v]) for n, v in inventory.items())
+        with TemporaryDirectory() as tmp, patch.object(p, "ROOT", Path(tmp)), \
+                patch.object(p, "HISTORY", p.digest(raw)), patch.object(p, "private_record", side_effect=lambda f: files[f.name]), \
+                patch.object(p.subprocess, "check_output", side_effect=output), \
+                patch.object(Path, "lstat", return_value=Mock(st_uid=0, st_mode=0o40700)):
+            p.history(restoring=["new", "new"])
+            with self.assertRaises(KeyError):
+                p.history()
+            data = json.dumps([p.HISTORY, p.PAIR, ["new", "new"]]).encode()
+            files["h371-restored-"+p.digest(data)] = data
+            p.history()
+            live[names[0]][1] = "wrong"
+            with self.assertRaisesRegex(ValueError, "CHECKPOINT_DRIFT"):
+                p.history()
