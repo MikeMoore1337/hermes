@@ -91,8 +91,14 @@ class DockerHost:
         pair.require(capacity == 32 and ids in (self.old, self.new), "UNKNOWN_PAIR")
         for _ in range(60):
             check_pair(self.live(), ids, ids == self.new, "running")
-            if self.owner.healthy(ids, 32) is True and set(sessions) <= set(self.owner.online_fingerprints()):
-                return True
+            try:
+                if self.owner.healthy(ids, 32) is True:
+                    current = self.owner.online_fingerprints()
+                    if set(sessions) <= set(current):
+                        return True
+            except (ConnectionError, TimeoutError):
+                # The relay can be running before the authenticated endpoint is ready.
+                pass
             time.sleep(2)
         return False
 
