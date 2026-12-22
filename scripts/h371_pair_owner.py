@@ -78,8 +78,12 @@ class Owner:
         host.reserve()
         labels = live[1]["Config"]["Labels"]
         proxy_args(old[0], labels)
+        self.stage_log._append("relay-intent", image.encode())
         relay = create(relay_args(legacy))
+        self.stage_log._append("relay", relay.encode())
+        self.stage_log._append("proxy-intent", relay.encode())
         proxy = create(proxy_args(relay, labels))
+        self.stage_log._append("proxy", proxy.encode())
         return relay, proxy
 
     def validate_policy(self, old, new):
