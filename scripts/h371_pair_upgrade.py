@@ -74,6 +74,65 @@ def baseline(pair):
                 "MOUNT_DRIFT")
 
 
+HISTORY = "2f06228cc52a65ae061955c5a01df56c3f63a2cd2cfb5d30dbe7ab8e64065f24"
+
+
+def private_record(path):
+    import os
+    import stat
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(info.st_mode == stat.S_IFREG | 0o600 and info.st_uid == 0
+                and info.st_nlink == 1 and 0 < info.st_size <= 131072, "UNSAFE_HISTORY")
+        data = stream.read(131073)
+        require(len(data) == info.st_size, "HISTORY_CHANGED")
+        return data
+
+
+def verify_inventory(record, rows):
+    require(rows == record["inventory"], "CHECKPOINT_DRIFT")
+    for name in NAMES:
+        require(rows[name] == record["live"][name] and rows[name][2] == "running",
+                "LIVE_DRIFT")
+    relay, proxy = (rows[name + "-h454-" + record["rollback"]] for name in NAMES)
+    require(relay[2] == proxy[2] == "exited" and proxy[3] == "container:" + relay[0],
+            "ROLLBACK_DRIFT")
+
+
+def history():
+    """Only consume the exact private receipt. No stale pin replacement or cleanup."""
+    import stat
+    info = ROOT.lstat()
+    require(info.st_uid == 0 and info.st_mode == stat.S_IFDIR | 0o700, "UNSAFE_HISTORY_ROOT")
+    raw = private_record(ROOT / ("h371-reconciled-" + HISTORY + ".json"))
+    require(digest(raw) == HISTORY, "HISTORY_DIGEST")
+    record = json.loads(raw)
+    require(record["schema"] == "hermes.h371.history.v1" and record["capacity"] == 32
+            and record["activation"] is False and record["gc"] is False, "INVALID_SCOPE")
+    markers = list(ROOT.parent.glob("hermes-h454-*-cutover.pending"))
+    markers.append(ROOT / "capacity-1031-cutover.pending")
+    require({p.name: digest(private_record(p)) for p in markers} ==
+            {k: v["sha256"] for k, v in record["markers"].items()}, "MARKER_DRIFT")
+    require({p.name: digest(private_record(p)) for p in ROOT.glob("*pins.json")} ==
+            record["legacy"], "LEGACY_DRIFT")
+    for source, expected in record["readonly_mounts"].items():
+        path = Path(source)
+        require(not path.is_symlink() and path.is_file() and digest(path.read_bytes()) == expected,
+                "ROLLBACK_SOURCE_DRIFT")
+    names = subprocess.check_output(
+        ["/usr/bin/docker", "ps", "-a", "--format", "{{.Names}}"], text=True, timeout=15)
+    selected = sorted(n for n in names.splitlines() if n.startswith(NAMES))
+    require(selected == sorted(record["inventory"]), "CONTAINER_SET_DRIFT")
+    fmt = ("[{{json .Name}},{{json .Id}},{{json .Image}},{{json .State.Status}},"
+           "{{json .HostConfig.NetworkMode}},{{json .HostConfig.RestartPolicy.Name}},"
+           "{{json .State.FinishedAt}}]")
+    output = subprocess.check_output(
+        ["/usr/bin/docker", "inspect", "--type", "container", "-f", fmt, *selected],
+        text=True, timeout=30)
+    verify_inventory(record, {name[1:]: row for name, *row in map(json.loads, output.splitlines())})
+
+
 def audit():
     artifacts()
     for path, expected in FILES.items():
@@ -82,7 +141,8 @@ def audit():
     baseline(json.loads(subprocess.check_output(
         ["/usr/bin/docker", "container", "inspect", *NAMES], timeout=10)))
     # Historical records are evidence only, never production authority.
-    print("BASELINE_MATCH CAPACITY=32 EXECUTE=HOLD RECONCILIATION_REQUIRED")
+    history()
+    print("BASELINE_MATCH CAPACITY=32 HISTORY_MATCH EXECUTE=HOLD OWNER_ADMISSION_REQUIRED")
 
 
 class PairContainers:
@@ -177,7 +237,7 @@ class PairJournal:
         require(bool(sessions) and all(isinstance(s, str) and s for s in sessions),
                 "NO_RECONNECT_BASELINE")
         return json.dumps(dict(version=1, old=old, new=new, approval=self.approval,
-                               capacity=32, archive=ARCHIVE, artifacts=[digest(b) for b in artifacts()],
+                               capacity=32, history=HISTORY, archive=ARCHIVE, artifacts=[digest(b) for b in artifacts()],
                                sessions=digest(json.dumps(sorted(sessions)).encode())),
                           sort_keys=True).encode()
 
@@ -222,6 +282,7 @@ def transition(host):
     """
     with host.lock():
         baseline(host.live())
+        history()
         verify_bundle(host.bundle)
         old, new, sessions = host.admit(artifacts())
         require(bool(sessions) and len(old) == len(new) == 2
