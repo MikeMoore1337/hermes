@@ -26,3 +26,15 @@ class PairTests(unittest.TestCase):
         self.assertIn("container:" + "a"*64, proxy)
         self.assertEqual(proxy.count("--mount"), 4)
         self.assertIn("BRC_WORKSPACE_REGISTRY=/run/h454/workspace-registry.json", relay)
+
+    def test_disconnect_then_reconnect(self):
+        from unittest.mock import patch
+        host = owner.host
+        adapter = host.DockerHost(Mock(), Mock())
+        adapter.old, adapter.new = ("a", "b"), ("c", "d")
+        adapter.owner.healthy.return_value = True
+        adapter.owner.online_fingerprints.side_effect = [
+            ConnectionRefusedError(), ("a", "other"), ("b", "a")]
+        with patch.object(host, "check_pair"), patch.object(adapter, "live"), patch.object(host.time, "sleep"):
+            self.assertTrue(adapter.verify(adapter.new, ("a", "b"), 32))
+            self.assertEqual(adapter.owner.online_fingerprints.call_count, 3)
