@@ -133,6 +133,13 @@ class DockerHost:
             actions = pair.PairContainers(docker, inspect, old, new)
             pair.require(pair.digest("".join(i + "\n" for i in old).encode()) == pair.PAIR,
                          "RECOVERY_SOURCE")
+            if any(inspect(i)["Name"] == "/h371-retained-" + i for i in new):
+                pair.baseline(self.live())
+                self.old, self.new = old, new
+                pair.require(self.verify(old, sessions, 32), "RESTORE_UNVERIFIED")
+                self.record_rollback(old)
+                self.journal.finish("restored")
+                return
             for ids, images, suffix in (
                 (old, pair.IMAGES, "-h371-rollback"),
                 (new, (IMAGE, pair.IMAGES[1]), "-h371-staged"),
