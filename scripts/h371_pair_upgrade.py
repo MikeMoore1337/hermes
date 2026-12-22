@@ -145,6 +145,27 @@ def audit():
     print("BASELINE_MATCH CAPACITY=32 HISTORY_MATCH EXECUTE=HOLD OWNER_ADMISSION_REQUIRED")
 
 
+def staged_plan():
+    """Check only the owner-staged pair. Never create or restart containers."""
+    from scripts import h15_brc_upgrade_preflight as up
+    audit()
+    directory = Path("/root/h371-oci-73612eca")
+    verify_bundle(directory)
+    image, runtime = up.candidate_runtime_image(directory, CANDIDATE_CONFIG, CANDIDATE_COMMIT)
+    up.candidate_gate(image, runtime)
+    live = up.inspect(["container", "inspect", NAMES[0]])
+    require(up.current_gate(live, runtime, h371=True) == IMAGES[0], "LIVE_RELAY_DRIFT")
+    staged = ROOT / "h371-staged-d9b115ea"
+    info = staged.lstat()
+    require(info.st_mode == 0o40700 and info.st_uid == 0, "STAGING_DIR_DRIFT")
+    for name, content in zip(("proxy.mjs", "h371_scm_route.mjs"), artifacts()):
+        path = staged / name
+        info = path.lstat()
+        require(info.st_mode == 0o100444 and info.st_uid == 0 and info.st_nlink == 1
+                and path.read_bytes() == content, "STAGED_PROXY_DRIFT")
+    print("H371_STAGED_PLAN=PASS EXECUTE=HOLD")
+
+
 class PairContainers:
     """ID-bound Docker actions for a locked, admitted transaction.
 
@@ -307,4 +328,10 @@ def transition(host):
 
 
 if __name__ == "__main__":
-    audit()
+    import sys
+    if sys.argv[1:] == ["--plan"]:
+        staged_plan()
+    elif not sys.argv[1:]:
+        audit()
+    else:
+        raise SystemExit(2)
