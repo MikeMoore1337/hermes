@@ -32,9 +32,11 @@ class Recovery(unittest.TestCase):
     def test_restoration_audited_twice(self):
         old = ("a", "b")
         live = [dict(Id=i, State={"FinishedAt": "time"}) for i in old]
-        with patch.object(r.host, "inspect", side_effect=live), patch.object(r.pair, "baseline"), \
-                patch.object(r, "retire"), patch.object(r.pair, "PairJournal"), patch.object(r.pair, "history") as audit:
-            r.restored(Mock(), old)
+        with TemporaryDirectory() as root, patch.object(r.pair, "ROOT", Path(root)), \
+                patch.object(r.host, "inspect", side_effect=live), patch.object(r.pair, "baseline"), \
+                patch.object(r, "retire"), patch.object(r.pair, "history") as audit:
+            r.restored(Mock(approval="a"*64), old)
+            self.assertEqual(len(list(Path(root).glob("h371-restored-*"))), 1)
             self.assertEqual(audit.call_count, 2)
             audit.assert_called_with()
 
