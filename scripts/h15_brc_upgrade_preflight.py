@@ -19,6 +19,7 @@ UPSTREAM = "cbe511702dd0147650353c29ac6ab1decd8afda1"
 # Pin the exact owner-approved Stage 1 workspace registry, not a generic host
 # mount. The file and its ancestors are verified before any live cutover.
 PINNED_REGISTRY_SOURCE = Path("/opt/hermes-agent-owner/releases/main-203c1c45986b4613c30abb83a3399d4415b5b103/deploy/h15/workspace-registry-fork.json")
+H371_REGISTRY = Path("/var/lib/hermes-h454-workspace-registry/workspace-registry-8253e69b.json")
 PINNED_REGISTRY_SHA256 = "8253e69bf43597e4d76dbba941588c930e1ce3fbb14e7daf5426f3ab8f482e85"
 REGISTRY_TARGET = "/run/h454/workspace-registry.json"
 REGISTRY_ENV = (
@@ -109,9 +110,9 @@ def candidate_gate(image: dict, expected: str):
             or s.split("=", 1)[0].upper() in secrets for s in env):
         deny("candidate_baked_secret_or_env")
 
-def _verify_pinned_registry_file() -> None:
+def _verify_pinned_registry_file(*, h371=False) -> None:
     """Check immutable Stage 1 content and the root-owned source path."""
-    source = PINNED_REGISTRY_SOURCE
+    source = H371_REGISTRY if h371 else PINNED_REGISTRY_SOURCE
     try:
         meta = source.lstat()
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_gid != 0
@@ -131,7 +132,7 @@ def _verify_pinned_registry_file() -> None:
         raise UpgradeDenied("relay_registry_file_unavailable") from exc
 
 
-def registry_mount_source(container: dict) -> str | None:
+def registry_mount_source(container: dict, *, h371=False) -> str | None:
     """Permit only /state, optionally plus the exact pinned read-only registry."""
     mounts = container.get("Mounts")
     if not isinstance(mounts, list) or not 1 <= len(mounts) <= 2:
@@ -146,11 +147,14 @@ def registry_mount_source(container: dict) -> str | None:
             or state.get("RW") is not True):
         deny("relay_state_mount_mismatch")
     if len(mounts) == 1:
+        if h371:
+            deny("h371_missing_registry")
         return None
+    source = H371_REGISTRY if h371 else PINNED_REGISTRY_SOURCE
     other = [m for m in mounts if m is not state]
     if (len(other) != 1 or not isinstance(other[0], dict)
             or other[0].get("Type") != "bind"
-            or other[0].get("Source") != str(PINNED_REGISTRY_SOURCE)
+            or other[0].get("Source") != str(source)
             or other[0].get("Destination") != REGISTRY_TARGET
             or other[0].get("RW") is not False):
         deny("relay_mounts_not_single")
@@ -161,11 +165,14 @@ def registry_mount_source(container: dict) -> str | None:
         key = value.split("=", 1)[0] + "="
         if [x for x in env if x.startswith(key)] != [value]:
             deny("relay_registry_environment_mismatch")
-    _verify_pinned_registry_file()
-    return str(PINNED_REGISTRY_SOURCE)
+    if h371:
+        _verify_pinned_registry_file(h371=True)
+    else:
+        _verify_pinned_registry_file()
+    return str(source)
 
 
-def current_gate(container: dict, candidate_id: str) -> str:
+def current_gate(container: dict, candidate_id: str, *, h371=False) -> str:
     cfg = container.get("Config") or {}
     host = container.get("HostConfig") or {}
     nets = (container.get("NetworkSettings") or {}).get("Networks") or {}
@@ -191,7 +198,10 @@ def current_gate(container: dict, candidate_id: str) -> str:
     if (set(nets) != {"hermes-brc-internal"}
             or nets["hermes-brc-internal"].get("IPAddress") != "172.29.251.2"):
         deny("relay_network_mismatch")
-    registry_mount_source(container)
+    if h371:
+        registry_mount_source(container, h371=True)
+    else:
+        registry_mount_source(container)
     if (not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", str(cfg.get("User", "")))
             or host.get("Devices") not in (None, [])
             or host.get("Binds") not in (None, [])
