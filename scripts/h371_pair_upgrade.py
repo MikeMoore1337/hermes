@@ -149,7 +149,9 @@ def staged_plan():
     """Check only the owner-staged pair. Never create or restart containers."""
     from scripts import h15_brc_upgrade_preflight as up
     audit()
-    directory = Path("/root/h371-oci-73612eca")
+    directory = Path("/run/h371-oci-73612eca")
+    info = directory.lstat()
+    require(info.st_uid == 0 and info.st_mode == 0o40700, "UNSAFE_BUNDLE_DIRECTORY")
     verify_bundle(directory)
     image, runtime = up.candidate_runtime_image(directory, CANDIDATE_CONFIG, CANDIDATE_COMMIT)
     up.candidate_gate(image, runtime)
