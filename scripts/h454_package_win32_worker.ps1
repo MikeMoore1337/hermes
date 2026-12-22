@@ -47,6 +47,12 @@ try {
     $env:HERMES_NATIVE_TMP = Join-Path $work 'smoke-temp'
     New-Item -ItemType Directory -Path $env:HERMES_NATIVE_TMP | Out-Null
     try {
+        # Verify the packaged import graph before interpreting a denial exit code.
+        if (-not (Test-Path -LiteralPath 'control_center/native_windows_policy.py' -PathType Leaf)) {
+            throw 'H454_WIN32_WORKER_POLICY_MISSING'
+        }
+        $help = Start-Process -FilePath $binary -ArgumentList '--help' -Wait -PassThru -NoNewWindow
+        if ($help.ExitCode -ne 0) { throw 'H454_WIN32_WORKER_IMPORT_FAILED' }
         $run = Start-Process -FilePath $binary -ArgumentList @(
             '--run-once', '--release-sha', $ExpectedSha
         ) -Wait -PassThru -NoNewWindow
