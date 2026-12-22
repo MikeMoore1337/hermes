@@ -270,7 +270,17 @@ class PairJournal:
 
     def finish(self, result):
         require(result in ("restored", "committed"), "UNKNOWN_OUTCOME")
-        self._append("outcome", result.encode())
+        import os
+        # A single durable directory entry selects the outcome. Both ID sets
+        # are already in prepared. No second receipt can hide pending recovery.
+        fd = os.open(self.path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            if set(os.listdir(fd)) != {"prepared"}:
+                raise FileExistsError("OUTCOME_OR_DRIFT")
+            os.link("prepared", result, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def pending(self, old, new, sessions):
         import os
