@@ -77,7 +77,7 @@ class OfflineIsolation(unittest.TestCase):
         self.reader.close.assert_called_once()
 
     def test_only_reader_gate_codes_propagate(self):
-        for raw, expected in [(51, 51), (57, 57), (50, 45), (58, 45), (0, 45),
+        for raw, expected in [(51, 51), (57, 57), (50, 45), (58, 58), (59, 45), (0, 45),
                               (None, 45), ("51", 45), (True, 45)]:
             with self.subTest(raw=raw):
                 self.reader.handle.side_effect = worker.read_pipe.NativeReadPipeDenied(exit_code=raw)
@@ -100,3 +100,31 @@ class OfflineIsolation(unittest.TestCase):
                 for skipped in probes[index + 1:]:
                     skipped.assert_not_called()
                 serve.assert_not_called()
+
+
+class PreEnrollment(unittest.TestCase):
+    def test_denial_vs_absence(self):
+        pipe = worker.read_pipe
+        with patch.object(pipe, "verified_read_token", return_value=True), \
+                patch.object(pipe.native, "_winapi"), patch.object(pipe, "_open_access") as access:
+            access.side_effect = [(False, 5), (False, 5), (False, 2)]
+            self.assertTrue(pipe.verified_probe_state())
+            for values in ([(False, 2)], [(False, 5), (True, 0)],
+                           [(False, 5), (False, 5), (True, 0)]):
+                access.side_effect = values
+                self.assertFalse(pipe.verified_probe_state())
+            with patch.dict(pipe.native.READ_ROOTS, {}, clear=True):
+                access.side_effect = [(False, 2)]
+                self.assertFalse(pipe.verified_read_roots())
+
+    def test_no_tool_dispatch(self):
+        import io
+        import json
+        request = json.dumps(worker._probe_request(), separators=(",", ":")).encode() + b"\n"
+        tool = b'{"jsonrpc":"2.0","method":"tools/list","id":2}\n'
+        with patch.object(worker.read_pipe.mcp, "serve") as serve:
+            for data, code, count in [(request, 0, 1), (tool, 2, 0), (request + tool, 2, 1)]:
+                sink = io.BytesIO()
+                self.assertEqual(worker._probe_only(io.BytesIO(data), sink), code)
+                self.assertEqual(len(sink.getvalue().splitlines()), count)
+            serve.assert_not_called()

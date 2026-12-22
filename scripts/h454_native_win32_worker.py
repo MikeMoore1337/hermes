@@ -449,6 +449,24 @@ def _release_probe_profile() -> None:
         raise Win32WorkerDenied("probe_cleanup_denied")
 
 
+def _probe_request():
+    return {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": read_pipe.mcp.PROTOCOL,
+                       "capabilities": {}, "clientInfo": {"name": "offline-acl", "version": "1"}}}
+
+
+def _probe_only(source, sink):
+    # No general MCP service is exposed by the pre-enrollment process.
+    frame = json.dumps(_probe_request(), separators=(",", ":")).encode("ascii") + b"\n"
+    if source.readline(len(frame) + 1) != frame:
+        return 2
+    reply = read_pipe.mcp.McpSession().handle(_probe_request())
+    sink.write(json.dumps(reply, separators=(",", ":")).encode("ascii") + b"\n")
+    sink.flush()
+    # The broker closes stdin after consuming the response.
+    return 0 if source.read(1) == b"" else 2
+
+
 def offline_isolation_check() -> int:
     """Fixed stage codes only. No configuration, DPAPI, MCP tools or relay."""
     stage = 41
@@ -463,19 +481,16 @@ def offline_isolation_check() -> int:
         read_pipe.prepare_profile()
         try:
             stage = 44
-            reader = read_pipe.NativeReadPipe.launch()
+            reader = read_pipe.NativeReadPipe.launch(probe=True)
             try:
                 stage = 45
-                reply = reader.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                                       "params": {"protocolVersion": read_pipe.mcp.PROTOCOL,
-                                                  "capabilities": {}, "clientInfo": {
-                                                      "name": "offline-acl", "version": "1"}}})
+                reply = reader.handle(_probe_request())
                 result = reply.get("result")
                 if (not isinstance(result, dict) or result.get("serverInfo") != read_pipe.mcp.SERVER
                         or result.get("protocolVersion") != read_pipe.mcp.PROTOCOL):
                     return stage
             except read_pipe.NativeReadPipeDenied as exc:
-                if type(exc.exit_code) is int and 51 <= exc.exit_code <= 57:
+                if type(exc.exit_code) is int and 51 <= exc.exit_code <= 58:
                     return exc.exit_code
                 return 45
             finally:
@@ -502,7 +517,8 @@ def main(argv: list[str] | None = None) -> int:
     actual_args = sys.argv[1:] if argv is None else argv
     if actual_args == ["--offline-isolation"]:
         return offline_isolation_check()
-    if actual_args == ["--isolated-read-stdio"]:
+    probe = actual_args == ["--isolated-probe-stdio"]
+    if probe or actual_args == ["--isolated-read-stdio"]:
         # This branch accepts no bearer, manifest, executable or root input.
         # Report only the gate, never paths, Win32 errors or child output.
         checks = (
@@ -510,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
             lambda: read_pipe.configure_reader_volumes(read_pipe.SCRATCH),
             lambda: read_pipe.verified_frozen_scratch(read_pipe.SCRATCH),
             read_pipe.verified_reader_desktop,
-            read_pipe.verified_read_roots,
+            (lambda: read_pipe.verified_read_roots(probe=True)) if probe else read_pipe.verified_read_roots,
             read_pipe.verified_scm_descendants,
             read_pipe.verified_excluded_pilot_root,
         )
@@ -520,6 +536,10 @@ def main(argv: list[str] | None = None) -> int:
                     return code
             except Exception:
                 return code
+        if probe:
+            if read_pipe.verified_probe_state() is not True:
+                return 58
+            return _probe_only(sys.stdin.buffer, sys.stdout.buffer)
         return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
     parser = _SafeParser(
         description="Hermes original Windows native owner-paired READ worker")

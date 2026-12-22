@@ -189,7 +189,7 @@ def verified_scm_descendants() -> bool:
         return False
 
 
-def verified_read_roots() -> bool:
+def verified_read_roots(*, probe=False) -> bool:
     """Use actual kernel opens for positive READ and negative mutation probes."""
     try:
         if not verified_read_token():
@@ -201,9 +201,24 @@ def verified_read_roots() -> bool:
             for right in (2, 4, 0x10, 0x40, 0x100, 0x10000, 0x40000, 0x80000):
                 if _open_access(api, root, right) != (False, 5):
                     return False
-        # A protected and existing device credential must be inaccessible
-        # to the file process. Never read or decrypt its contents.
+        # Before enrollment SCM verifies that device.json is absent. Only
+        # the handshake-only child may use the protected existing manifest.
+        if probe is True:
+            return True
         return _open_access(api, STATE, native.GENERIC_READ) == (False, 5)
+    except Exception:
+        return False
+
+
+def verified_probe_state() -> bool:
+    try:
+        if not verified_read_token():
+            return False
+        api = native._winapi()
+        manifest = r"C:\ProgramData\HermesCommanderNative\manifest.json"
+        return (_open_access(api, manifest, native.GENERIC_READ) == (False, 5)
+                and _open_access(api, manifest, native.FILE_READ_DATA) == (False, 5)
+                and _open_access(api, STATE, native.GENERIC_READ) in ((False, 2), (False, 5)))
     except Exception:
         return False
 
@@ -283,7 +298,7 @@ class NativeReadPipe:
         self._buffer = bytearray()
 
     @classmethod
-    def launch(cls):
+    def launch(cls, *, probe=False):
         if os.name != "nt" or not getattr(sys, "frozen", False):
             raise NativeReadPipeDenied("native_read_pipe_denied")
         sid = _profile_sid()
@@ -294,7 +309,8 @@ class NativeReadPipe:
             desktop = ServiceReaderDesktop(sid.value)
             process = AppContainerTerminal(
                 sid.value, str(Path(executable).parent), application=executable,
-                arguments=("--isolated-read-stdio",), private_temp=SCRATCH,
+                arguments=("--isolated-probe-stdio",) if probe is True else ("--isolated-read-stdio",),
+                private_temp=SCRATCH,
                 desktop=desktop.path, native_volumes=volumes)
             return cls(process, desktop)
         except Exception:
