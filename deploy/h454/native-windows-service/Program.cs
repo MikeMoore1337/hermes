@@ -169,7 +169,7 @@ internal static class Program
                     {
                         // Only the fixed worker and reader stages may cross the SCM boundary.
                         int code = probe.ExitCode;
-                        failure = code is (>= 41 and <= 46) or (>= 51 and <= 57) ? 3700u + (uint)code : 3703u;
+                        failure = code is (>= 41 and <= 46) or (>= 51 and <= 58) ? 3700u + (uint)code : 3703u;
                         if (code == 0)
                         {
                             failure = 3704; // host state changed
