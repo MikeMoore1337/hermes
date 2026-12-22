@@ -164,3 +164,20 @@ class History(unittest.TestCase):
             root.lstat.return_value.st_mode = stat.S_IFDIR | 0o700
             with self.assertRaisesRegex(ValueError, "HISTORY_DIGEST"):
                 upgrade.history()
+
+
+class RegistryScope(unittest.TestCase):
+    def test_scoped_registry(self):
+        from scripts import h15_brc_upgrade_preflight as up
+        state = dict(Type="bind", Destination="/state", Source="/var/lib/hermes-brc-relay", RW=True)
+        registry = dict(Type="bind", Destination=up.REGISTRY_TARGET, Source=str(up.H371_REGISTRY), RW=False)
+        container = dict(Mounts=[state, registry], Config=dict(Env=list(up.REGISTRY_ENV)))
+        with self.assertRaises(up.UpgradeDenied):
+            up.registry_mount_source(container)
+        with patch.object(up, "_verify_pinned_registry_file") as check:
+            self.assertEqual(up.registry_mount_source(container, h371=True), str(upgrade.REGISTRY))
+            check.assert_called_once_with(h371=True)
+        for mounts in ([state], [state, dict(registry, RW=True)],
+                       [state, dict(registry, Source=str(up.PINNED_REGISTRY_SOURCE))]):
+            with self.assertRaises(up.UpgradeDenied):
+                up.registry_mount_source(dict(container, Mounts=mounts), h371=True)
