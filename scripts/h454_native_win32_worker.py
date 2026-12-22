@@ -474,6 +474,10 @@ def offline_isolation_check() -> int:
                 if (not isinstance(result, dict) or result.get("serverInfo") != read_pipe.mcp.SERVER
                         or result.get("protocolVersion") != read_pipe.mcp.PROTOCOL):
                     return stage
+            except read_pipe.NativeReadPipeDenied as exc:
+                if type(exc.exit_code) is int and 51 <= exc.exit_code <= 57:
+                    return exc.exit_code
+                return 45
             finally:
                 reader.close()
         finally:
@@ -500,13 +504,22 @@ def main(argv: list[str] | None = None) -> int:
         return offline_isolation_check()
     if actual_args == ["--isolated-read-stdio"]:
         # This branch accepts no bearer, manifest, executable or root input.
-        if (not read_pipe.configure_service_pilot_roots()
-            or not read_pipe.configure_reader_volumes(read_pipe.SCRATCH)
-            or not read_pipe.verified_frozen_scratch(read_pipe.SCRATCH)
-            or not read_pipe.verified_reader_desktop() or not read_pipe.verified_read_roots()
-            or not read_pipe.verified_scm_descendants()
-            or not read_pipe.verified_excluded_pilot_root()):
-            return 2
+        # Report only the gate, never paths, Win32 errors or child output.
+        checks = (
+            read_pipe.configure_service_pilot_roots,
+            lambda: read_pipe.configure_reader_volumes(read_pipe.SCRATCH),
+            lambda: read_pipe.verified_frozen_scratch(read_pipe.SCRATCH),
+            read_pipe.verified_reader_desktop,
+            read_pipe.verified_read_roots,
+            read_pipe.verified_scm_descendants,
+            read_pipe.verified_excluded_pilot_root,
+        )
+        for code, check in enumerate(checks, start=51):
+            try:
+                if check() is not True:
+                    return code
+            except Exception:
+                return code
         return read_pipe.mcp.serve(sys.stdin.buffer, sys.stdout.buffer)
     parser = _SafeParser(
         description="Hermes original Windows native owner-paired READ worker")
