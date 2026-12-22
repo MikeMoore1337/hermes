@@ -167,9 +167,9 @@ internal static class Program
                     failure = 3702; // timeout
                     if (probe.WaitForExit(50000))
                     {
-                        // Only the six fixed probe stages may cross the SCM boundary.
+                        // Only the fixed worker and reader stages may cross the SCM boundary.
                         int code = probe.ExitCode;
-                        failure = code is >= 41 and <= 46 ? 3700u + (uint)code : 3703u;
+                        failure = code is (>= 41 and <= 46) or (>= 51 and <= 57) ? 3700u + (uint)code : 3703u;
                         if (code == 0)
                         {
                             failure = 3704; // host state changed
