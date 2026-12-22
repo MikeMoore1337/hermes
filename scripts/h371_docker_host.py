@@ -120,10 +120,10 @@ class DockerHost:
 
     def commit(self, ids):
         reserve()
-        self.journal._append("accepted-pair", json.dumps(ids).encode())
+        pair.require(ids == self.new, "COMMIT_DRIFT")
 
     def record_rollback(self, ids):
-        self.journal._append("restored-pair", json.dumps(ids).encode())
+        pair.require(ids == self.old, "RESTORE_DRIFT")
 
     def recover(self, old, new, sessions):
         """Resume only an uncommitted checkpoint under the original admission."""
