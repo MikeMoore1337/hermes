@@ -114,3 +114,25 @@ class DockerHost:
 
     def record_rollback(self, ids):
         self.journal._append("restored-pair", json.dumps(ids).encode())
+
+    def recover(self, old, new, sessions):
+        """Resume only an uncommitted checkpoint under the original admission."""
+        pair.require(os.geteuid() == 0, "OWNER_ONLY")
+        with self.owner.deploy_lock():
+            self.journal.pending(old, new, sessions)
+            actions = pair.PairContainers(docker, inspect, old, new)
+            pair.require(pair.digest("".join(i + "\n" for i in old).encode()) == pair.PAIR,
+                         "RECOVERY_SOURCE")
+            for ids, images, suffix in (
+                (old, pair.IMAGES, "-h371-rollback"),
+                (new, (IMAGE, pair.IMAGES[1]), "-h371-staged"),
+            ):
+                for identity, name, image in zip(ids, pair.NAMES, images, strict=True):
+                    obj = inspect(identity)
+                    pair.require(obj["Id"] == identity and obj["Image"] == image
+                                 and obj["Name"] in ("/" + name, "/" + name + suffix)
+                                 and obj["State"]["Status"] in ("running", "created", "exited"),
+                                 "RECOVERY_DRIFT")
+            pair.require(self.owner.validate_policy(old, new) is True, "POLICY_DRIFT")
+            self.old, self.new, self.actions = old, new, actions
+            pair.restore_locked(self, old, new, sessions)
