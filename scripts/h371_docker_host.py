@@ -71,10 +71,14 @@ class DockerHost:
     def live(self):
         return tuple(inspect(name) for name in pair.NAMES)
 
+    def record_clients(self, sessions):
+        raise ValueError("CONTROLLER_REQUIRED")
+
     def admit(self, artifacts):
         old = tuple(obj["Id"] for obj in self.live())
         sessions = tuple(sorted(self.owner.online_fingerprints()))
         pair.require(sessions and len(set(sessions)) == len(sessions), "SESSION_BASELINE")
+        self.record_clients(sessions)
         new = tuple(self.owner.stage_authorized(old, IMAGE, STAGE, artifacts))
         self.actions = pair.PairContainers(docker, inspect, old, new)
         self.old, self.new = old, new
