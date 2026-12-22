@@ -54,7 +54,7 @@ def check_pair(objects, ids, candidate, status):
 
 
 class DockerHost:
-    bundle = Path("/root/h371-oci-73612eca")
+    bundle = Path("/run/h371-oci-73612eca")
 
     def __init__(self, owner, journal):
         self.owner = owner
@@ -63,7 +63,7 @@ class DockerHost:
     @contextmanager
     def lock(self):
         pair.require(os.geteuid() == 0, "OWNER_ONLY")
-        with self.owner.deploy_lock():
+        with deploy_lock():
             reserve()
             pair.staged_plan()
             yield
@@ -118,7 +118,7 @@ class DockerHost:
     def recover(self, old, new, sessions):
         """Resume only an uncommitted checkpoint under the original admission."""
         pair.require(os.geteuid() == 0, "OWNER_ONLY")
-        with self.owner.deploy_lock():
+        with deploy_lock():
             self.journal.pending(old, new, sessions)
             actions = pair.PairContainers(docker, inspect, old, new)
             pair.require(pair.digest("".join(i + "\n" for i in old).encode()) == pair.PAIR,
@@ -136,3 +136,12 @@ class DockerHost:
             pair.require(self.owner.validate_policy(old, new) is True, "POLICY_DRIFT")
             self.old, self.new, self.actions = old, new, actions
             pair.restore_locked(self, old, new, sessions)
+
+
+@contextmanager
+def deploy_lock():
+    """Serialize both pairing and rollback with the existing production writers."""
+    from scripts import h15_brc_transactional_upgrade as relay
+    from scripts import h454_stage1_pair_cutover as sidecar
+    with relay.lock(), sidecar.locked_pins():
+        yield
