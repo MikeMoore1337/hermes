@@ -50,7 +50,9 @@ class HostTests(unittest.TestCase):
             system.geteuid.return_value = 0
             journal.checkpoint(old, new, ["original"])
             owner = Mock()
-            owner.deploy_lock.side_effect = nullcontext
+            guard = patch.object(host, "deploy_lock", side_effect=nullcontext)
+            guard.start()
+            self.addCleanup(guard.stop)
             owner.validate_policy.return_value = True
             h = host.DockerHost(owner, journal)
             with self.assertRaises(ValueError):
