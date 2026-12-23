@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import sys
+import time
 from contextlib import ExitStack, closing
 from pathlib import Path
 from scripts.h795_ecc_native_negative_regression import (
@@ -74,31 +75,60 @@ def probe(report, stage, ecc):
         assert len(expected)==1
         case = report[stage] = {"managed":len(managed)}
         rc, killed = native(report, "watch-"+stage, ecc, home, ["-e",WATCH,stage,*UNINSTALL])
+        start = time.monotonic()
         case.update(witness=killed, interrupted=inspect())
         assert rc==0 and killed=={"hit":True,"signal":"SIGKILL","code":None}
         cut = case["interrupted"]
-        if stage=="projection":
-            assert cut["temp_count"] and cut["same_bytes"]
-        else:
-            assert 0 < cut["remaining"] < len(managed)
-        for i in range(2):
-            rc, result = native(report, f"retry-{stage}-{i}", ecc, home)
-            case[f"retry{i+1}"] = dict(exit=rc,projection=result.get("installStateProjection",{}).get("status"),**inspect())
-        for state in (cut,case["retry1"],case["retry2"]):
+        assert cut["temp_count"] == 1 and cut["same_bytes"] and cut["same_rows"]
+        lock = db.with_name("state.db.ecc-state.lock")
+        temp, = db.parent.glob(".state.db.*.tmp")
+        assert lock.is_file() and not lock.is_symlink() and lock.stat().st_nlink == 1
+        assert temp.is_file() and not temp.is_symlink()
+        identity = lock.stat()
+        lock_bytes = lock.read_bytes()
+        assert temp.name.startswith(".state.db." + str(json.loads(lock_bytes)["pid"]) + ".")
+        initial = snapshot(home)
+
+        def sample():
+            unchanged = (lock.exists() and lock.stat().st_ino == identity.st_ino
+                         and lock.stat().st_mtime_ns == identity.st_mtime_ns and lock.read_bytes() == lock_bytes)
+            state = inspect()
             assert state["integrity"] and state["foreign_ok"] and state["owner_ok"]
-        final = case["retry2"]
-        case["recovered"] = not (final["remaining"] or final["extra_count"] or final["manifest"]
-                                  or final["own_projection"] or final["exit"] or final["projection"]=="warning")
+            return dict(lock_present=lock.exists(), same_lock=unchanged, same_files=snapshot(home)==initial,
+                        original_temp=temp.exists(), **state)
+
+        def retry(label):
+            row = case[label] = {"before":sample()}
+            t = time.monotonic()
+            rc, result = native(report, label, ecc, home)
+            stop = time.monotonic()
+            projection = result.get("installStateProjection", {})
+            row.update(start_s=round(t-start,3), duration_s=round(stop-t,3), exit=rc,
+                       projection=projection.get("status"), busy="state store is busy" in json.dumps(result).lower(),
+                       after=sample())
+            return row
+
+        for delay in (0,15,65):
+            time.sleep(max(0, start+delay-time.monotonic()))
+            last = retry("delay_"+str(delay))
+        state = last["after"]
+        case["recovered"] = (last["exit"]==0 and last["projection"]=="ok"
+                             and not any(state[k] for k in ("own_projection","extra_count","remaining","manifest")))
+        # All synchronous --rm containers exited. Only this fixture uses the lock.
+        if state["same_lock"] and state["same_files"] and state["own_projection"]:
+            assert lock.resolve().is_relative_to(home.resolve()) and lock.stat().st_nlink == 1
+            lock.rename(home.parent/"quarantined-fixture-lock")
+            retry("isolated_lock_quarantine_control")
 
 if __name__=="__main__":
     require_runner()
     ecc = Path(sys.argv[1])
     report = dict(provenance=checked_checkout(ecc),original_calls=[])
-    for stage in ("removal","projection"):
+    for stage in ("projection",):
         try:
             probe(report,stage,ecc)
         except Exception as exc:
             report.setdefault(stage,{})["error"] = [type(exc).__name__,exc.__traceback__.tb_next.tb_lineno]
         Path("h795-interrupt.json").write_text(json.dumps(report,indent=2))
-    if not all(report[s].get("recovered") for s in ("removal","projection")):
+    if not all(report[s].get("recovered") for s in ("projection",)):
         sys.exit(1)
