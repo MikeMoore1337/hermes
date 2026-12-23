@@ -49,7 +49,11 @@ jobs:
           set -euo pipefail
           cd "$ECC_SOURCE"
           git diff --exit-code --no-ext-diff HEAD --
-          npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error
+          deps=$(mktemp -d "$RUNNER_TEMP/h795-deps.XXXXXXXX")
+          cp package.json package-lock.json "$deps/"
+          (cd "$deps" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error)
+          test ! -e node_modules
+          mv "$deps/node_modules" ./node_modules
           test -d node_modules/sql.js
           git diff --exit-code --no-ext-diff HEAD --
 
