@@ -125,6 +125,7 @@ def run(ecc: Path, out: Path) -> int:
             seed_session_and_decision(db)
             owner = foreign / ".hermes" / "unrelated-owner.txt"
             owner.write_text("keep this unrelated file\n", encoding="utf-8")
+            before_db = db.read_bytes()
             before_files = snapshot(foreign)
             before_rows = sqlite_semantic_snapshot(db)
             assert before_rows["table_counts"]["sessions"] >= 1
@@ -132,9 +133,21 @@ def run(ecc: Path, out: Path) -> int:
             code, _ = native(report, "foreign-sessions-decisions-uninstall", ecc, foreign)
             after_rows = sqlite_semantic_snapshot(db)
             preserved = (before_rows == after_rows and before_files == snapshot(foreign))
-            assert code == 0 and preserved
+            after_db = db.read_bytes()
+            foreign_ok = code == 0 and preserved
+            after_files = snapshot(foreign)
             report["foreign_sqlite"] = {
-                "status": "PASS_BYTES_AND_SEMANTICS_PRESERVED",
+                "status": "PASS_BYTES_AND_SEMANTICS_PRESERVED" if foreign_ok else "FAIL_FOREIGN_STATE",
+                "exit": code,
+                "same_rows": before_rows == after_rows,
+                "same_bytes": before_db == after_db,
+                "same_length": len(before_db) == len(after_db),
+                "different_offsets_sample": [i for i, (x, y) in
+                    enumerate(zip(before_db, after_db)) if x != y][:16],
+                "other_files_unchanged": all(
+                    before_files.get(k) == after_files.get(k)
+                    for k in set(before_files) | set(after_files) if k != KNOWN_RESIDUAL
+                ),
                 "table_counts": after_rows["table_counts"],
                 "semantic_sha256": sha(json.dumps(after_rows, sort_keys=True).encode("utf-8")),
             }
@@ -226,6 +239,7 @@ def run(ecc: Path, out: Path) -> int:
             assert report["external_hardlink"]["status"] == "FAIL_HARDLINK_ACCEPTED_REPLACED"
             assert report["corrupt_sqlite"]["status"] == "FAIL_ZERO_EXIT_WITH_PROJECTION_WARNING"
             assert report["write_denial"]["status"] == "FAIL_ZERO_EXIT_WITH_PROJECTION_WARNING"
+            assert foreign_ok, "Foreign SQLite must remain byte-identical"
             report["status"] = "CONFIRMED_KNOWN_NATIVE_DEFECTS_OWNER_PRESERVED"
     except Exception as error:
         report["status"] = "FAIL_UNEXPECTED"
