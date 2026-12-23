@@ -138,6 +138,10 @@ jobs:
         if: always() && !cancelled() && env.ECC_SOURCE != ''
         run: python3 -m scripts.h795_interrupt "$ECC_SOURCE"
 
+      - name: Verify active and stopped writers in fresh isolated homes
+        if: always() && !cancelled() && env.ECC_SOURCE != ''
+        run: python3 -m scripts.h795_writers "$ECC_SOURCE"
+
       - name: Retain sanitized upstream regression receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -146,6 +150,7 @@ jobs:
           path: |
             h777-ecc-native-result.json
             h795-ecc-negative-result.json
+            h795-writers.json
             h795-interrupt.json
           if-no-files-found: ignore
           retention-days: 7
