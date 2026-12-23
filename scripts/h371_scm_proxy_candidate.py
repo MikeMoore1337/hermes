@@ -23,3 +23,17 @@ def build(source: bytes) -> bytes:
               (req.url === '/device/start' || req.url === '/device/poll')
               ? windowSCM(req, res, upstreamPort, allowedPeer)
               : nativeStatusResponse(req, res, upstreamPort, allowedPeer)"""))
+
+
+def build_rearmable(source: bytes) -> bytes:
+    """Keep the original build reproducible for historical receipts and rollback."""
+    base = build(source)
+    old = b"process.on('SIGUSR2', () => { if (!windowSCM) windowSCM = ownerWindow(); });"
+    if base.count(old) != 1 or base.count(b"return server;") != 1:
+        raise ValueError("unexpected_scm_signal_handler")
+    return base.replace(old, b"""let deadline = 0;
+                process.on('SIGUSR2', () => {
+                  if (performance.now() < deadline) return;
+                  windowSCM = ownerWindow();
+                  deadline = performance.now() + 300000;
+                });""")
