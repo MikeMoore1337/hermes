@@ -21,7 +21,7 @@ import sys
 import tempfile
 from urllib.parse import quote
 
-ECC_SHA = "b38be6a7f6350964d59328b52f0624e1d1d552d1"
+ECC_SHA = "88e768f5966094ce7ee163d205ce61c0a566ae31"
 NODE_IMAGE = (
     "node:22.16.0-bookworm-slim@sha256:"
     "048ed02c5fd52e86fda6fbd2f6a76cf0d4492fd6c6fee9e2c463ed5108da0e34"

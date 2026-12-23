@@ -29,7 +29,7 @@ jobs:
       - name: Acquire exact reviewed original ECC without running source hooks
         shell: bash
         env:
-          ECC_SHA: b38be6a7f6350964d59328b52f0624e1d1d552d1
+          ECC_SHA: 88e768f5966094ce7ee163d205ce61c0a566ae31
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = "github-hosted"
@@ -48,8 +48,10 @@ jobs:
         run: |
           set -euo pipefail
           cd "$ECC_SOURCE"
+          git diff --exit-code --no-ext-diff HEAD --
           npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error
           test -d node_modules/sql.js
+          git diff --exit-code --no-ext-diff HEAD --
 
       - name: Obtain pinned isolated test runtime
         shell: bash
@@ -72,7 +74,7 @@ jobs:
           from pathlib import Path
           r = json.loads(Path("h777-ecc-native-result.json").read_text(encoding="utf-8"))
           assert r["scope"] == "disposable-h777-homes-github-hosted-docker-only"
-          assert r["provenance"]["upstream_ecc_sha"] == "b38be6a7f6350964d59328b52f0624e1d1d552d1"
+          assert r["provenance"]["upstream_ecc_sha"] == "88e768f5966094ce7ee163d205ce61c0a566ae31"
           assert r["status"] == "FAIL_KNOWN_CACHE" and r["native_exact_rollback"] is False
           assert r["virgin_uninstall"]["status"] == "FAIL_KNOWN_CACHE"
           assert r["installed_uninstall"]["status"] == "FAIL_KNOWN_CACHE"
@@ -106,7 +108,7 @@ jobs:
           import json
           from pathlib import Path
           r = json.loads(Path("h795-ecc-negative-result.json").read_text(encoding="utf-8"))
-          assert r["provenance"]["upstream_ecc_sha"] == "b38be6a7f6350964d59328b52f0624e1d1d552d1"
+          assert r["provenance"]["upstream_ecc_sha"] == "88e768f5966094ce7ee163d205ce61c0a566ae31"
           assert r["scope"] == "disposable-h777-homes-github-hosted-docker-only"
           assert r["status"] == "CONFIRMED_KNOWN_NATIVE_DEFECTS_OWNER_PRESERVED"
           assert not r["upstream_native_exact_rollback"]
