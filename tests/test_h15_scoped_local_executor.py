@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+import signal
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -63,8 +64,11 @@ class BoundedExecutorTests(unittest.TestCase):
         # Pretend all environmental isolation checks passed: cost lock is
         # independent and cannot become an accidental model-launch permit.
         with patch.object(instance, "_preflight", return_value=None):
-            with self.assertRaisesRegex(AdmissionDenied, "zero_incremental_spend"):
-                instance(self.payload)
+            for cap in ("1.00", "0.00"):
+                self.payload["budget"]["maximum_usd"] = cap
+                with self.subTest(cap=cap), self.assertRaisesRegex(
+                        AdmissionDenied, "zero_incremental_spend"):
+                    instance(self.payload)
         popen.assert_not_called()
         plan.assert_not_called()
         self.assertFalse(self.runpath.exists())
@@ -142,6 +146,22 @@ class BoundedExecutorTests(unittest.TestCase):
             with self.assertRaisesRegex(AdmissionDenied, "cancelled_before_launch"):
                 instance(self.payload)
         popen.assert_not_called()
+
+    @patch("eval_lane.local_executor.os.killpg")
+    @patch("eval_lane.local_executor.subprocess.Popen")
+    @patch("eval_lane.local_executor.fixed_plan")
+    def test_wall_timeout_kills_and_reaps_process_group(self, make_plan, popen, killpg):
+        make_plan.return_value = FixedPlan(
+            argv=(str(self.binary),), cwd=self.kit, output_dir=self.runpath,
+        )
+        instance = self.worker(enabled=True, probe=lambda: True)
+        with patch.object(instance, "_preflight"), \
+             patch("eval_lane.local_executor.assert_owner_real_execution_allowed"), \
+             patch("eval_lane.local_executor.time.monotonic", side_effect=[0, 4000]):
+            with self.assertRaisesRegex(TimeoutError, "total_wall_timeout"):
+                instance(self.payload)
+        killpg.assert_called_once_with(popen.return_value.pid, signal.SIGKILL)
+        popen.return_value.wait.assert_called_once_with(timeout=5)
 
     @patch("eval_lane.local_executor.os.killpg")
     @patch("eval_lane.local_executor.subprocess.Popen")

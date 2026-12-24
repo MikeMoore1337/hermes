@@ -113,9 +113,8 @@ def validate_job(value: object, *, clock: float | None = None) -> dict:
     # Decimal *string* only, to avoid binary floats and NaN/Infinity.
     amount = budget["maximum_usd"]
     if (type(amount) is not str or
-            not re.fullmatch(r"(?:0|[1-9][0-9]?)(?:\.[0-9]{1,2})?", amount) or
-            not 0 < int(amount.replace(".", "").ljust(2, "0"))):
-        raise AdmissionDenied("positive_budget_cap_required")
+            not re.fullmatch(r"(?:0|[1-9][0-9]?)(?:\.[0-9]{1,2})?", amount)):
+        raise AdmissionDenied("invalid_budget_cap")
     # Maximum allowed stated scope, not proof of a provider-enforced cap.
     from decimal import Decimal
     if Decimal(amount) > Decimal("10.00"):

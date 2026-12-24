@@ -68,6 +68,24 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(self.grant["job_sha256"], digest(self.payload))
         self.assertEqual(self.admit(), self.payload)
 
+    def test_zero_spend_is_signed_and_cannot_be_raised(self):
+        self.payload["budget"]["maximum_usd"] = "0.00"
+        grant = issue_test_grant(self.payload, KEY)
+        self.assertEqual(self.admit(grant=grant)["budget"]["maximum_usd"], "0.00")
+        self.payload["budget"]["maximum_usd"] = "0.01"
+        with self.assertRaises(AdmissionDenied):
+            self.admit(grant=grant)
+
+    def test_zero_budget_still_requires_cap_and_valid_amount(self):
+        budget = self.payload["budget"]
+        for value in (None, False, 0, "", "-0.01", "0.000", "10.01"):
+            with self.subTest(value=value), self.assertRaises(AdmissionDenied):
+                budget["maximum_usd"] = value
+                validate_job(self.payload, clock=NOW)
+        budget.update(maximum_usd="0.00", provider_hard_cap_id="")
+        with self.assertRaises(AdmissionDenied):
+            validate_job(self.payload, clock=NOW)
+
     def test_unknown_fields_shell_urls_and_paths_are_forbidden(self):
         for key, value in (
             ("command", "rm -rf /"), ("argv", ["sh", "-c", "echo unsafe"]),
