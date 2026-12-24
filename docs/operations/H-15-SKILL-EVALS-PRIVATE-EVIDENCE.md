@@ -20,8 +20,11 @@ The verifier fails closed if any of these assertions are false:
 - Each evidence file exists, is a non-linked regular file with private
   permissions, is at most 2 MB, and its byte-level SHA256 matches the digest
   recorded immediately after the model attempt.
-- Fixture SHA is well-formed; no malformed CLI/oracle return value can be
-  silently turned into a success.
+- Each case reports one well-formed fixture commit SHA across both variants
+  and all trials in the job. Different cases may use different commits.
+  The reviewer must still verify the actual fixture against the pinned source
+  and compare revisions across provider jobs.
+- Malformed CLI or oracle return values cannot silently become successes.
 
 Output is a **hash-only** in-memory Python dictionary:
 

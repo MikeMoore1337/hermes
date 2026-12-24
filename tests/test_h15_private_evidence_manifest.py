@@ -51,8 +51,12 @@ class EvidenceManifestTests(unittest.TestCase):
             # Simulate sensitive content in untrusted metadata. It MUST NOT flow out.
             "host_secret": SECRET,
         }
+        self.add_pair("python-api", 1, "f" * 40)
+        self.resync()
+
+    def add_pair(self, case, trial, fixture):
         for variant in ("baseline", "candidate"):
-            name = f"python-api-t1-{variant}"
+            name = f"{case}-t{trial}-{variant}"
             folder = self.root / name
             folder.mkdir(mode=0o700)
             claims = {}
@@ -67,15 +71,14 @@ class EvidenceManifestTests(unittest.TestCase):
                 claims[rel] = hashlib.sha256(value).hexdigest()
                 evidence.append(rel)
             self.observations["records"].append({
-                "case_id": "python-api", "trial": 1, "variant": variant,
-                "fixture_commit_sha": "f" * 40,
+                "case_id": case, "trial": trial, "variant": variant,
+                "fixture_commit_sha": fixture,
                 "cli": {"returncode": 0, "timed_out": False},
                 "oracle": {"returncode": 0 if variant == "candidate" else 1,
                            "timed_out": False},
                 "evidence": evidence, "evidence_sha256": claims,
                 "raw_provider_response": SECRET,
             })
-        self.resync()
 
     def resync(self):
         data = json.dumps(self.observations).encode("utf-8")
@@ -123,6 +126,37 @@ class EvidenceManifestTests(unittest.TestCase):
         target.unlink()
         self.root.chmod(0o755)
         with self.assertRaisesRegex(AdmissionDenied, "evidence_root_must_be_0700"):
+            self.report()
+
+    def test_resealed_candidate_cannot_change_fixture(self):
+        self.observations["records"][1]["fixture_commit_sha"] = "b" * 40
+        self.resync()
+        with self.assertRaisesRegex(AdmissionDenied, "fixture_sha_mismatch"):
+            self.report()
+
+    def test_zero_budget_matrix_requires_one_fixture_per_case_across_trials(self):
+        self.job["budget"]["maximum_usd"] = "0.00"
+        self.job.update(case_ids=["python-api", "javascript-ui", "go-cli"], trials=2)
+        self.add_pair("python-api", 2, "f" * 40)
+        for case, fixture in (("javascript-ui", "b" * 40), ("go-cli", "c" * 40)):
+            for trial in (1, 2):
+                self.add_pair(case, trial, fixture)
+        self.observations["records"].reverse()
+        for provider in ("codex", "claude"):
+            with self.subTest(provider=provider):
+                self.job["provider"] = self.observations["provider"] = provider
+                self.resync()
+                result = self.report()
+                self.assertEqual(len(result["records"]), 12)
+                self.assertEqual(result["independent_review"], "NOT_PERFORMED")
+                self.assertFalse(result["safe_to_publish"])
+
+        # Both variants agree within trial 2 but differ from trial 1.
+        for record in self.observations["records"]:
+            if record["case_id"] == "go-cli" and record["trial"] == 2:
+                record["fixture_commit_sha"] = "d" * 40
+        self.resync()
+        with self.assertRaisesRegex(AdmissionDenied, "fixture_sha_mismatch"):
             self.report()
 
     def test_missing_or_duplicate_pair_refused(self):
