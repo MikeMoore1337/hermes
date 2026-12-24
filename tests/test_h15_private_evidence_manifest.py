@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from eval_lane.evidence_manifest import FILES, make_private_hash_manifest
+from eval_lane.evidence_manifest import FILES, check_pilot_inputs, make_private_hash_manifest
 from eval_lane.protocol import AdmissionDenied
 
 
@@ -40,7 +40,10 @@ class EvidenceManifestTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name) / "private"
+        self.init_evidence("private")
+
+    def init_evidence(self, directory):
+        self.root = Path(self.temp.name) / directory
         self.root.mkdir(mode=0o700)
         self.root.chmod(0o700)
         self.job = example_job()
@@ -134,7 +137,7 @@ class EvidenceManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(AdmissionDenied, "fixture_sha_mismatch"):
             self.report()
 
-    def test_zero_budget_matrix_requires_one_fixture_per_case_across_trials(self):
+    def complete_matrix(self):
         self.job["budget"]["maximum_usd"] = "0.00"
         self.job.update(case_ids=["python-api", "javascript-ui", "go-cli"], trials=2)
         self.add_pair("python-api", 2, "f" * 40)
@@ -142,6 +145,10 @@ class EvidenceManifestTests(unittest.TestCase):
             for trial in (1, 2):
                 self.add_pair(case, trial, fixture)
         self.observations["records"].reverse()
+        self.resync()
+
+    def test_zero_budget_matrix_requires_one_fixture_per_case_across_trials(self):
+        self.complete_matrix()
         for provider in ("codex", "claude"):
             with self.subTest(provider=provider):
                 self.job["provider"] = self.observations["provider"] = provider
@@ -158,6 +165,64 @@ class EvidenceManifestTests(unittest.TestCase):
         self.resync()
         with self.assertRaisesRegex(AdmissionDenied, "fixture_sha_mismatch"):
             self.report()
+
+    def provider_inputs(self):
+        self.complete_matrix()
+        first = self.root, self.job, self.expected
+        self.init_evidence("second")
+        self.job.update(provider="claude", model="second-model",
+                        job_id="second-job-12345", approval_id="second-grant-12345")
+        self.observations.update(provider="claude", model="second-model")
+        self.complete_matrix()
+        self.observations["records"].reverse()
+        self.resync()
+        return first, (self.root, self.job, self.expected)
+
+    def test_pilot_rechecks_sealed_reports_and_matches_by_key(self):
+        first, second = self.provider_inputs()
+        self.assertIsNone(check_pilot_inputs(first, second, clock=NOW))
+        with self.assertRaisesRegex(AdmissionDenied, "observations_digest_mismatch"):
+            check_pilot_inputs(first, (self.root, self.job, "0" * 64), clock=NOW)
+
+    def test_separately_valid_reports_can_disagree_on_fixture(self):
+        first, _ = self.provider_inputs()
+        for record in self.observations["records"]:
+            if record["case_id"] == "go-cli":
+                record["fixture_commit_sha"] = "d" * 40
+        self.resync()
+        self.assertEqual(len(self.report()["records"]), 12)
+        with self.assertRaisesRegex(AdmissionDenied, "cross_provider_fixture_mismatch"):
+            check_pilot_inputs(first, (self.root, self.job, self.expected), clock=NOW)
+
+    def test_resealed_prompt_change_rejects_pair_without_echoing_content(self):
+        first, _ = self.provider_inputs()
+        record = self.observations["records"][0]
+        rel = record["evidence"][0]
+        self.assertTrue(rel.endswith("/prompt.txt"))
+        (self.root / rel).write_bytes(SECRET.encode())
+        record["evidence_sha256"][rel] = hashlib.sha256(SECRET.encode()).hexdigest()
+        self.resync()
+        with self.assertRaisesRegex(AdmissionDenied, "^cross_provider_prompt_mismatch$"):
+            check_pilot_inputs(first, (self.root, self.job, self.expected), clock=NOW)
+
+    def test_pilot_rejects_incompatible_job_scopes(self):
+        first, _ = self.provider_inputs()
+        for field, value, reason in (
+            ("provider", "codex", "distinct_provider_jobs_required"),
+            ("job_id", first[1]["job_id"], "distinct_provider_jobs_required"),
+            ("approval_id", first[1]["approval_id"], "distinct_provider_jobs_required"),
+            ("trials", 1, "incomplete_pilot_matrix"),
+            ("case_ids", ["python-api"], "incomplete_pilot_matrix"),
+            ("budget", {**self.job["budget"], "maximum_usd": "0.01"}, "zero_pilot_budget_required"),
+            ("toolkit_sha", "b" * 40, "pilot_conditions_mismatch"),
+            ("trials", 3, "pilot_conditions_mismatch"),
+            ("timeout_seconds", 150, "pilot_conditions_mismatch"),
+            ("resource_limits", {**self.job["resource_limits"], "cpu_seconds": 200},
+             "pilot_conditions_mismatch"),
+        ):
+            other = self.root, {**self.job, field: value}, self.expected
+            with self.subTest(field=field), self.assertRaisesRegex(AdmissionDenied, reason):
+                check_pilot_inputs(first, other, clock=NOW)
 
     def test_missing_or_duplicate_pair_refused(self):
         self.observations["records"].pop()
