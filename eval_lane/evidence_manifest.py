@@ -6,13 +6,14 @@ A human must still review raw evidence independently before publication.
 from __future__ import annotations
 
 import hashlib
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
 import re
 import stat
 
-from .protocol import AdmissionDenied, CASES, validate_job
+from .protocol import AdmissionDenied, CASES, PROVIDERS, validate_job
 
 SHA256 = re.compile(r"^[a-f0-9]{64}$")
 SHA40 = re.compile(r"^[a-f0-9]{40}$")
@@ -150,3 +151,34 @@ def make_private_hash_manifest(root: Path, job: dict, *, expected_sha256: str,
         "safe_to_publish": False, "provider_cost_verified": False,
         "note": "Hash-only index; raw private evidence requires independent review.",
     }
+
+
+def check_pilot_inputs(first: tuple[Path, dict, str], second: tuple[Path, dict, str],
+                       *, clock: float | None = None) -> None:
+    """Compare two private (root, trusted job, sealed digest) inputs for #349.
+
+    Returning without error only means the declared inputs match. This does
+    not verify billing, fixture origin, CLI versions or either model's result.
+    """
+    root_a, job_a, digest_a = first
+    root_b, job_b, digest_b = second
+    a = validate_job(job_a, clock=clock)
+    b = validate_job(job_b, clock=clock)
+    if ({a["provider"], b["provider"]} != PROVIDERS or
+            a["job_id"] == b["job_id"] or a["approval_id"] == b["approval_id"]):
+        raise AdmissionDenied("distinct_provider_jobs_required")
+    if any(set(job["case_ids"]) != CASES or job["trials"] < 2 for job in (a, b)):
+        raise AdmissionDenied("incomplete_pilot_matrix")
+    if any(Decimal(job["budget"]["maximum_usd"]) != 0 for job in (a, b)):
+        raise AdmissionDenied("zero_pilot_budget_required")
+    if any(a[key] != b[key] for key in
+           ("toolkit_sha", "case_ids", "trials", "timeout_seconds", "resource_limits")):
+        raise AdmissionDenied("pilot_conditions_mismatch")
+    left = make_private_hash_manifest(root_a, a, expected_sha256=digest_a, clock=clock)
+    right = make_private_hash_manifest(root_b, b, expected_sha256=digest_b, clock=clock)
+    # Both manifests are sorted by the same validated case/trial/variant keys.
+    for x, y in zip(left["records"], right["records"], strict=True):
+        if x["fixture_commit_sha"] != y["fixture_commit_sha"]:
+            raise AdmissionDenied("cross_provider_fixture_mismatch")
+        if x["evidence_sha256"]["prompt.txt"] != y["evidence_sha256"]["prompt.txt"]:
+            raise AdmissionDenied("cross_provider_prompt_mismatch")

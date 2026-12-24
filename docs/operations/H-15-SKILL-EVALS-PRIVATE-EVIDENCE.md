@@ -22,9 +22,27 @@ The verifier fails closed if any of these assertions are false:
   recorded immediately after the model attempt.
 - Each case reports one well-formed fixture commit SHA across both variants
   and all trials in the job. Different cases may use different commits.
-  The reviewer must still verify the actual fixture against the pinned source
-  and compare revisions across provider jobs.
+  The reviewer must still verify the actual fixture against the pinned source.
 - Malformed CLI or oracle return values cannot silently become successes.
+
+### Comparing two provider jobs
+
+For the full #349 pilot, the independent reviewer can call
+`check_pilot_inputs((root_a, job_a, digest_a), (root_b, job_b, digest_b))`
+locally. Use two private evidence roots, the trusted approved job payloads
+and their respective sealed observation digests. Both jobs must still be
+within their validity windows. Never extend or backdate a grant for review.
+Keep the single-job index for partial evidence when only one provider is available.
+
+The check requires distinct jobs and approvals for Codex and Claude, zero
+budget ceilings, the same Toolkit revision, ordered cases, trial count
+(at least two), timeouts and resources. It rebuilds both private indexes
+and compares the reported fixture revision and prompt digest for each
+case, trial and variant. A mismatch raises `AdmissionDenied`. A normal
+return produces no verdict or export. Verify actual source, model and CLI
+versions, isolation, billing and task outcomes separately.
+
+### Single-job output
 
 Output is a **hash-only** in-memory Python dictionary:
 
