@@ -93,6 +93,7 @@ def make_private_hash_manifest(root: Path, job: dict, *, expected_sha256: str,
                     for trial in range(1, checked["trials"] + 1)
                     for variant in ("baseline", "candidate")}
     seen = set()
+    fixture_by_case: dict[str, str] = {}
     safe_records = []
     for run in records:
         if type(run) is not dict:
@@ -107,6 +108,8 @@ def make_private_hash_manifest(root: Path, job: dict, *, expected_sha256: str,
         fixture = run.get("fixture_commit_sha")
         if type(fixture) is not str or not SHA40.fullmatch(fixture):
             raise AdmissionDenied("fixture_sha_missing")
+        if fixture_by_case.setdefault(case, fixture) != fixture:
+            raise AdmissionDenied("fixture_sha_mismatch")
         cli_ok = _verdict(run.get("cli"), "cli")
         oracle_ok = _verdict(run.get("oracle"), "oracle")
         run_id = f"{case}-t{trial}-{variant}"
