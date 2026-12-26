@@ -18,6 +18,11 @@ safe_handler() {
   [[ -f "$1" && ! -L "$1" ]] || die "handler is missing or a symlink"
   bash -n "$1" || die "handler shell syntax invalid"
 }
+safe_backup() {
+  safe_handler "$1"
+  [[ "$(stat -c '%u:%g:%a:%h' -- "$1")" == '0:0:700:1' ]] ||
+    die "unsafe handler backup metadata"
+}
 safe_target() {
   if [[ -e "$target" || -L "$target" ]]; then
     safe_handler "$target"
@@ -58,9 +63,10 @@ install_handler() {
       return 0
     fi
     # This directory is root-only; backups cannot be altered by the restricted SSH user.
-    if [[ ! -e "$history/$current" ]]; then
+    if [[ ! -e "$history/$current" && ! -L "$history/$current" ]]; then
       install -m 0700 -o root -g root "$target" "$history/$current"
     fi
+    safe_backup "$history/$current"
     [[ "$(file_sha "$history/$current")" == "$current" ]] ||
       die "existing handler backup invalid"
   fi
@@ -76,7 +82,7 @@ rollback_handler() {
   [[ -f "$target" && "$(file_sha "$target")" == "$current" ]] ||
     die "installed handler differs from expected version"
   prepare_history
-  safe_handler "$history/$previous"
+  safe_backup "$history/$previous"
   [[ "$(file_sha "$history/$previous")" == "$previous" ]] ||
     die "backup digest mismatch"
   candidate=$(mktemp "${target}.restore.XXXXXXXX")

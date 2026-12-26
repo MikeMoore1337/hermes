@@ -27,6 +27,7 @@ class HandlerTransition(unittest.TestCase):
             ('"$EUID" -eq 0', '"$EUID" -eq "$(id -u)"'),
             ('%u "$target")" == 0', '%u "$target")" == "$EUID"'),
             ('%u "$history")" == 0', '%u "$history")" == "$EUID"'),
+            ("'0:0:700:1'", f"'{os.getuid()}:{os.getgid()}:700:1'"),
             (" -o root -g root ", " "),
         ):
             self.assertIn(old, source)
@@ -57,6 +58,7 @@ class HandlerTransition(unittest.TestCase):
 
     def test_backup_corruption_blocks_replacement(self):
         (self.history / self.before).write_bytes(b"corrupt")
+        (self.history / self.before).chmod(0o700)
         self.invoke("--install-handler", self.after, success=False)
         self.assertEqual(self.target.read_bytes(), self.old)
 
@@ -73,3 +75,28 @@ class HandlerTransition(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), self.new)
         self.invoke("--rollback-handler", self.after, self.before)
         self.assertEqual(self.target.read_bytes(), self.old)
+
+    def test_unsafe_history_refused_before_replacement(self):
+        backup = self.history / self.before
+        original = self.root / "original"
+        original.write_bytes(self.old)
+        original.chmod(0o700)
+        for kind in ("symlink", "dangling", "hardlink", "permissions"):
+            with self.subTest(kind=kind):
+                if kind == "permissions":
+                    backup.write_bytes(self.old)
+                    backup.chmod(0o644)
+                elif kind == "hardlink":
+                    os.link(original, backup)
+                else:
+                    backup.symlink_to(original if kind == "symlink" else self.root / "missing")
+                self.invoke("--install-handler", self.after, success=False)
+                self.assertEqual(self.target.read_bytes(), self.old)
+                self.assertFalse((self.root / "missing").exists())
+                backup.unlink()
+
+    def test_unsafe_rollback_permissions(self):
+        self.invoke("--install-handler", self.after)
+        (self.history / self.before).chmod(0o644)
+        self.invoke("--rollback-handler", self.after, self.before, success=False)
+        self.assertEqual(self.target.read_bytes(), self.new)
