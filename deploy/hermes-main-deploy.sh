@@ -250,7 +250,9 @@ actual=$(gzip -dc "$work/source.tar.gz" | git get-tar-commit-id 2>/dev/null)
 set -o pipefail
 [[ "$actual" == "$sha" ]] || die "Git archive SHA mismatch"
 block_size=$(stat -f -c '%S' -- "$work") || die "disk block size unknown"
-source_budget=$(python3 - "$work/source.tar.gz" "$block_size" <<'PY'
+modules=(ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins)
+ui_modules=(control_center research_scout)
+budgets=$(python3 - "$work/source.tar.gz" "$block_size" "${modules[@]}" -- "${ui_modules[@]}" <<'PY'
 import sys, tarfile
 from pathlib import PurePosixPath
 with tarfile.open(sys.argv[1], "r:gz") as tf:
@@ -258,26 +260,47 @@ with tarfile.open(sys.argv[1], "r:gz") as tf:
     block = int(sys.argv[2])
     if not 512 <= block <= 65536 or not entries or len(entries) > 10000 or sum(e.size for e in entries) > 200_000_000:
         raise SystemExit("invalid archive size")
-    budget = 0
+    boundary = sys.argv.index("--", 3)
+    modules, ui = sys.argv[3:boundary], sys.argv[boundary + 1:]
+    costs = dict.fromkeys(modules + ui, 0)
+    source = 0
     names = set()
+    directories = set()
     for e in entries:
         p = PurePosixPath(e.name)
-        if (p.is_absolute() or ".." in p.parts or not (e.isfile() or e.isdir())
+        if (not p.parts or p.is_absolute() or ".." in p.parts or not (e.isfile() or e.isdir())
+                or (len(p.parts) > 1 and p.parent not in directories)
                 or str(p) in names or e.issparse()):
             raise SystemExit("unsafe archive member")
         names.add(str(p))
-        # Pessimistic rounded allocation plus metadata per member. Bound the
-        # extracted tree and at most two further full-tree copies.
-        budget += ((e.size + block - 1) // block) * block + max(16384, 4 * block)
-    print(budget)
+        if e.isdir():
+            directories.add(p)
+        # The extracted tree becomes the release by same-device rename.
+        # Charge each additional copy, including research_scout in both targets.
+        cost = ((e.size + block - 1) // block) * block + max(16384, 4 * block)
+        source += cost
+        if p.parts and p.parts[0] in costs:
+            costs[p.parts[0]] += cost
+    if not all(costs.values()):
+        raise SystemExit("missing copy source")
+    print(source, sum(costs[name] for name in ui), *(costs[name] for name in modules))
 PY
 ) || die "archive budget invalid"
-[[ "$source_budget" =~ ^[0-9]+$ ]] || die "archive budget invalid"
-disk_guard "$((3 * source_budget + test_log_bytes))"
+read -r -a costs <<< "$budgets"
+source_budget=${costs[0]}
+ui_budget=${costs[1]}
+module_costs=("${costs[@]:2}")
+[[ ${#module_costs[@]} == ${#modules[@]} ]] || die "archive budget invalid"
+for cost in "$source_budget" "$ui_budget" "${module_costs[@]}"; do
+  [[ "$cost" =~ ^[1-9][0-9]*$ ]] || die "archive budget invalid"
+done
+remaining=$ui_budget
+for cost in "${module_costs[@]}"; do remaining=$((remaining + cost)); done
+disk_guard "$((source_budget + remaining + test_log_bytes))"
 mkdir "$work/src"
 tar -xzf "$work/source.tar.gz" -C "$work/src" --no-same-owner --no-same-permissions
 cd "$work/src"
-disk_guard "$((2 * source_budget + test_log_bytes))"
+disk_guard "$((remaining + test_log_bytes))"
 for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins control_center; do
   [[ -d "$m" ]] || die "missing module $m"
 done
@@ -389,17 +412,19 @@ done
    ! -L "$work/src/scripts/h01_docker_gc_safe.py" ]] || die "release GC module unavailable"
 [[ ! -e "$release" && ! -e "$ui_release" ]] || die "release path already exists"
 verify_prior_gc_receipt_unchanged
-disk_guard "$((2 * source_budget))"
+disk_guard "$remaining"
 mv -T -- "$work/src" "$release"
 release_created=yes
 mkdir -m 0700 "$backup"
-for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_review knowledge_quality content_research marketing plugins; do
+for i in "${!modules[@]}"; do
+  m=${modules[i]}
   [[ ! -e "$base/.incoming-$short-$m" && ! -L "$base/.incoming-$short-$m" ]] ||
     die "incoming module path already exists"
-  disk_guard "$source_budget"
+  disk_guard "$remaining"
   staged="$m $staged"
   cp -a -- "$release/$m" "$base/.incoming-$short-$m"
-  disk_guard 0
+  remaining=$((remaining - module_costs[i]))
+  disk_guard "$remaining"
   if [[ "$m" == scripts ]]; then
     verify_prior_gc_receipt_unchanged
     if [[ "$gc_present" == yes ]]; then
@@ -419,7 +444,7 @@ for m in ops_watch qa_advisor research_scout scripts agent_budget editorial_revi
   updated="$m $updated"
   mv -T -- "$base/.incoming-$short-$m" "$base/$m"
 done
-disk_guard "$source_budget"
+disk_guard "$ui_budget"
 mkdir -m 0755 "$ui_release"
 ui_created=yes
 cp -a -- "$release/control_center" "$ui_release/"

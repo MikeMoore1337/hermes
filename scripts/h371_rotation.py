@@ -111,9 +111,13 @@ def installed_release(release, directory):
                 directory == Path("/opt/hermes-agent-owner/releases/main-" + release))
 
 
+def check_window(start):
+    require(type(start) is int and start <= time.time() < start + 3600, "WINDOW_CLOSED")
+
+
 def authorize(owner, snapshot, group, index):
     start = owner["start"]
-    require(type(start) is int and start <= time.time() < start + 3600, "WINDOW_CLOSED")
+    check_window(start)
     release = Path("/var/lib/hermes-main-deploy/last-success.sha").read_text().strip()
     require(installed_release(release, Path(__file__).resolve().parents[1]), "WRONG_RELEASE")
     live = {prefix + "_" + field: (name if field == "name" else snapshot["items"][name][field])
@@ -126,8 +130,28 @@ def authorize(owner, snapshot, group, index):
                     legacy_pins=history.FILES[ROOT / "pins.json"], live=live,
                     runtime=RUNTIME, network_tls_profile_verified=True, backup_reverified=True,
                     independent_review=True, authorize_retirement=True)
+    if index == 1:
+        prior = owner.get("previous_commit")
+        require(isinstance(prior, str) and gc.HEX.fullmatch(prior), "PREVIOUS_COMMIT_REQUIRED")
+        expected["previous_commit"] = prior
     require(v2.encode(owner) == v2.encode(expected), "OWNER_SCOPE")
     return live
+
+
+def commitment(owner, successor):
+    return v2.encode(dict(prepared_sha256=v2.fingerprint(owner), successor=json.loads(successor)))
+
+
+def verify_previous(owner, first_group, successor):
+    # The second approval must independently pin the first commit. Rebuild the
+    # entire first approval from the validated second one, including start.
+    expected = dict(owner, generation=1, parent=first_group["parent"], head=first_group["head"])
+    pin = expected.pop("previous_commit")
+    prepared = history.private_record(STATE / "prepared-1")
+    require(prepared == v2.encode(expected), "PREPARATION_DRIFT")
+    committed = history.private_record(STATE / "committed-1")
+    require(history.digest(committed) == pin and committed == commitment(expected, successor),
+            "CHAIN_DRIFT")
 
 
 def proposal(snapshot, report, index):
@@ -162,14 +186,18 @@ def execute(index, *, apply=False):
     journal = history.PairJournal(STATE, REVIEW)
     marker = gc.STATE / "pending.json"
     require(not present(marker) and not present(STATE / ("prepared-" + str(index + 1))), "INTERRUPTED")
-    for pos in (0, 1):
-        committed = STATE / ("committed-" + str(pos + 1))
-        require(present(committed) == (pos < index), "GENERATION_DRIFT")
-        if pos < index:
-            require(history.private_record(committed) == chain[pos + 1], "CHAIN_DRIFT")
-            require(present(STATE / ("prepared-" + str(pos + 1))), "MISSING_PREPARATION")
+    def journal_guard():
+        require(present(STATE / "committed-1") == (index == 1)
+                and not present(STATE / "committed-2"), "GENERATION_DRIFT")
+        if index == 1:
+            verify_previous(owner, report["groups"][0], chain[1])
+        if fence is not None:
+            require(history.private_record(STATE / ("prepared-" + str(index + 1))) == v2.encode(owner),
+                    "PREPARATION_DRIFT")
+        check_window(owner["start"])
 
     fence = None
+    journal_guard()
 
     def guard():
         require(gc.private_json(ARCHIVE_RECEIPT, mode=0o600).get("sha256") == ARCHIVE,
@@ -185,6 +213,7 @@ def execute(index, *, apply=False):
         actual, items, refs = collect()
         require(v2.encode(actual) == v2.encode(dict(snapshot, items=rows)), "HOST_DRIFT")
         gc.live_pair(items, live)
+        journal_guard()
         return items, refs
 
     resources(initial=True)
@@ -215,17 +244,26 @@ def execute(index, *, apply=False):
                 require(items[c["name"]] == c and gc.retired(c, refs)
                         and not any(gc.attached(other, c) for other in items.values()
                                     if other["id"] != c["id"]), "DEPENDENCY_DRIFT")
+                check_window(owner["start"])
                 gc.docker("container", "rm", c["id"])
                 del rows[c["name"]]
             items, refs = guard()
-            require(gc.maybe_remove_image(pair["relay"]["image"], items, refs), "IMAGE_RETAINED")
+            image = pair["relay"]["image"]
+            require(gc.removable_image(image, items, refs), "IMAGE_RETAINED")
+            journal_guard()
+            gc.docker("image", "rm", "--no-prune", image, timeout=40)
         guard()
         require(rows == json.loads(chain[-1])["inventory"], "POSTCONDITION")
-        journal._append("committed-" + str(index + 1), chain[-1])
+        receipt = commitment(owner, chain[-1])
+        journal_guard()
+        journal._append("committed-" + str(index + 1), receipt)
+        require(history.private_record(STATE / ("committed-" + str(index + 1))) == receipt,
+                "COMMIT_READBACK")
         require(history.private_record(marker) == fence, "FENCE_DRIFT")
         marker.unlink()
         gc.sync_dir(gc.STATE)
-    return dict(applied=apply, count=len(selected), head=group["head"])
+    return dict(applied=apply, count=len(selected), head=group["head"],
+                commit_sha256=history.digest(commitment(owner, chain[-1])))
 
 
 def run(index=0, *, apply=False):

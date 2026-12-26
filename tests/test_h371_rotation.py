@@ -5,6 +5,39 @@ from scripts import h371_rotation as r
 
 
 class Rotation(unittest.TestCase):
+    def test_second_group_replays_first_approval_and_window(self):
+        first = dict(parent="genesis", head="first")
+        prior = dict(first, start=1000, generation=1, release="a" * 40, independent_review=True)
+        successor = b'{"generation":1}'
+        receipt = r.commitment(prior, successor)
+        owner = dict(prior, generation=2, parent="first", head="second",
+                     previous_commit=r.history.digest(receipt))
+        records = {"prepared-1": r.v2.encode(prior), "committed-1": receipt}
+        with patch.object(r.history, "private_record", side_effect=lambda path: records[path.name]):
+            r.verify_previous(owner, first, successor)
+            for bad in (b"", b"{}", r.v2.encode(dict(prior, independent_review=False)),
+                        r.v2.encode(dict(prior, release="b" * 40)), r.v2.encode(prior) + b" "):
+                with self.subTest(bad=bad), patch.dict(records, {"prepared-1": bad}):
+                    with self.assertRaisesRegex(ValueError, "PREPARATION_DRIFT"):
+                        r.verify_previous(owner, first, successor)
+            # A fresh one-hour approval cannot extend the operation.
+            with patch.object(r.time, "time", return_value=4700):
+                r.check_window(4700)
+                with self.assertRaisesRegex(ValueError, "PREPARATION_DRIFT"):
+                    r.verify_previous(dict(owner, start=4700), first, successor)
+            with self.assertRaisesRegex(ValueError, "CHAIN_DRIFT"):
+                r.verify_previous(dict(owner, previous_commit="0" * 64), first, successor)
+            with patch.dict(records, {"committed-1": receipt + b" "}):
+                with self.assertRaisesRegex(ValueError, "CHAIN_DRIFT"):
+                    r.verify_previous(owner, first, successor)
+
+    def test_window_excludes_exact_deadline(self):
+        with patch.object(r.time, "time", side_effect=[1000, 4599.9, 4600]):
+            r.check_window(1000)
+            r.check_window(1000)
+            with self.assertRaisesRegex(ValueError, "WINDOW_CLOSED"):
+                r.check_window(1000)
+
     def test_release_uses_git_sha_and_matching_directory(self):
         prefix = "/opt/hermes-agent-owner/releases/main-"
         sha = "a" * 40
