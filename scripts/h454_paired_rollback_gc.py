@@ -10,6 +10,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,7 +79,7 @@ def private_dir(path, *, mode=None):
             and (mode is None or stat.S_IMODE(info.st_mode) == mode), "UNSAFE_DIRECTORY")
 
 
-def private_json(path, *, mode=None):
+def private_json(path, *, mode=None, expected_sha256=None):
     private_dir(path.parent)
     require(path.resolve(strict=True) == path, "UNSAFE_JSON_PATH")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
@@ -95,6 +96,8 @@ def private_json(path, *, mode=None):
                 == (after.st_ino, after.st_dev, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
                 == (named.st_ino, named.st_dev, named.st_size, named.st_mtime_ns, named.st_ctime_ns),
                 "JSON_CHANGED")
+    if expected_sha256 is not None:
+        require(hashlib.sha256(raw).hexdigest() == expected_sha256, "H371_HISTORY_DIGEST")
     def unique(pairs):
         out = {}
         for key, value in pairs:
@@ -172,6 +175,8 @@ def strings(value):
 
 
 def protected_refs():
+    from scripts.h371_pair_upgrade import HISTORY
+
     private_dir(PIN_ROOT)
     private_dir(APPROVAL_ROOT)
     require(not any(PIN_ROOT.glob("*.pending")) and not any(APPROVAL_ROOT.glob("*.pending")),
@@ -181,10 +186,18 @@ def protected_refs():
     paths = sorted(set(PIN_ROOT.glob("*.json")) | set(APPROVAL_ROOT.glob("*.json")) |
                    set(PIN_ROOT.glob("*/old-pins.json")) | set(PIN_ROOT.glob("*/*-pins.json")))
     require(PIN_ROOT / "pins.json" in paths and len(paths) <= 80, "PIN_INVENTORY_INVALID")
-    documents = {p: private_json(p) for p in paths}
+    # Missing history must never silently shrink the set of protected pairs.
+    history = PIN_ROOT / ("h371-reconciled-" + HISTORY + ".json")
+    require(history in paths, "H371_HISTORY_REQUIRED")
+    documents = {p: private_json(p, mode=0o600, expected_sha256=HISTORY)
+                 if p == history else private_json(p) for p in paths}
     current = documents[PIN_ROOT / "pins.json"]
     require(isinstance(current, dict), "LIVE_PINS_INVALID")
-    refs = set()
+    # The receipt stores names as keys. Preserve those slots even if a
+    # container is recreated with a different ID. Values protect the old IDs.
+    inventory_rows = documents[history]["inventory"]
+    require(isinstance(inventory_rows, dict) and inventory_rows, "H371_INVENTORY_INVALID")
+    refs = set(inventory_rows)
     for doc in documents.values():
         for value in strings(doc):
             refs.update(re.findall(r"(?<![a-f0-9])([a-f0-9]{64})(?![a-f0-9])", value))
