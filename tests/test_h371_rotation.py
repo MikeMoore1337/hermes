@@ -5,6 +5,14 @@ from scripts import h371_rotation as r
 
 
 class Rotation(unittest.TestCase):
+    def test_release_uses_git_sha_and_matching_directory(self):
+        prefix = "/opt/hermes-agent-owner/releases/main-"
+        sha = "a" * 40
+        self.assertTrue(r.installed_release(sha, Path(prefix + sha)))
+        self.assertFalse(r.installed_release(sha, Path(prefix + "b" * 40)))
+        for invalid in ("a" * 64, "a" * 12, "z" * 40):
+            self.assertFalse(r.installed_release(invalid, Path(prefix + invalid)))
+
     def test_missing_state_blocks_before_commands(self):
         with patch.object(r, "present", return_value=False), patch.object(r.gc, "docker") as docker:
             for apply in (True, False):

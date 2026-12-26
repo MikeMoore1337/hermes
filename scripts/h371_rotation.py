@@ -10,7 +10,7 @@ import time
 
 from scripts import h371_inventory_v2 as v2, h371_pair_upgrade as history
 from scripts import h454_paired_rollback_gc as gc
-from scripts.h01_docker_gc_safe import protected_identity
+from scripts.h01_docker_gc_safe import ARCHIVE_RECEIPT, protected_identity
 
 ROOT = gc.PIN_ROOT
 STATE = gc.STATE / "h371-v2"
@@ -19,6 +19,7 @@ REVIEW = "5b5da5996bbc76706da7730e13afb7a596e7f733c2631d69a06b283019f5bc22"
 RUNTIME = "ea2663863e346af20777c714f1c7c55a0049a79a7f577f6baf2122737ebedec6"
 MARKER = "capacity-1031-cutover.pending"
 PIN = "sha256:6fb8d76d003f92ce07fa3a614f7c6f4afbf8beb6ae034738de9fbf10382434be"
+ARCHIVE = "0f25b6ca6b777826936452af67a3825993b0adf9da899ef840ecba5a464bcd1e"
 require = gc.require
 
 
@@ -105,12 +106,16 @@ def present(path):
         return False
 
 
+def installed_release(release, directory):
+    return bool(re.fullmatch("[0-9a-f]{40}", release) and
+                directory == Path("/opt/hermes-agent-owner/releases/main-" + release))
+
+
 def authorize(owner, snapshot, group, index):
     start = owner["start"]
     require(type(start) is int and start <= time.time() < start + 3600, "WINDOW_CLOSED")
     release = Path("/var/lib/hermes-main-deploy/last-success.sha").read_text().strip()
-    require(gc.HEX.fullmatch(release) and Path(__file__).resolve().parents[1] ==
-            Path("/opt/hermes-agent-owner/releases/main-" + release), "WRONG_RELEASE")
+    require(installed_release(release, Path(__file__).resolve().parents[1]), "WRONG_RELEASE")
     live = {prefix + "_" + field: (name if field == "name" else snapshot["items"][name][field])
             for prefix, name in zip(("relay", "sidecar"), history.NAMES)
             for field in ("name", "id", "image")}
@@ -167,6 +172,8 @@ def execute(index, *, apply=False):
     fence = None
 
     def guard():
+        require(gc.private_json(ARCHIVE_RECEIPT, mode=0o600).get("sha256") == ARCHIVE,
+                "H01_ARCHIVE_DRIFT")
         if fence is not None:
             require(history.private_record(marker) == fence, "FENCE_DRIFT")
         else:
@@ -181,6 +188,8 @@ def execute(index, *, apply=False):
         return items, refs
 
     resources(initial=True)
+    require(gc.private_json(ARCHIVE_RECEIPT, mode=0o600).get("sha256") == ARCHIVE,
+            "H01_ARCHIVE_DRIFT")
     require(protected_identity() == ("ARCHIVED_VERIFIED", PIN), "H01_NOT_ARCHIVED")
     items, refs = guard()
     candidates, _ = gc.plan(items, live, refs, datetime.now(timezone.utc))
