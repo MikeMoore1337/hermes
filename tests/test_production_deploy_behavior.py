@@ -4,6 +4,7 @@ Synthetic git archive, fake systemd and HTTP adapter; no VPS, production credent
 or privileged operations. CI runs this test on Linux.
 """
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -27,6 +29,48 @@ SYNTHETIC_GC_DISABLED = (
 def executable(path, source):
     path.write_text(source, encoding="utf-8")
     path.chmod(0o755)
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "Linux shell required")
+class CopyBudget(unittest.TestCase):
+    def test_exact_copies_and_one_byte_short(self):
+        source = (ROOT / "deploy/hermes-main-deploy.sh").read_text()
+        guard = source[source.index("reserve_bytes="):source.index("# The incoming archive")]
+        ui = re.findall(r'cp -a -- "\$release/(\w+)" "\$ui_release/"', source)
+        self.assertEqual(ui, ["control_center", "research_scout"])
+        self.assertIn("ui_modules=(" + " ".join(ui) + ")", source)
+        budget = source[source.index("modules=("):source.index('mkdir "$work/src"')]
+        script = """set -euo pipefail
+work=$1
+base=$1
+ui=$1
+state=$1/state
+block_size=4096
+df() { echo "$available"; }
+die() { echo "$1" >&2; exit 1; }
+available=$2
+""" + guard + budget
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "releases").mkdir()
+            expected = (5120 + 64 + 16) * 1024**2
+            with tarfile.open(path / "source.tar.gz", "w:gz") as archive:
+                for name in (*MODULES, "docs"):
+                    directory = tarfile.TarInfo(name)
+                    directory.type = tarfile.DIRTYPE
+                    archive.addfile(directory)
+                    blob = tarfile.TarInfo(name + "/data")
+                    blob.size = 4097
+                    archive.addfile(blob, io.BytesIO(bytes(blob.size)))
+                    # Source once, deployed module or UI once, Scout in both.
+                    copies = {"docs": 1, "research_scout": 3}.get(name, 2)
+                    expected += copies * (2 * 16384 + 8192)
+            for delta in (0, -1):
+                result = subprocess.run(["bash", "-c", script, "budget", tmp, str(expected + delta)],
+                                        capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, int(delta < 0), result.stderr)
+                if delta < 0:
+                    self.assertIn(b"DISK_RESERVE_HOLD", result.stderr)
 
 
 @unittest.skipUnless(os.name == "posix" and Path("/proc/uptime").exists()

@@ -34,6 +34,70 @@ def fixture():
     return items, pins
 
 
+class HistoryProtectionTests(TestCase):
+    def setUp(self):
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import tempfile
+        from types import SimpleNamespace
+        from scripts import h371_pair_upgrade
+
+        self.items, self.pins = fixture()
+        self.slot = gc.RELAY + "-h454-personal-fixture-6-rollback"
+        self.old = "f" * 64
+        data = json.dumps({"inventory": {self.slot: [self.old]}}).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.history = root / ("h371-reconciled-" + digest + ".json")
+        (root / "pins.json").write_text(json.dumps(self.pins))
+        (root / "approvals").mkdir()
+        # CI runs unprivileged. Simulate root ownership only, keeping the real
+        # descriptor, link, mode, digest and concurrent-change checks.
+        original = os.fstat
+
+        def owned(fd):
+            st = original(fd)
+            return SimpleNamespace(st_uid=0, **{
+                k: getattr(st, k) for k in ("st_mode", "st_nlink", "st_size", "st_ino",
+                                           "st_dev", "st_mtime_ns", "st_ctime_ns")})
+
+        for mock in (patch.object(gc, "PIN_ROOT", root),
+                     patch.object(gc, "APPROVAL_ROOT", root / "approvals"),
+                     patch.object(h371_pair_upgrade, "HISTORY", digest),
+                     patch.object(gc, "private_dir"), patch.object(gc.os, "fstat", owned)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.history.write_bytes(data)
+        self.history.chmod(0o600)
+
+    def test_history_protects_original_id_and_recreated_slot_only(self):
+        pins, refs = gc.protected_refs()
+        self.assertIn(self.old, refs)
+        selected, complete = gc.plan(self.items, pins, refs, NOW)
+        self.assertEqual(complete, 6)
+        self.assertEqual([p["suffix"] for p in selected],
+                         ["personal-fixture-5-rollback", "personal-fixture-4-rollback"])
+
+    def test_missing_history_cannot_free_a_pair(self):
+        self.history.unlink()
+        with self.assertRaisesRegex(gc.Blocked, "H371_HISTORY_REQUIRED"):
+            gc.protected_refs()
+
+    def test_even_valid_json_with_changed_bytes_is_blocked(self):
+        self.history.write_bytes(self.history.read_bytes() + b" ")
+        with self.assertRaisesRegex(gc.Blocked, "H371_HISTORY_DIGEST"):
+            gc.protected_refs()
+
+    def test_history_does_not_resolve_pending_rollout(self):
+        (self.history.parent / "capacity-1031-cutover.pending").touch()
+        with self.assertRaisesRegex(gc.Blocked, "ROLLOUT_PENDING"):
+            gc.protected_refs()
+
+
 class RetentionTests(TestCase):
     def selected(self, items, pins, refs=None):
         return [p["suffix"] for p in gc.plan(items, pins, refs or set(), NOW)[0]]
