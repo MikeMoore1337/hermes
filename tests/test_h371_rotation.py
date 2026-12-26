@@ -92,3 +92,13 @@ class Rotation(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "DISK_OUTSIDE_WINDOW"):
                 r.resources(initial=True)
             r.resources()
+
+
+class MountOrderTests(unittest.TestCase):
+    def test_only_bind_order_is_ignored(self):
+        old = dict(id="old", mounts=["bind", "bind"], mount_targets=["/a", "/b"])
+        new = dict(old, mount_targets=["/b", "/a"])
+        self.assertTrue(r.same_container(new, old))
+        for change in (dict(id="new"), dict(mount_targets=["/a", "/a"]),
+                       dict(mount_targets=["/b", "/c"]), dict(mounts=["volume", "bind"])):
+            self.assertFalse(r.same_container(dict(new, **change), old))

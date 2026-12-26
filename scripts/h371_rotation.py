@@ -169,6 +169,21 @@ def proposal(snapshot, report, index):
     return chain
 
 
+def same_container(current, planned):
+    # Docker can permute Mounts. Only normalize complete bind-only rows.
+    if current == planned:
+        return True
+    for row in (current, planned):
+        targets = row.get("mount_targets")
+        if (not isinstance(targets, list) or not targets
+                or not all(isinstance(t, str) and t.startswith("/") for t in targets)
+                or len(set(targets)) != len(targets)
+                or row.get("mounts") != ["bind"] * len(targets)):
+            return False
+    return (dict(current, mount_targets=sorted(current["mount_targets"]))
+            == dict(planned, mount_targets=sorted(planned["mount_targets"])))
+
+
 def execute(index, *, apply=False):
     require(index in (0, 1), "GROUP")
     require(present(gc.STATE) and present(STATE), "V2_STATE_REQUIRED")
@@ -241,7 +256,7 @@ def execute(index, *, apply=False):
             for role in ("proxy", "relay"):
                 items, refs = guard()
                 c = pair[role]
-                require(items[c["name"]] == c and gc.retired(c, refs)
+                require(same_container(items[c["name"]], c) and gc.retired(c, refs)
                         and not any(gc.attached(other, c) for other in items.values()
                                     if other["id"] != c["id"]), "DEPENDENCY_DRIFT")
                 check_window(owner["start"])
