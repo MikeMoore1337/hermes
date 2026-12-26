@@ -34,14 +34,20 @@ prepare_history() {
     install -d -m 0700 -o root -g root "$history"
   fi
 }
+# die exits the shell without returning from the function. Keep the one
+# mktemp path in script scope so errexit and explicit exits share cleanup.
+candidate=
+cleanup_candidate() {
+  if [[ -n "$candidate" ]]; then rm -f -- "$candidate"; fi
+}
+trap cleanup_candidate EXIT
 install_handler() {
-  local expected="$1" current candidate
+  local expected="$1" current
   sha_valid "$expected" || die "expected reviewed SHA-256 required"
   safe_handler "$source_handler"
   safe_target
   prepare_history
   candidate=$(mktemp "${target}.incoming.XXXXXXXX")
-  trap 'rm -f -- "${candidate:-}"' RETURN
   install -m 0750 -o root -g root "$source_handler" "$candidate"
   [[ "$(file_sha "$candidate")" == "$expected" ]] ||
     die "candidate differs from independently reviewed SHA-256"
@@ -59,11 +65,12 @@ install_handler() {
       die "existing handler backup invalid"
   fi
   mv -Tf -- "$candidate" "$target"
+  candidate=
   [[ "$(file_sha "$target")" == "$expected" ]] || die "installed hash mismatch"
   echo "HERMES_HANDLER_INSTALLED=$expected"
 }
 rollback_handler() {
-  local current="$1" previous="$2" candidate
+  local current="$1" previous="$2"
   sha_valid "$current" && sha_valid "$previous" || die "two reviewed digests required"
   safe_target
   [[ -f "$target" && "$(file_sha "$target")" == "$current" ]] ||
@@ -73,11 +80,11 @@ rollback_handler() {
   [[ "$(file_sha "$history/$previous")" == "$previous" ]] ||
     die "backup digest mismatch"
   candidate=$(mktemp "${target}.restore.XXXXXXXX")
-  trap 'rm -f -- "${candidate:-}"' RETURN
   install -m 0750 -o root -g root "$history/$previous" "$candidate"
   [[ "$(file_sha "$candidate")" == "$previous" ]] ||
     die "restored handler digest mismatch"
   mv -Tf -- "$candidate" "$target"
+  candidate=
   echo "HERMES_HANDLER_ROLLED_BACK=$previous"
 }
 case "${1:-}" in
