@@ -347,7 +347,7 @@ def pending(pair):
     return path
 
 
-def maybe_remove_image(image, items, refs):
+def removable_image(image, items, refs):
     if image.removeprefix("sha256:") in refs or any(c["image"] == image for c in items.values()):
         return False
     # Only the exact image of a just-retired pair, with a single known Hermes
@@ -360,6 +360,12 @@ def maybe_remove_image(image, items, refs):
         return False
     if len(tags or []) > 1 or any(not isinstance(tag, str) or not TAG.fullmatch(tag) or tag in refs
                                   for tag in tags or []):
+        return False
+    return True
+
+
+def maybe_remove_image(image, items, refs):
+    if not removable_image(image, items, refs):
         return False
     # Docker itself refuses deletion if a new container reference appears.
     docker("image", "rm", "--no-prune", image, timeout=40)

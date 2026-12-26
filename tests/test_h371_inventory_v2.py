@@ -63,6 +63,17 @@ class InventoryTransitionTests(TestCase):
         return v.rotate(self.snapshot, (self.first,), self.snapshot,
                         {key or self.key: proof}, reviewed=reviewed, head=self.head)
 
+    def test_production_receipt_replay_rejects_rebinding(self):
+        from scripts.h371_rotation import proposal
+        successor = self.step(self.proof, self.reviewed)
+        group = dict(parent=self.head, head=h371.digest(successor),
+                     entries={self.key: dict(proof=self.proof)})
+        report = dict(groups=[group])
+        self.assertEqual(proposal(self.snapshot, report, 0), (self.first, successor))
+        self.proof["restore"] = "c" * 64
+        with self.assertRaisesRegex(ValueError, "HEAD_DRIFT"):
+            proposal(self.snapshot, report, 0)
+
     def test_complete_replay_and_reverse_preserve_inputs(self):
         original = v.encode(self.snapshot)
         result = v.rehearse(self.snapshot)
