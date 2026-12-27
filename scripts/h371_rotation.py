@@ -115,6 +115,21 @@ def check_window(start):
     require(type(start) is int and start <= time.time() < start + 3600, "WINDOW_CLOSED")
 
 
+SECOND_OWNER = OWNER.with_name("h371-v2-second-window.json")
+FIRST_COMMIT = "49b4100af4ced4d3b5495e6b0c344497833445308d15e78b06143fb7f15cbb68"
+SECOND_HEAD = "9ed286c6c878fab3263b64eec24b9c3fb50a16fcd7cf4fb7847a1049bccc0152"
+
+
+def second_window(owner, index, group):
+    if "separate_window" not in owner:
+        return False
+    require(index == 1 and owner["separate_window"] is True
+            and owner.get("previous_commit") == FIRST_COMMIT
+            and group["head"] == SECOND_HEAD and len(group["entries"]) == 7,
+            "SECOND_WINDOW_SCOPE")
+    return True
+
+
 def authorize(owner, snapshot, group, index):
     start = owner["start"]
     check_window(start)
@@ -130,6 +145,8 @@ def authorize(owner, snapshot, group, index):
                     legacy_pins=history.FILES[ROOT / "pins.json"], live=live,
                     runtime=RUNTIME, network_tls_profile_verified=True, backup_reverified=True,
                     independent_review=True, authorize_retirement=True)
+    if second_window(owner, index, group):
+        expected["separate_window"] = True
     if index == 1:
         prior = owner.get("previous_commit")
         require(isinstance(prior, str) and gc.HEX.fullmatch(prior), "PREVIOUS_COMMIT_REQUIRED")
@@ -148,6 +165,14 @@ def verify_previous(owner, first_group, successor):
     expected = dict(owner, generation=1, parent=first_group["parent"], head=first_group["head"])
     pin = expected.pop("previous_commit")
     prepared = history.private_record(STATE / ("resumed-1" if present(STATE / "resumed-1") else "prepared-1"))
+    if expected.pop("separate_window", False):
+        # The prior committed digest authenticates both original values.
+        prior = json.loads(prepared)
+        require(pin == FIRST_COMMIT and owner["start"] >= prior["start"] + 3600
+                and history.private_record(OWNER) == prepared
+                and history.digest(history.private_record(STATE / "prepared-1")) == PREPARED_SHA,
+                "FIRST_WINDOW_DRIFT")
+        expected.update(start=prior["start"], release=prior["release"])
     require(prepared == v2.encode(expected), "PREPARATION_DRIFT")
     committed = history.private_record(STATE / "committed-1")
     require(history.digest(committed) == pin and committed == commitment(expected, successor),
@@ -210,13 +235,16 @@ def execute(index, *, apply=False, resume=False):
     require(present(gc.STATE) and present(STATE), "V2_STATE_REQUIRED")
     gc.private_dir(gc.STATE, mode=0o700)
     gc.private_dir(STATE, mode=0o700)
-    require(present(OWNER), "OWNER_REVIEW_REQUIRED")
+    separate = index == 1 and present(SECOND_OWNER)
+    approval = SECOND_OWNER if separate else OWNER
+    require(present(approval), "OWNER_REVIEW_REQUIRED")
     require(present(STATE / "snapshot.json") and present(STATE / "review.json"), "INPUT_REQUIRED")
     snapshot = gc.private_json(STATE / "snapshot.json", mode=0o600, expected_sha256=v2.SNAPSHOT)
     report = gc.private_json(STATE / "review.json", mode=0o600, expected_sha256=REVIEW)
     chain = proposal(snapshot, report, index)
     group = report["groups"][index]
-    owner = gc.private_json(OWNER, mode=0o600)
+    owner = gc.private_json(approval, mode=0o600)
+    require(second_window(owner, index, group) == separate, "WINDOW_SOURCE")
     live = authorize(owner, snapshot, group, index)
     rows = json.loads(chain[-2])["inventory"]
     journal = history.PairJournal(STATE, REVIEW)
@@ -257,7 +285,7 @@ def execute(index, *, apply=False, resume=False):
             require(not present(marker), "INTERRUPTED")
         resources()
         require(gc.load_policy() == gc.EXPECTED_POLICY and
-                v2.encode(gc.private_json(OWNER, mode=0o600)) == v2.encode(owner), "POLICY_DRIFT")
+                v2.encode(gc.private_json(approval, mode=0o600)) == v2.encode(owner), "POLICY_DRIFT")
         authorize(owner, snapshot, group, index)
         actual, items, refs = collect()
         require(v2.encode(actual) == v2.encode(dict(snapshot, items=rows)), "HOST_DRIFT")
