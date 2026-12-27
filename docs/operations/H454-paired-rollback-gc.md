@@ -158,3 +158,15 @@ research_scout копируется дважды. Для каждого элем
 проверка текущей версии, отдельное согласование установки проверенного
 контроллера и возможность вернуть прежнюю версию. До этого действует старый
 порог. В окно выпуска включить перезапуск Control Center и проверку здоровья.
+
+
+## Separate second window for #33
+
+Only for committed-1 beginning 49b4100a and the seven reviewed entries
+ending at head 9ed286c6, preserve the original owner file and all receipts.
+After the first window expires, use a separately authorized root-owned 0600
+/etc/hermes-agent/h371-v2-second-window.json with separate_window=true,
+the full previous_commit, current release and fresh start. The original
+one-hour limit applies independently. Check the exact first commitment,
+unchanged live identity, backup replay, TLS and inventory before applying.
+Use --group 2 without --apply first. Never reset a pending operation.
