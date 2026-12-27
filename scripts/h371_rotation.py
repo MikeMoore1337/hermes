@@ -147,7 +147,7 @@ def verify_previous(owner, first_group, successor):
     # entire first approval from the validated second one, including start.
     expected = dict(owner, generation=1, parent=first_group["parent"], head=first_group["head"])
     pin = expected.pop("previous_commit")
-    prepared = history.private_record(STATE / "prepared-1")
+    prepared = history.private_record(STATE / ("resumed-1" if present(STATE / "resumed-1") else "prepared-1"))
     require(prepared == v2.encode(expected), "PREPARATION_DRIFT")
     committed = history.private_record(STATE / "committed-1")
     require(history.digest(committed) == pin and committed == commitment(expected, successor),
@@ -184,7 +184,28 @@ def same_container(current, planned):
             == dict(planned, mount_targets=sorted(planned["mount_targets"])))
 
 
-def execute(index, *, apply=False):
+FENCE_SHA = "ec00e8d55e72ea9d5b20bf8cbc459be0e9d0dabfed26fe1dbff927bf37783643"
+
+PREPARED_SHA = "1dd5d86248930ff9af1783ad551c6ebe94623f41be7f878a5351b6fd9672c108"
+
+def checkpoint(rows, entries, marker, original):
+    """Only the independently observed complete first pair is recoverable."""
+    require(history.digest(marker) == FENCE_SHA
+            and history.digest(original) == PREPARED_SHA,
+            "CHECKPOINT_DRIFT")
+    suffix, relay, proxy, image, _ = json.loads(marker)["identity"]
+    entry = entries[suffix]
+    removed = entry["containers"]
+    require(len(entries) == 9 and len(removed) == 2 and set(removed.values()) == {relay, proxy}
+            and image == "sha256:" + entry["relay_image"]
+            and all(rows[n]["id"] == cid for n, cid in removed.items()), "CHECKPOINT_PAIR")
+    images = gc.docker("image", "ls", "--all", "--quiet", "--no-trunc").splitlines()
+    require(images and all(gc.IMAGE.fullmatch(i) for i in images) and image not in images,
+            "CHECKPOINT_IMAGE")
+    return {n: row for n, row in rows.items() if n not in removed}, suffix
+
+
+def execute(index, *, apply=False, resume=False):
     require(index in (0, 1), "GROUP")
     require(present(gc.STATE) and present(STATE), "V2_STATE_REQUIRED")
     gc.private_dir(gc.STATE, mode=0o700)
@@ -200,14 +221,27 @@ def execute(index, *, apply=False):
     rows = json.loads(chain[-2])["inventory"]
     journal = history.PairJournal(STATE, REVIEW)
     marker = gc.STATE / "pending.json"
-    require(not present(marker) and not present(STATE / ("prepared-" + str(index + 1))), "INTERRUPTED")
+    preparation = "prepared-" + str(index + 1)
+    completed = None
+    if resume:
+        require(index == 0 and not present(STATE / "resumed-1")
+                and not present(STATE / "prepared-2"), "INVALID_RESUME")
+        original = history.private_record(STATE / "prepared-1")
+        prior = history.private_record(marker)
+        rows, completed = checkpoint(rows, group["entries"], prior, original)
+        preparation = "resumed-1"
+    else:
+        require(not present(marker) and not present(STATE / preparation), "INTERRUPTED")
     def journal_guard():
         require(present(STATE / "committed-1") == (index == 1)
                 and not present(STATE / "committed-2"), "GENERATION_DRIFT")
         if index == 1:
             verify_previous(owner, report["groups"][0], chain[1])
+        if resume:
+            require(history.private_record(marker) == prior and
+                    history.private_record(STATE / "prepared-1") == original, "CHECKPOINT_DRIFT")
         if fence is not None:
-            require(history.private_record(STATE / ("prepared-" + str(index + 1))) == v2.encode(owner),
+            require(history.private_record(STATE / preparation) == v2.encode(owner),
                     "PREPARATION_DRIFT")
         check_window(owner["start"])
 
@@ -219,7 +253,7 @@ def execute(index, *, apply=False):
                 "H01_ARCHIVE_DRIFT")
         if fence is not None:
             require(history.private_record(marker) == fence, "FENCE_DRIFT")
-        else:
+        elif not resume:
             require(not present(marker), "INTERRUPTED")
         resources()
         require(gc.load_policy() == gc.EXPECTED_POLICY and
@@ -237,8 +271,8 @@ def execute(index, *, apply=False):
     require(protected_identity() == ("ARCHIVED_VERIFIED", PIN), "H01_NOT_ARCHIVED")
     items, refs = guard()
     candidates, _ = gc.plan(items, live, refs, datetime.now(timezone.utc))
-    selected = [p for p in candidates if p["suffix"] in group["entries"]]
-    require(len(selected) == len(group["entries"]), "INELIGIBLE")
+    selected = [p for p in candidates if p["suffix"] in group["entries"] and p["suffix"] != completed]
+    require(len(selected) + int(resume) == len(group["entries"]), "INELIGIBLE")
     for pair in selected:
         entry = group["entries"][pair["suffix"]]
         require(entry["containers"] == {pair[k]["name"]: pair[k]["id"] for k in ("relay", "proxy")}
@@ -249,9 +283,10 @@ def execute(index, *, apply=False):
     if apply:
         # Keep the shared GC interruption fence until the entire generation is durable.
         guard()
-        require(gc.pending(selected[0]) == marker, "JOURNAL_PATH")
+        if not resume:
+            require(gc.pending(selected[0]) == marker, "JOURNAL_PATH")
         fence = history.private_record(marker)
-        journal._append("prepared-" + str(index + 1), v2.encode(owner))
+        journal._append(preparation, v2.encode(owner))
         for pair in selected:
             for role in ("proxy", "relay"):
                 items, refs = guard()
@@ -281,9 +316,11 @@ def execute(index, *, apply=False):
                 commit_sha256=history.digest(commitment(owner, chain[-1])))
 
 
-def run(index=0, *, apply=False):
+def run(index=0, *, apply=False, resume=False):
     require(os.geteuid() == 0 and socket.gethostname() == gc.HOST, "HOST_OR_PRIVILEGE")
     with gc.locked(apply=apply):
+        if resume:
+            return execute(index, apply=apply, resume=True)
         return execute(index, apply=apply)
 
 
@@ -291,9 +328,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--group", type=int, choices=(1, 2), required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.group - 1, apply=args.apply)))
+        print(json.dumps(run(args.group - 1, apply=args.apply, resume=args.resume)))
     except (ValueError, KeyError, TypeError, OSError) as exc:
         print(json.dumps(dict(blocked=str(exc) if isinstance(exc, gc.Blocked) else "PRECHECK_FAILED")))
         raise SystemExit(2)
