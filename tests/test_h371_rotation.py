@@ -13,8 +13,14 @@ class Rotation(unittest.TestCase):
         owner = dict(prior, generation=2, parent="first", head="second",
                      previous_commit=r.history.digest(receipt))
         records = {"prepared-1": r.v2.encode(prior), "committed-1": receipt}
-        with patch.object(r.history, "private_record", side_effect=lambda path: records[path.name]):
+        with (patch.object(r, "present", side_effect=lambda path: path.name in records),
+              patch.object(r.history, "private_record", side_effect=lambda path: records[path.name])):
             r.verify_previous(owner, first, successor)
+            with patch.dict(records, {"prepared-1": b"old", "resumed-1": r.v2.encode(prior)}):
+                r.verify_previous(owner, first, successor)
+                records["resumed-1"] = b"invalid"
+                with self.assertRaisesRegex(ValueError, "PREPARATION_DRIFT"):
+                    r.verify_previous(owner, first, successor)
             for bad in (b"", b"{}", r.v2.encode(dict(prior, independent_review=False)),
                         r.v2.encode(dict(prior, release="b" * 40)), r.v2.encode(prior) + b" "):
                 with self.subTest(bad=bad), patch.dict(records, {"prepared-1": bad}):
