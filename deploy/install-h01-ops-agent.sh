@@ -50,8 +50,9 @@ systemd-analyze verify "/etc/systemd/system/$SERVICE" "/etc/systemd/system/$TIME
 systemctl daemon-reload
 # The narrow relay is bound to the internal Docker bridge, not a public port.
 systemctl enable --now hermes-cloudflare-proxy.service
-# Prove first run without scheduling another model call on an empty journal.
-systemctl start "$SERVICE"
+# Only the calendar may initiate a turn. A manual start plus two calendar
+# slots in the same hour can trip StartLimitBurst=2. Check the first result
+# separately in the journal; timer activation alone does not prove a turn.
 systemctl is-active --quiet hermes-control-center.service
 systemctl is-active --quiet hermes-ops-watch.timer
 systemctl is-active --quiet hermes-discovery.timer
