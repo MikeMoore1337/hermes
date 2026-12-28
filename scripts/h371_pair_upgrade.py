@@ -202,16 +202,19 @@ class PairContainers:
         name = names[identity]
         suffix = f"-{self.transaction}-" + ("rollback" if names is self.old else "staged")
         target = name if active else name + suffix
+        # The old pair must never be treated as a restart-loop candidate.
+        unstage = self.transaction == "h853" and names is self.new and not active
 
         def state():
             obj = self.inspect(identity)
             require(obj["Id"] == identity and obj["Name"] in ("/" + name, "/" + name + suffix)
-                    and obj["State"]["Status"] in ("running", "created", "exited"),
-                    "AMBIGUOUS_CONTAINER")
+                    and (obj["State"]["Status"] in ("running", "created", "exited")
+                         or (unstage and obj["State"]["Status"] == "restarting"))
+                    and not obj["State"].get("Paused", False), "AMBIGUOUS_CONTAINER")
             return obj
 
         obj = state()
-        if not active and obj["State"]["Status"] == "running":
+        if not active and obj["State"]["Status"] in ("running", "restarting"):
             self.docker("stop", "--time", "20", identity)
             obj = state()
             require(obj["State"]["Status"] == "exited", "STOP_FAILED")
@@ -222,8 +225,9 @@ class PairContainers:
         if active and obj["State"]["Status"] != "running":
             self.docker("start", identity)
         final = state()
-        require(final["Name"] == "/" + target and
-                (final["State"]["Status"] == "running") == active, "TRANSITION_FAILED")
+        expected = ("running",) if active else ("created", "exited")
+        require(final["Name"] == "/" + target and final["State"]["Status"] in expected,
+                "TRANSITION_FAILED")
 
     def park(self, identity):
         self._move(identity, self.old, False)

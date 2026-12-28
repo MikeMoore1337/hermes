@@ -102,11 +102,13 @@ def verify_ids(record, staged=False):
     require(plan.identifiers(left) == old and left[0]["Image"] == host.IMAGE, "OLD_DRIFT")
     require(right[0]["Image"] == record["image"], "CANDIDATE_DRIFT")
     for objects, ids, suffix in ((left, old, "-h853-rollback"), (right, new, "-h853-staged")):
+        plan.check_logs(objects)
         plan.check_proxy(objects[1], ids[0])
         require(objects[0]["HostConfig"]["NetworkMode"] == "hermes-brc-internal", "NETWORK")
         for obj, name, identity in zip(objects, pair.NAMES, ids, strict=True):
             require(obj["Id"] == identity and obj["Name"] in ("/" + name, "/" + name + suffix)
-                    and obj["State"]["Status"] in ("running", "created", "exited")
+                    and (obj["State"]["Status"] in ("running", "created", "exited")
+                         or (objects is right and not staged and obj["State"]["Status"] == "restarting"))
                     and not obj["State"]["Paused"], "PAIR_STATE")
             if objects is right:
                 require(obj["Config"]["Labels"][LABEL] == record["approval"], "LABEL_DRIFT")
@@ -121,9 +123,9 @@ def verify_ids(record, staged=False):
     return actions
 
 
-def auth_check(record):
+def auth_check(record, *, recovery=False):
     # Both files passed to the guard are disposable. No database is ever copied back.
-    plan.capacity()
+    plan.capacity(recovery=recovery)
     name = record["backup"]
     require(Path(name).name == name and name.startswith("relay-") and name.endswith(".sqlite3"),
             "BACKUP_NAME")
@@ -146,14 +148,20 @@ def reconnect(reader, ids, sessions, image):
     while time.monotonic() < deadline:
         live = tuple(map(host.inspect, pair.NAMES))
         require(tuple(obj["Id"] for obj in live) == tuple(ids) and live[0]["Image"] == image
-                and all(o["State"]["Status"] == "running" for o in live), "RUNNING_PAIR")
+                and all(o["State"]["Status"] == "running" and not o["State"].get("Paused")
+                        for o in live), "RUNNING_PAIR")
+        plan.check_logs(live)
         plan.check_proxy(live[1], ids[0])
         previous = host.IMAGE if image != host.IMAGE else plan.CONFIG
         require(plan.up.current_gate(live[0], previous, h371=True) == image, "RUNNING_POLICY")
         try:
-            if (legacy.devices() >= len(sessions) and reader.healthy(tuple(ids), 32) is True
-                    and set(sessions) <= set(reader.online_fingerprints())):
+            if (legacy.devices() == len(sessions) and reader.healthy(tuple(ids), 32) is True
+                    and tuple(sessions) == reader.online_fingerprints()):
                 return
+        except ValueError as exc:
+            # One session may rotate between the list and the second health read.
+            if exc.args != ("INCOMPLETE_LIST",):
+                raise
         except (OSError, TimeoutError, legacy.CutoverDenied):
             pass
         time.sleep(2)
@@ -168,7 +176,7 @@ def rollback(reader, journal, record):
     require(tuple(pair.private_record(plan.STATE / role).decode("ascii") for role in ("relay", "proxy"))
             == tuple(record["new"]), "STAGE_ID_DRIFT")
     actions = verify_ids(record)
-    auth_check(record)
+    auth_check(record, recovery=True)
     for identity in reversed(record["new"]):
         actions.unstage(identity)
     for identity in record["old"]:
@@ -192,6 +200,8 @@ def switch(reader, journal, record):
         reconnect(reader, record["new"], record["clients"], record["image"])
         auth_check(record)
         plan.capacity()
+        # The SQLite rehearsal can outlive a worker or a connection.
+        reconnect(reader, record["new"], record["clients"], record["image"])
     except BaseException:
         rollback(reader, journal, record)
         raise
