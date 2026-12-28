@@ -22,6 +22,7 @@ const NATIVE_READ_ONLY = [
   { name: 'H454 Windows native read-only', platform: 'win32', id: /^h454-win-native-[0-9a-f]{32}$/ },
   { name: 'H454 Hermes VPS native read-only', platform: 'linux', id: /^h454-linux-hermes-[0-9a-f]{32}$/ },
   { name: 'H454 YFC VPS native read-only', platform: 'linux', id: /^h454-linux-yfc-[0-9a-f]{32}$/ },
+  { name: 'H454 Windows SCM read-only', platform: 'win32', id: /^h454-win-scm-[0-9a-f]{32}$/ },
 ] as const;
 const MAX_DEVICES = SANDBOXES.length + NATIVE_READ_ONLY.length + 3; // Three personal profiles.
 const WORKSPACES = [

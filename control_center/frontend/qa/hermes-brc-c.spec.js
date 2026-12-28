@@ -27,13 +27,23 @@ for(const width of [320,390,1440]){
   await page.setViewportSize({width,height:844});
   await page.emulateMedia({reducedMotion:"reduce"});
   const packet=snapshot();
+  packet.personal_devices=["Windows","Hermes VPS","YFC VPS"].map(host=>({
+   name:"H454 "+host+" personal Commander",status:"online",last_seen_age_seconds:1,
+   agent_version:null,worker_settings_observed_at_ms:null,settings:[],operations:null
+  }));
   packet.native_devices=[
+   {name:"H454 Hermes VPS native read-only",status:"online",last_seen_age_seconds:1,configured_access:"read_only"},
+   {name:"H454 YFC VPS native read-only",status:"online",last_seen_age_seconds:1,configured_access:"read_only"},
+   {name:"H454 Windows SCM read-only",status:"offline",last_seen_age_seconds:3600,configured_access:"read_only"},
    {name:"H454 Windows native read-only",status:"online",last_seen_age_seconds:1,configured_access:"read_only"},
    {name:"H15 Windows native read-only",status:"paused",last_seen_age_seconds:3,configured_access:"read_only"}
   ];
   await setup(page,packet);
-  await expect(page.locator("#brc-device-count")).toHaveText("4/5");
-  await expect(page.locator("#brc-devices li")).toHaveCount(5);
+  await expect(page.locator("#brc-device-count")).toHaveText("9/11");
+  await expect(page.locator("#brc-devices li")).toHaveCount(11);
+  const scm=page.locator("#brc-devices li").filter({hasText:"H454 Windows SCM read-only"});
+  await expect(scm).toContainText("ОФЛАЙН");
+  await expect(scm).toContainText("Профиль: только чтение · права ОС не проверены");
   const online=page.locator("#brc-devices li").filter({hasText:"H454 Windows native read-only"});
   const paused=page.locator("#brc-devices li").filter({hasText:"H15 Windows native read-only"});
   const access=page.locator(".oc-access-list");
@@ -43,7 +53,7 @@ for(const width of [320,390,1440]){
   await expect(paused).toContainText("Профиль: только чтение · права ОС не проверены");
   await expect(access).toContainText("Права не проверены");
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width+1);
-  for(const [name,target] of [["online",online],["paused",paused],["access",access]]){
+  for(const [name,target] of [["online",online],["paused",paused],["scm",scm],["access",access]]){
    await expect(target).toBeVisible();
    await target.evaluate(e=>e.scrollIntoView({block:"center"}));
    await page.screenshot({path:testInfo.outputPath(`fork-evidence-${width}-native-${name}.png`),animations:"disabled"});

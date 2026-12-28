@@ -114,6 +114,7 @@ const nativeReadRows = [
   ['H454 Windows native read-only','win32','h454-win-native-'+'a'.repeat(32)],
   ['H454 Hermes VPS native read-only','linux','h454-linux-hermes-'+'b'.repeat(32)],
   ['H454 YFC VPS native read-only','linux','h454-linux-yfc-'+'c'.repeat(32)],
+  ['H454 Windows SCM read-only','win32','h454-win-scm-'+'d'.repeat(32)],
 ].map(([name,platform,device_id]) => ({...native,name,platform,device_id,paused:0,last_seen:now-1000}));
 const linuxPersonalRows = [
   ['H454 Hermes VPS personal Commander','h454-linux-personal-hermes-'+'a'.repeat(32)],
@@ -121,19 +122,36 @@ const linuxPersonalRows = [
 ].map(([name,device_id]) => ({...personalGrant,name,device_id,platform:'linux'}));
 const enrolled = [...names.map(mkRow), native, ...nativeReadRows, personalGrant, ...linuxPersonalRows];
 rows = enrolled;
-connected = nativeReadRows.slice(0,2).map(row=>({deviceId:row.device_id,name:row.name,platform:row.platform,lastSeen:now-1000}));
+connected = nativeReadRows.slice(0,3).map(row=>({deviceId:row.device_id,name:row.name,platform:row.platform,lastSeen:now-1000}));
 const fullStore={...viewStore,getDevice:deviceId=>rows.find(row=>row.device_id===deviceId)};
 const full = sanitizedLiveObservation(viewHub,fullStore,'owner',now);
 assert.equal(full.schema, 1);
 assert.deepEqual(full.devices.map(row=>row.name), names);
 assert.deepEqual(full.personal_devices.map(row=>row.name), [personalGrant, ...linuxPersonalRows].map(row=>row.name));
 assert.deepEqual(full.native_devices.map(row=>row.name),[native,...nativeReadRows].map(row=>row.name));
-assert.deepEqual(full.native_devices.map(row=>row.status),['paused','online','online','offline']);
+assert.deepEqual(full.native_devices.map(row=>row.status),['paused','online','online','online','offline']);
 assert(full.native_devices.every(row=>row.configured_access==='read_only'));
 for (const row of [native,...nativeReadRows]) {
   assert(!JSON.stringify(full).includes(row.device_id));
 }
+// #297: a provisioned, disconnected SCM record must not suppress all other devices.
+const scm=nativeReadRows.at(-1);
+assert.equal(enrolled.length,11);
 const nativeConnections=connected;
+const hello={deviceId:scm.device_id,name:scm.name,platform:scm.platform,lastSeen:now-1000};
+connected=[...nativeConnections,hello];
+assert.equal(sanitizedLiveObservation(viewHub,fullStore,'owner',now).native_devices.at(-1).status,'online');
+connected=[{...hello,name:nativeReadRows[0].name}];
+assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /forged_native_hello/);
+connected=nativeConnections;
+for(const change of [{platform:'linux'},{device_id:scm.device_id.slice(0,-1)},
+                     {device_id:'h454-win-native-'+'d'.repeat(32)},{name:'Unlisted SCM'}]) {
+  rows=enrolled.map(row=>row===scm?{...row,...change}:row);
+  assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /invalid_native_identity/);
+}
+rows=enrolled.filter(row=>row!==scm);
+assert.equal(sanitizedLiveObservation(viewHub,fullStore,'owner',now).native_devices.length,4);
+rows=enrolled;
 connected=[{...nativeConnections[0],platform:'linux'}];
 assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /forged_native_hello/);
 connected=nativeConnections;

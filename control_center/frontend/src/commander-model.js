@@ -31,7 +31,7 @@ const branchName=/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const personalNames=new Set(["H454 Windows personal Commander","H454 Hermes VPS personal Commander",
  "H454 YFC VPS personal Commander"]);
 const nativeNames=new Set(["H15 Windows native read-only","H454 Windows native read-only",
- "H454 Hermes VPS native read-only","H454 YFC VPS native read-only"]);
+ "H454 Hermes VPS native read-only","H454 YFC VPS native read-only","H454 Windows SCM read-only"]);
 const personalFields=["name","status","last_seen_age_seconds","agent_version","worker_settings_observed_at_ms",
  "settings","operations"];
 const observationFields=["schema","source","observed_at","status","execution_verified","native_host_access",

@@ -42,7 +42,8 @@ BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 PERSONAL_NAMES = frozenset(("H454 Windows personal Commander", "H454 Hermes VPS personal Commander",
                             "H454 YFC VPS personal Commander"))
 NATIVE_NAMES = frozenset((NATIVE_READER_NAME, "H454 Windows native read-only",
-                          "H454 Hermes VPS native read-only", "H454 YFC VPS native read-only"))
+                          "H454 Hermes VPS native read-only", "H454 YFC VPS native read-only",
+                          "H454 Windows SCM read-only"))
 VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[a-zA-Z0-9.]{1,24})?")
 TOOL = re.compile(r"[a-z][a-z0-9_]{0,63}")
 SETTING_BOUNDS = {
