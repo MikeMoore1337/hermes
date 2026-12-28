@@ -158,7 +158,7 @@ def wait_observation(since):
             if (since <= observed <= time.time() and snapshot["schema"] == 1 and native == expected
                     and len(snapshot["workspaces"]) == 5 and len(active) == 6
                     and all(d["status"] == "online" for d in active)):
-                return
+                return snapshot
         except (SnapshotRejected, FileNotFoundError):
             pass
         time.sleep(2)
