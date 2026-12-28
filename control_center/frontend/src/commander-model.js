@@ -155,7 +155,8 @@ export function parseBrcObservation(value,now=Date.now()){
  if(value.devices.some((d,i)=>!exact(d,deviceFields)||
     d.name!==commanderDevices[i]||!states.has(d.status)||
     d.command_execution!=="not_verified"||!Number.isSafeInteger(d.last_seen_age_seconds)||
-    d.last_seen_age_seconds<0||d.last_seen_age_seconds>86400))return null;
+    d.last_seen_age_seconds<0||d.last_seen_age_seconds>86400||
+    (d.status==="online"&&d.last_seen_age_seconds+age>300)))return null;
  const online=value.devices.filter(d=>d.status==="online").length;
  if(value.status!==(online===3?"online":online?"partial":"unavailable"))return null;
  const expected=value.devices[0].status==="online"?"reachable_not_git_verified":"not_ready";
@@ -195,11 +196,13 @@ export function parseBrcSourceCheck(value,now=Date.now()){
     value.devices.some(d=>d.status==="online"&&d.last_seen_age_seconds+age>300))return null;
   return value;
  }
- if(!Array.isArray(value.devices)||value.devices.length!==3||
+ if(value.snapshot_age_seconds+Math.max(0,now-stamp)/1000>300||
+    !Array.isArray(value.devices)||value.devices.length!==3||
     value.devices.some((d,i)=>!exact(d,deviceFields)||
       d.name!==commanderDevices[i]||!states.has(d.status)||
       d.command_execution!=="not_verified"||!Number.isSafeInteger(d.last_seen_age_seconds)||
-      d.last_seen_age_seconds<0||d.last_seen_age_seconds>86400))return null;
+      d.last_seen_age_seconds<0||d.last_seen_age_seconds>86400||
+      (d.status==="online"&&d.last_seen_age_seconds+Math.max(0,now-stamp)/1000>300)))return null;
  const online=value.devices.filter(d=>d.status==="online").length;
  if(value.status!==(online===3?"online":online?"partial":"unavailable"))return null;
  return value;

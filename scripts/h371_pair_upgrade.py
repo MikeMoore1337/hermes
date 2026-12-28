@@ -188,7 +188,7 @@ class PairContainers:
 
     def __init__(self, docker, inspect, old, new, *, transaction='h371'):
         import re
-        require(transaction in ("h371", "h853"), "UNKNOWN_TRANSACTION")
+        require(transaction in ("h371", "h853", "h297"), "UNKNOWN_TRANSACTION")
         self.transaction = transaction
         identities = (*old, *new)
         require(len(old) == len(new) == 2 and len(set(identities)) == 4
@@ -203,7 +203,7 @@ class PairContainers:
         suffix = f"-{self.transaction}-" + ("rollback" if names is self.old else "staged")
         target = name if active else name + suffix
         # The old pair must never be treated as a restart-loop candidate.
-        unstage = self.transaction == "h853" and names is self.new and not active
+        unstage = self.transaction in ("h853", "h297") and names is self.new and not active
 
         def state():
             obj = self.inspect(identity)

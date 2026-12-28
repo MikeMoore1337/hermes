@@ -360,6 +360,7 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
             or d["status"] not in ("online", "offline", "paused", "stale")
             or type(d["last_seen_age_seconds"]) is not int
             or not 0 <= d["last_seen_age_seconds"] <= 86400
+            or (d["status"] == "online" and d["last_seen_age_seconds"] + max(0, delta) > 300)
             or d["command_execution"] != "not_verified"):
             _reject("invalid_snapshot_device")
     online = sum(d["status"] == "online" for d in records)

@@ -27,6 +27,20 @@ test("approved explorer resolves five exact project contracts",()=>{
  const finance=commanderProjects.find(p=>p.repo==="financial-horizon");
  assert.equal(finance.windowsPath,"D:\\Pet-projects\\financial-horizon");
 });
+test("legacy sandbox age includes snapshot or source-check transit only once",()=>{
+ const value=clean(),now=Date.parse(value.observed_at);
+ value.devices[1].last_seen_age_seconds=296;
+ assert.deepEqual(parseBrcObservation(value,now+4000),value);
+ assert.equal(parseBrcObservation(value,now+4001),null);
+ assert.equal(parseBrcObservation(value,now+12000),null);
+ const check=goodSourceCheck();
+ check.checked_at=value.observed_at;
+ check.devices[1].last_seen_age_seconds=296;
+ assert.deepEqual(parseBrcSourceCheck(check,now+4000),check);
+ assert.equal(parseBrcSourceCheck(check,now+4001),null);
+ check.snapshot_age_seconds=297;
+ assert.equal(parseBrcSourceCheck(check,now+4000),null);
+});
 test("legacy four-project observation remains readable during rollout",()=>{
  const value=clean();value.workspaces.pop();
  assert.deepEqual(parseBrcObservation(value),value);
