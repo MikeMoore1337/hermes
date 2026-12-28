@@ -35,14 +35,18 @@ PROXY_SHA = "f8257dbe8d72c18652ad1d08652532989bd91ec669cfb648a95634be1ea74d3b"
 RESERVE = 5 << 30
 
 
-def capacity():
-    # Bound even the two SQLite rehearsals and a full pair of capped logs.
-    require(0 < legacy.DB.stat().st_size <= 16 << 20, "DATABASE_SIZE")
+def capacity(*, recovery=False):
+    # The initial allowance covers staging and both rehearsals. During recovery
+    # keep the hard floor plus four full-size SQLite copies and 128 MiB for
+    # bounded container logs, filesystem overhead and concurrent writers.
+    db_limit = 16 << 20
+    require(0 < legacy.DB.stat().st_size <= db_limit, "DATABASE_SIZE")
+    allowance = 4 * db_limit + (128 << 20) if recovery else 256 << 20
     free = []
     for path in ("/", "/var/lib/docker", pair.ROOT, legacy.BACKUPS, legacy.DB.parent):
         volume = os.statvfs(path)
         free.append(volume.f_bavail * volume.f_frsize)
-    require(min(free) >= RESERVE + (256 << 20), "DISK_RESERVE")
+    require(min(free) >= RESERVE + allowance, "DISK_RESERVE")
     return min(free)
 
 
@@ -93,6 +97,11 @@ def identifiers(objects):
     return ids
 
 
+def check_logs(objects):
+    expected = {"Type": "json-file", "Config": {"max-file": "3", "max-size": "10m"}}
+    require(all(obj["HostConfig"].get("LogConfig") == expected for obj in objects), "LOG_BUDGET")
+
+
 def check_proxy(obj, relay):
     sources = (PROXY, ROUTE, *(pair.ROOT.parent / "hermes-h454-wss-tls" / name
                               for name in ("relay.key", "relay.crt")))
@@ -129,6 +138,7 @@ def inspect_source():
     require(rotation.runtime_pin() == rotation.RUNTIME, "RUNTIME_DRIFT")
     objects = tuple(map(host.inspect, pair.NAMES))
     ids = identifiers(objects)
+    check_logs(objects)
     require(up.current_gate(objects[0], CONFIG, h371=True) == host.IMAGE, "RELAY_DRIFT")
     check_proxy(objects[1], ids[0])
     count = legacy.devices()

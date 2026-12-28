@@ -18,6 +18,7 @@ OLD = ("a"*64, "b"*64)
 NEW = ("c"*64, "d"*64)
 SESSIONS = ("e"*64, "f"*64)
 APPROVAL = "1"*64
+LOGS = {"Type": "json-file", "Config": {"max-file": "3", "max-size": "10m"}}
 
 
 class Admission(unittest.TestCase):
@@ -56,6 +57,18 @@ class Admission(unittest.TestCase):
             db.stat.return_value.st_size += 1
             with self.assertRaisesRegex(ValueError, "DATABASE_SIZE"):
                 plan.capacity()
+
+    def test_rollback_headroom_is_separate_and_keeps_full_reserve(self):
+        with patch.object(legacy, "DB") as db, patch.object(os, "statvfs") as stats:
+            db.stat.return_value.st_size = 16 << 20
+            floor = plan.RESERVE + (192 << 20)
+            stats.return_value = Mock(f_bavail=floor, f_frsize=1)
+            with self.assertRaisesRegex(ValueError, "DISK_RESERVE"):
+                plan.capacity()
+            self.assertEqual(plan.capacity(recovery=True), floor)
+            stats.return_value.f_bavail -= 1
+            with self.assertRaisesRegex(ValueError, "DISK_RESERVE"):
+                plan.capacity(recovery=True)
 
     def test_plan_is_read_only_without_approval_or_image(self):
         with (patch.object(plan, "owner_host"), patch.object(gc, "locked") as lock,
@@ -152,11 +165,34 @@ class Admission(unittest.TestCase):
         for path in (plan.PROXY, plan.ROUTE):
             self.assertIn(f"type=bind,src={path},dst=/run/h454-wss/{path.name},readonly", proxy)
 
+    def test_reconnect_retries_rotation_but_rejects_extra_devices_and_invalid_frames(self):
+        reader = Mock()
+        reader.healthy.return_value = True
+        live = [dict(Id=i, Image=host.IMAGE, HostConfig={'LogConfig': LOGS}, State={"Status": "running"}) for i in OLD]
+        with (patch.object(host, "inspect", side_effect=lambda n: live[pair.NAMES.index(n)]),
+              patch.object(plan, "check_proxy"), patch.object(plan.up, "current_gate", return_value=host.IMAGE),
+              patch.object(legacy, "devices", return_value=2) as count, patch.object(tx.time, "sleep"),
+              patch.object(tx.time, "monotonic") as clock):
+            clock.side_effect = [0, 1, 2]
+            reader.online_fingerprints.side_effect = [ValueError("INCOMPLETE_LIST"), SESSIONS]
+            tx.reconnect(reader, OLD, list(SESSIONS), host.IMAGE)
+            self.assertEqual(reader.online_fingerprints.call_count, 2)
+            clock.side_effect = [0, 1, 121]
+            reader.online_fingerprints.side_effect = [ValueError("STALE_SAMPLE")]
+            with self.assertRaisesRegex(ValueError, "STALE_SAMPLE"):
+                tx.reconnect(reader, OLD, SESSIONS, host.IMAGE)
+            for total in (2, 3):
+                clock.side_effect = [0, 1, 121]
+                count.return_value = total
+                reader.online_fingerprints.side_effect = [SESSIONS + ("a"*64,)]
+                with self.assertRaisesRegex(ValueError, "RECONNECT_REQUIRED"):
+                    tx.reconnect(reader, OLD, SESSIONS, host.IMAGE)
+
     def test_matching_device_count_cannot_substitute_another_identity(self):
         reader = Mock()
         reader.healthy.return_value = True
         reader.online_fingerprints.return_value = (SESSIONS[0], "0"*64)
-        with (patch.object(host, "inspect", side_effect=[dict(Id=i, Image=host.IMAGE,
+        with (patch.object(host, "inspect", side_effect=[dict(Id=i, Image=host.IMAGE, HostConfig={'LogConfig': LOGS},
                     State={"Status": "running"}) for i in OLD]),
               patch.object(plan, "check_proxy"), patch.object(plan.up, "current_gate", return_value=host.IMAGE),
               patch.object(legacy, "devices", return_value=2), patch.object(tx.time, "sleep"),
@@ -202,7 +238,7 @@ class Switch(unittest.TestCase):
         for ids, suffix, status in [(OLD, "", "running"), (NEW, "-h853-staged", "created")]:
             for i, (name, identity) in enumerate(zip(pair.NAMES, ids)):
                 cfg = dict.fromkeys(keys)
-                cfg.update(NetworkMode="hermes-brc-internal" if not i else "container:" + ids[0],
+                cfg.update(LogConfig=deepcopy(LOGS), NetworkMode="hermes-brc-internal" if not i else "container:" + ids[0],
                            ReadonlyRootfs=True, Privileged=False, CapDrop=["ALL"],
                            SecurityOpt=["no-new-privileges"], RestartPolicy={"Name":"unless-stopped"})
                 mounts = []
@@ -264,6 +300,51 @@ class Switch(unittest.TestCase):
                     self.assertEqual(self.objects[key]["Name"], self.start[key]["Name"])
                 self.assertEqual(self.journal._append.call_args.args[0], "restored")
 
+    def test_rollback_stops_restart_loop_of_each_admitted_candidate(self):
+        for identity in NEW:
+            with self.subTest(role=NEW.index(identity)):
+                self.objects = deepcopy(self.start)
+                self.events.clear()
+                def fail(reader, ids, sessions, image):
+                    if ids == NEW:
+                        self.objects[identity]["State"]["Status"] = "restarting"
+                        raise ValueError("RUNNING_PAIR")
+                self.probe.side_effect = fail
+                with self.assertRaisesRegex(ValueError, "RUNNING_PAIR"):
+                    tx.switch(None, self.journal, self.record)
+                self.assertEqual([i for v, i in self.events if v == "stop"], [*reversed(OLD), *reversed(NEW)])
+                self.assertEqual(self.objects[identity]["State"]["Status"], "exited")
+                self.assertEqual([self.objects[i] for i in OLD], [self.start[i] for i in OLD])
+                self.guard.assert_called_with(self.record, recovery=True)
+                self.assertEqual(self.journal._append.call_args.args[0], "restored")
+
+    def test_restarting_is_not_an_initial_or_legacy_or_old_pair_state(self):
+        self.objects[NEW[0]]["State"]["Status"] = "restarting"
+        with self.assertRaisesRegex(ValueError, "PAIR_STATE"):
+            tx.verify_ids(self.record, staged=True)
+        self.objects[OLD[0]]["State"]["Status"] = "restarting"
+        with self.assertRaisesRegex(ValueError, "PAIR_STATE"):
+            tx.verify_ids(self.record)
+        self.objects[NEW[0]]["Name"] = "/" + pair.NAMES[0]
+        actions = pair.PairContainers(host.docker, host.inspect, OLD, NEW)
+        with self.assertRaisesRegex(ValueError, "AMBIGUOUS_CONTAINER"):
+            actions.unstage(NEW[0])
+        self.assertFalse(self.events)
+
+    def test_no_commit_if_proxy_dies_during_final_rehearsal(self):
+        def exit_proxy(record, *, recovery=False):
+            if not recovery:
+                self.objects[NEW[1]]["State"]["Status"] = "exited"
+        def inspect_after_backup(reader, ids, sessions, image):
+            if any(self.objects[i]["State"]["Status"] != "running" for i in ids):
+                raise ValueError("RUNNING_PAIR")
+        self.probe.side_effect = inspect_after_backup
+        self.guard.side_effect = exit_proxy
+        with self.assertRaisesRegex(ValueError, "RUNNING_PAIR"):
+            tx.switch(None, self.journal, self.record)
+        self.assertEqual(self.journal._append.call_args.args[0], "restored")
+        self.assertEqual(self.probe.call_count, 3)
+
     def test_commit_and_no_second_switch_on_final_fsync_error(self):
         self.journal._append.side_effect = [None, OSError("fsync")]
         with self.assertRaisesRegex(OSError, "fsync"):
@@ -304,6 +385,13 @@ class Switch(unittest.TestCase):
         with patch.object(plan.rotation, "present", return_value=True):
             with self.assertRaisesRegex(ValueError, "NO_PENDING_TRANSACTION"):
                 tx.rollback(None, self.journal, self.record)
+        self.assertFalse(self.events)
+
+    def test_unbounded_logs_even_if_old_and_new_agree_block_staging(self):
+        for identity in (*OLD, *NEW):
+            self.objects[identity]["HostConfig"]["LogConfig"] = dict(Type="json-file", Config={})
+        with self.assertRaisesRegex(ValueError, "LOG_BUDGET"):
+            tx.switch(None, self.journal, self.record)
         self.assertFalse(self.events)
 
     def test_unknown_suffix_rejected(self):
