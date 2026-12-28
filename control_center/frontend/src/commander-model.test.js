@@ -37,6 +37,20 @@ test("only valid sanitized, fresh owner-scoped observation is rendered",()=>{
  const data=clean();
  assert.deepEqual(parseBrcObservation(data),data);
 });
+test("offline SCM and the four previous native profiles coexist without granting access",()=>{
+ const value=clean();
+ value.native_devices=["H15 Windows native read-only","H454 Windows native read-only",
+  "H454 Hermes VPS native read-only","H454 YFC VPS native read-only","H454 Windows SCM read-only"
+ ].map((name,i)=>({name,status:["paused","online","online","online","offline"][i],
+  last_seen_age_seconds:i===4?3600:1,configured_access:"read_only"}));
+ assert.deepEqual(parseBrcObservation(value),value);
+ for(const change of [{configured_access:"read_write"},{status:"online"},{device_id:"private"},
+                      {name:"H454 Windows native read-only"}]){
+  const rejected=clone(value);
+  Object.assign(rejected.native_devices.at(-1),change);
+  assert.equal(parseBrcObservation(rejected),null);
+ }
+});
 test("native presence reports configured read-only access without claiming OS rights",()=>{
  const value=clean();
  const native={name:"H454 Windows native read-only",status:"online",last_seen_age_seconds:1,configured_access:"read_only"};
