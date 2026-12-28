@@ -186,8 +186,10 @@ class PairContainers:
     Never resolve an operation target by mutable name or remove a container.
     """
 
-    def __init__(self, docker, inspect, old, new):
+    def __init__(self, docker, inspect, old, new, *, transaction='h371'):
         import re
+        require(transaction in ("h371", "h853"), "UNKNOWN_TRANSACTION")
+        self.transaction = transaction
         identities = (*old, *new)
         require(len(old) == len(new) == 2 and len(set(identities)) == 4
                 and all(re.fullmatch("[0-9a-f]{64}", i) for i in identities),
@@ -198,7 +200,7 @@ class PairContainers:
 
     def _move(self, identity, names, active):
         name = names[identity]
-        suffix = "-h371-rollback" if names is self.old else "-h371-staged"
+        suffix = f"-{self.transaction}-" + ("rollback" if names is self.old else "staged")
         target = name if active else name + suffix
 
         def state():
