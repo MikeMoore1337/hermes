@@ -28,6 +28,9 @@ PATCHED = ORIGINAL + """overrides:
   sharp: 0.35.5
   markdown-it: 14.3.3
   body-parser: 2.4.0
+  ws: 8.23.0
+  cross-spawn: 7.1.1
+  unzipper: 0.12.5
   'brace-expansion@^1.0.0': 1.1.21
   'brace-expansion@^2.0.0': 2.1.7
   'brace-expansion@^5.0.0': 5.0.12
@@ -38,6 +41,9 @@ EXPECTED_VERSIONS = {
     "sharp": "0.35.5",
     "markdown-it": "14.3.3",
     "body-parser": "2.4.0",
+    "ws": "8.23.0",
+    "cross-spawn": "7.1.1",
+    "unzipper": "0.12.5",
 }
 BRACE_FIXED = ("1.1.21", "2.1.7", "5.0.12")
 BRACE_OLD = ("1.1.18", "2.1.4", "5.0.9")
@@ -100,6 +106,11 @@ def validate_lock(root: Path) -> None:
         ("markdown-it", "14.3.1"),
         ("markdown-it", "14.3.2"),
         ("body-parser", "2.3.0"),
+        ("ws", "8.18.1"),
+        ("ws", "8.21.3"),
+        ("cross-spawn", "7.0.6"),
+        ("cross-spawn", "7.1.0"),
+        ("unzipper", "0.10.14"),
         *(("brace-expansion", version) for version in BRACE_OLD),
     ):
         if has_key(key, old):
