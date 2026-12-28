@@ -46,6 +46,16 @@ class SnapshotReaderTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_legacy_sandbox_heartbeat_expires_in_transit(self):
+        self.public["devices"][1]["last_seen_age_seconds"] = 296
+        self.path.write_text(json.dumps(self.public), encoding="utf-8")
+        observed = dt.datetime.fromisoformat(self.public["observed_at"].replace("Z", "+00:00"))
+        exact = observed + dt.timedelta(seconds=4)
+        self.assertEqual(read_snapshot(self.path, now=exact), self.public)
+        for delay in (4001, 12000):
+            with self.subTest(delay=delay), self.assertRaises(SnapshotRejected):
+                read_snapshot(self.path, now=observed + dt.timedelta(milliseconds=delay))
+
     def test_missing_then_valid_snapshot_is_read_only(self):
         with self.assertRaises(SnapshotRejected):
             read_snapshot(self.path, now=self.now)
