@@ -143,8 +143,9 @@ def auth_check(record, *, recovery=False):
                 "PASS_READ_ONLY_NO_CREDENTIAL_REINTRODUCTION", "AUTH_STATE")
 
 
-def reconnect(reader, ids, sessions, image):
-    deadline = time.monotonic() + 120
+def reconnect(reader, ids, sessions, image, *, budget=120):
+    require(type(budget) is int and budget in (120, 900), "RECONNECT_BUDGET")
+    deadline = time.monotonic() + budget
     while time.monotonic() < deadline:
         live = tuple(map(host.inspect, pair.NAMES))
         require(tuple(obj["Id"] for obj in live) == tuple(ids) and live[0]["Image"] == image
@@ -157,6 +158,7 @@ def reconnect(reader, ids, sessions, image):
         try:
             if (legacy.devices() == len(sessions) and reader.healthy(tuple(ids), 32) is True
                     and tuple(sessions) == reader.online_fingerprints()):
+                require(time.monotonic() < deadline, "RECONNECT_REQUIRED")
                 return
         except ValueError as exc:
             # One session may rotate between the list and the second health read.
@@ -164,7 +166,10 @@ def reconnect(reader, ids, sessions, image):
                 raise
         except (OSError, TimeoutError, legacy.CutoverDenied):
             pass
-        time.sleep(2)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(2, remaining))
     raise ValueError("RECONNECT_REQUIRED")
 
 

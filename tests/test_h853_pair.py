@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from scripts import h853_pair_plan as plan
 from scripts import h853_pair_transition as tx
+from scripts import h853_recovery_window as window
 from scripts.h853_pair_plan import gc, host, legacy, pair, v2
 
 OLD = ("a"*64, "b"*64)
@@ -173,7 +174,7 @@ class Admission(unittest.TestCase):
               patch.object(plan, "check_proxy"), patch.object(plan.up, "current_gate", return_value=host.IMAGE),
               patch.object(legacy, "devices", return_value=2) as count, patch.object(tx.time, "sleep"),
               patch.object(tx.time, "monotonic") as clock):
-            clock.side_effect = [0, 1, 2]
+            clock.side_effect = [0, 1, 1.1, 2, 2.5]
             reader.online_fingerprints.side_effect = [ValueError("INCOMPLETE_LIST"), SESSIONS]
             tx.reconnect(reader, OLD, list(SESSIONS), host.IMAGE)
             self.assertEqual(reader.online_fingerprints.call_count, 2)
@@ -397,3 +398,197 @@ class Switch(unittest.TestCase):
     def test_unknown_suffix_rejected(self):
         with self.assertRaisesRegex(ValueError, "UNKNOWN_TRANSACTION"):
             pair.PairContainers(None, None, OLD, NEW, transaction="arbitrary")
+
+
+class RestoredAdmission(unittest.TestCase):
+    def test_strict_later_owner_decision_and_recovery_only(self):
+        doc = dict(scope="h853-reuse-restored-pair-no-enrollment", release="3"*40,
+                   start_utc=10000, first_receipt=window.FIRST, first_decision=window.FIRST_OWNER,
+                   inventory=window.AFTER, baseline=window.RUNTIME, runtime=plan.MANIFEST,
+                   wss=plan.PROXY_SHA, reconnect_seconds=900, triage=tx.TRIAGE,
+                   accepted_residual_cves=list(tx.RISK), security_qa_approved=True,
+                   authorize_reuse_and_rollback=True)
+        with (patch.object(gc, "private_json", return_value=doc),
+              patch.object(plan.rotation, "installed_release", return_value=True),
+              patch.object(tx, "RELEASE") as release,
+              patch.object(window.time, "time", return_value=10001) as now):
+            release.read_text.return_value = doc["release"]
+            self.assertEqual(window.decision(), v2.fingerprint(doc))
+            for changes in (dict(first_receipt="9"*64), dict(reconnect_seconds=120),
+                            dict(accepted_residual_cves=[]), dict(authorize_reuse_and_rollback=1),
+                            dict(allow_enrollment=True), dict(inventory=plan.INVENTORY)):
+                with patch.dict(doc, changes), self.assertRaisesRegex(ValueError, "SECOND_DECISION"):
+                    window.decision()
+            for when in (9999, 11200, 24000):
+                now.return_value = when
+                with self.assertRaisesRegex(ValueError, "WINDOW_CLOSED"):
+                    window.decision()
+            window.decision(recovery=True)
+            release.read_text.return_value = "0"*40
+            with self.assertRaisesRegex(ValueError, "RELEASE_DRIFT"):
+                window.decision(recovery=True)
+
+    def test_both_pinned_inventories_must_match(self):
+        original = dict(items={n: dict(finished="before", mounts=["a"]) for n in pair.NAMES},
+                        protected=["000"], anchors=["a"])
+        restored = deepcopy(original)
+        restored["protected"].append(plan.MANIFEST[7:])
+        for n in pair.NAMES:
+            restored["items"][n]["finished"] = "after"
+            restored["items"][n+"-h853-staged"] = dict(id=n)
+        with (patch.object(plan, "accepted_history", return_value=original),
+              patch.object(plan.rotation, "collect", side_effect=lambda: (deepcopy(restored),)),
+              patch.object(plan.rotation, "runtime_pin", return_value=window.RUNTIME) as runtime,
+              patch.object(window, "AFTER", v2.fingerprint(restored))):
+            window.inventory()
+            runtime.return_value = "e"*64
+            with self.assertRaisesRegex(ValueError, "RESTORED_INVENTORY"):
+                window.inventory()
+            runtime.return_value = window.RUNTIME
+            restored["items"][pair.NAMES[1]]["mounts"] = ["b"]
+            with self.assertRaisesRegex(ValueError, "RESTORED_INVENTORY"):
+                window.inventory()
+            with (patch.object(window, "AFTER", v2.fingerprint(restored)),
+                  self.assertRaisesRegex(ValueError, "HISTORY_CHANGED")):
+                window.inventory()
+
+    def test_first_prepared_or_mismatched_restore_is_not_admission(self):
+        with (patch.object(gc, "private_dir"), patch.object(window, "FIRST", pair.digest(b"a")),
+              patch.object(plan.rotation, "present") as present,
+              patch.object(pair, "private_record") as read):
+            read.side_effect = [b"a", FileNotFoundError()]
+            with self.assertRaises(FileNotFoundError):
+                window.first_receipt()
+            read.side_effect = [b"a", b"b", b"a", b"a"]
+            present.return_value = True
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "FIRST_NOT_RESTORED"):
+                    window.first_receipt()
+
+    def test_wait_for_late_client_still_enforces_exact_membership(self):
+        reader = Mock()
+        reader.healthy.return_value = True
+        reader.online_fingerprints.return_value = SESSIONS
+        live = [dict(Id=i, Image=host.IMAGE, HostConfig={'LogConfig': LOGS},
+                     State={"Status": "running"}) for i in OLD]
+        with (patch.object(host, "inspect", side_effect=lambda n: live[pair.NAMES.index(n)]),
+              patch.object(plan, "check_proxy"), patch.object(plan.up, "current_gate", return_value=host.IMAGE),
+              patch.object(legacy, "devices") as count, patch.object(tx.time, "sleep"),
+              patch.object(tx.time, "monotonic") as clock):
+            count.side_effect = [1, 2]
+            clock.side_effect = [0, 100, 100.1, 370, 376]
+            tx.reconnect(reader, OLD, SESSIONS, host.IMAGE, budget=window.SETTLE)
+            count.side_effect = [2, 2, 1]
+            for finished in (900, 904):
+                clock.side_effect = [0, 898, finished]
+                with self.assertRaisesRegex(ValueError, "RECONNECT_REQUIRED"):
+                    tx.reconnect(reader, OLD, SESSIONS, host.IMAGE, budget=900)
+            clock.side_effect = [0, 898, 899.5, 900]
+            with self.assertRaisesRegex(ValueError, "RECONNECT_REQUIRED"):
+                tx.reconnect(reader, OLD, SESSIONS, host.IMAGE, budget=900)
+            tx.time.sleep.assert_called_with(0.5)
+            reader.online_fingerprints.return_value = ("f"*64, "9"*64)
+            count.side_effect = [2, 2]
+            for budget in (120, 900):
+                clock.side_effect = [0, 1, budget]
+                with self.assertRaisesRegex(ValueError, "RECONNECT_REQUIRED"):
+                    tx.reconnect(reader, OLD, SESSIONS, host.IMAGE, budget=budget)
+            for budget in (0, 901, 900.0, True):
+                with self.assertRaisesRegex(ValueError, "RECONNECT_BUDGET"):
+                    tx.reconnect(reader, OLD, SESSIONS, host.IMAGE, budget=budget)
+
+
+class RestoredWindow(unittest.TestCase):
+    docker = Switch.docker
+
+    def setUp(self):
+        Switch.setUp(self)
+        self.record = dict(self.record, old=list(OLD), new=list(NEW), clients=list(SESSIONS),
+                           backup="relay-first.sqlite3", backup_sha="8"*64)
+        for identity in NEW:
+            self.objects[identity]["State"]["Status"] = "exited"
+        self.start = deepcopy(self.objects)
+        self.frames = {}
+        self.reader = Mock()
+        self.reader.online_fingerprints.return_value = SESSIONS
+
+        def inspect(name):
+            if name in self.objects:
+                return self.objects[name]
+            return next(o for o in self.objects.values() if o["Name"] == "/" + name)
+
+        def publish(k, data):
+            self.assertNotIn(k, self.frames)
+            self.frames[k] = data
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        backup = folder / "relay-new.sqlite3"
+        backup.write_bytes(b"synthetic")
+        host.inspect.side_effect = inspect
+        pair.private_record.side_effect = lambda p: self.frames[p.name]
+        plan.rotation.present.side_effect = lambda p: bool(self.frames) if p == window.STATE else p.name in self.frames
+        self.enterContext(patch.object(window, "STATE", folder / "second"))
+        self.enterContext(patch.object(window, "first_receipt", return_value=self.record))
+        self.enterContext(patch.object(window, "decision", return_value="3"*64))
+        self.enterContext(patch.object(window, "inventory"))
+        self.enterContext(patch.object(plan, "candidate", return_value=plan.MANIFEST))
+        self.enterContext(patch.object(plan, "probe_wss", return_value=True))
+        self.enterContext(patch.object(plan.up, "current_gate", return_value=host.IMAGE))
+        self.enterContext(patch.object(legacy, "devices", return_value=len(SESSIONS)))
+        self.enterContext(patch.object(legacy, "snapshot", return_value=backup))
+        self.enterContext(patch.object(gc, "private_dir"))
+        self.enterContext(patch.object(gc, "private_json", side_effect=lambda p, **kw: json.loads(self.frames[p.name])))
+        self.enterContext(patch.object(pair.PairJournal, "_append", side_effect=publish))
+
+    def test_reuses_two_exact_ids_no_new_container_and_no_replay(self):
+        window.apply(self.reader)
+        self.assertEqual(self.frames["committed"], self.frames["prepared"])
+        self.assertEqual(len(self.events), 8)
+        self.assertEqual(self.probe.call_args_list[0].kwargs, {"budget": 900})
+        self.assertEqual(self.probe.call_args_list[1].kwargs, {})
+        with self.assertRaisesRegex(ValueError, "EXISTING_SECOND_WINDOW"):
+            window.apply(self.reader)
+        with self.assertRaisesRegex(ValueError, "TERMINAL_RECEIPT"):
+            window.recover(self.reader)
+
+    def test_failure_after_each_docker_action_restores_exact_ids(self):
+        for i in range(1, 9):
+            with self.subTest(step=i):
+                self.objects = deepcopy(self.start)
+                self.frames.clear()
+                self.events.clear()
+                self.failure = i
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    window.apply(self.reader)
+                self.assertEqual(self.objects, self.start)
+                self.assertEqual(self.frames["restored"], self.frames["prepared"])
+                self.probe.assert_called_with(self.reader, list(OLD), list(SESSIONS), host.IMAGE, budget=900)
+                window.STATE.rmdir()
+
+    def test_unrelated_or_active_container_and_changed_client_block_apply(self):
+        self.objects[NEW[0]]["State"]["Status"] = "running"
+        with self.assertRaisesRegex(ValueError, "REUSE_STATE"):
+            window.apply(self.reader)
+        self.objects = deepcopy(self.start)
+        self.reader.online_fingerprints.side_effect = [SESSIONS, SESSIONS[:1]]
+        with self.assertRaisesRegex(ValueError, "PRE_SWITCH_DRIFT"):
+            window.apply(self.reader)
+        self.assertFalse(self.events)
+        self.assertFalse(self.frames)
+
+    def test_recovery_after_client_timeout_requires_untampered_checkpoint(self):
+        self.probe.side_effect = [ValueError("RECONNECT_REQUIRED"), ValueError("RECONNECT_REQUIRED")]
+        with self.assertRaisesRegex(ValueError, "RECONNECT_REQUIRED"):
+            window.apply(self.reader)
+        self.assertEqual(set(self.frames), {"prepared"})
+        self.assertEqual(self.objects, self.start)
+        raw = self.frames["prepared"]
+        self.frames["prepared"] = v2.encode(dict(json.loads(raw), clients=[]))
+        with self.assertRaisesRegex(ValueError, "SECOND_RECEIPT"):
+            window.recover(self.reader)
+        self.frames["prepared"] = raw
+        self.probe.side_effect = None
+        window.recover(self.reader)
+        self.assertEqual(self.frames["restored"], raw)
+        with self.assertRaisesRegex(ValueError, "TERMINAL_RECEIPT"):
+            window.recover(self.reader)
