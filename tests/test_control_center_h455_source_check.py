@@ -116,6 +116,38 @@ class BrcSourceChecks(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(payload)["verification"]["native_host"], "not_probed")
 
+    def test_all_eleven_profiles_reach_only_the_owner_and_fail_closed_on_drift(self):
+        route = "/api/providers/hermes-brc"
+        data = json.loads(self.path.read_text())
+        data["personal_devices"] = [
+            dict(name=f"H454 {host} personal Commander", status="online", last_seen_age_seconds=1,
+                 agent_version=None, worker_settings_observed_at_ms=None, settings=[], operations=None)
+            for host in ("Windows", "Hermes VPS", "YFC VPS")
+        ]
+        data["native_devices"] = [
+            dict(name=name, status=status, last_seen_age_seconds=age, configured_access="read_only")
+            for name, status, age in (
+                ("H15 Windows native read-only", "paused", 86400),
+                ("H454 Windows native read-only", "online", 1),
+                ("H454 Hermes VPS native read-only", "online", 1),
+                ("H454 YFC VPS native read-only", "online", 1),
+                ("H454 Windows SCM read-only", "offline", 3600),
+            )
+        ]
+        self.path.write_text(json.dumps(data))
+        for path in (route, "/control-center" + route):
+            self.assertEqual(self.get(path)[0], 401)
+            code, headers, body = self.get(path, owner=True)
+            self.assertEqual(code, 200)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(json.loads(body), data)
+            code, _, check = self.get(path + "/source-check", owner=True)
+            self.assertEqual(code, 200)
+            self.assertNotIn(b"SCM", check)
+        data["native_devices"][-1]["configured_access"] = "read_write"
+        self.path.write_text(json.dumps(data))
+        self.assertEqual(self.get(route, owner=True)[0], 503)
+
     def test_guest_query_wrong_host_and_head(self):
         route = "/api/providers/hermes-brc/source-check"
         self.assertEqual(self.get(route)[0], 401)
