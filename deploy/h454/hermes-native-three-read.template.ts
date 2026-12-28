@@ -11,7 +11,7 @@ import type { DeviceHub } from '../device-hub.js';
 import type { SqliteStore } from '../store/sqlite.js';
 import type { InvokeContext } from './invoke.js';
 
-type Host = 'windows' | 'hermes-vps' | 'yfc-vps';
+type Host = 'windows' | 'windows-scm' | 'hermes-vps' | 'yfc-vps';
 type Tool = 'native_file_stat' | 'native_file_read' |
             'native_file_list' | 'native_file_search';
 type SafeArgs = { project: string; relative: string; cursor?:string } |
@@ -23,6 +23,9 @@ const PROJECTS = ['hermes','your-fitness-coach','ai-development-toolkit',
 const HOSTS: Record<Host, {name:string; platform:string; id:RegExp; tools:Tool[]}> = {
   windows: {name:'H454 Windows native read-only', platform:'win32',
     id:/^h454-win-native-[a-f0-9]{32}$/, tools:ALL},
+  // Match the exact worker HELLO. The permitted MCP methods are narrower.
+  'windows-scm': {name:'H454 Windows SCM read-only', platform:'win32',
+    id:/^h454-win-scm-[a-f0-9]{32}$/, tools:ALL},
   'hermes-vps': {name:'H454 Hermes VPS native read-only', platform:'linux',
     id:/^h454-linux-hermes-[a-f0-9]{32}$/, tools:ALL},
   'yfc-vps': {name:'H454 YFC VPS native read-only', platform:'linux',
@@ -37,9 +40,16 @@ const FORBIDDEN = new Set(['.git','.hg','.svn','.ssh','.aws','.gnupg',
   'node_modules','__pycache__','.terraform','.next','.cache']);
 const SECRET = /(?:^|[._-])(?:secret|credential|token|password|private[-_]?key|api[-_]?key)(?:[._-]|$)/i;
 
+function isWindows(host:Host):boolean {
+  return HOSTS[host].platform==='win32';
+}
+function serviceRead(name:Tool):boolean {
+  return name==='native_file_stat'||name==='native_file_read';
+}
 function schema(name:Tool) {
   const search = name === 'native_file_search';
-  const host = {type:'string',enum:Object.keys(HOSTS)};
+  const host = {type:'string',enum:Object.keys(HOSTS).filter(h=>h!=='windows-scm'||serviceRead(name)),
+    ...(serviceRead(name)?{description:'windows-scm requires the paired Windows service and project financial-horizon.'}:{})};
   const project = {type:'string',enum:PROJECTS};
   const fields:Record<string,object> = search
     ? {host,project,query:{type:'string',minLength:1,maxLength:96},
@@ -66,8 +76,8 @@ function safePath(path:string, host:Host, root:boolean):boolean {
       || path.includes(':') || path.includes('\0') ||
       [...path].some(c=>c.charCodeAt(0)<32)) return false;
   if (root && !path) return true;
-  const sep = host==='windows'?'\\':'/';
-  const foreign = host==='windows'?'/':'\\';
+  const sep = isWindows(host)?'\\':'/';
+  const foreign = isWindows(host)?'/':'\\';
   if (path.includes(foreign))return false;
   const parts=path.split(sep);
   return parts.every(part=>part && part!=='.' && part!=='..'
@@ -76,7 +86,7 @@ function safePath(path:string, host:Host, root:boolean):boolean {
     && !part.toLowerCase().startsWith('.env')
     && !SECRET.test(part)
     && !/(?:\.pem|\.key|\.p12|\.pfx|\.kdbx|\.sqlite3?|\.db)$/i.test(part)
-    && (host!=='windows' || !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(part)));
+    && (!isWindows(host) || !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(part)));
 }
 function cursorParts(value:unknown):{offset:number;hash:string}|null {
   if(value==='')return {offset:0,hash:''};
@@ -95,6 +105,7 @@ function safeArgs(method:Tool, raw:unknown):{host:Host;args:SafeArgs}|null {
   const host=o.host;
   if (typeof host!=='string'||!Object.hasOwn(HOSTS,host))return null;
   const target=host as Host;
+  if(target==='windows-scm' && (!serviceRead(method)||o.project!=='financial-horizon'))return null;
   if (!HOSTS[target].tools.includes(method)||typeof o.project!=='string'
       || !PROJECTS.includes(o.project))return null;
   if (method==='native_file_search') {
@@ -171,13 +182,14 @@ function reserveReady(hub:DeviceHub,store:SqliteStore,owner:string,host:Host,rec
     if(!stillAuthorized(hub,store,owner,host,record))return null;
     if(host==='windows')return {identity:record,socket:null};
     const socket=hub.get(record.id)?.socket;
+    if(host==='windows-scm')return socket?{identity:record,socket}:null;
     if(!socket || (socketCalls.get(socket)??0)>=LINUX_SESSION_CALLS)return null;
     socketCalls.set(socket,(socketCalls.get(socket)??0)+1);
     return {identity:record,socket};
   }catch{return null;}
 }
 function releaseReservation(reservation:Reservation):void {
-  if(!reservation.socket)return;
+  if(!reservation.socket||!socketCalls.has(reservation.socket))return;
   const count=socketCalls.get(reservation.socket)??0;
   if(count>1)socketCalls.set(reservation.socket,count-1);else socketCalls.delete(reservation.socket);
 }
@@ -189,7 +201,7 @@ async function resolveOwnerDevice(hub:DeviceHub,store:SqliteStore,owner:string,h
     const slot=reserveReady(hub,store,owner,host,record);
     if(slot)return slot;
   }
-  if(host==='windows')return null;
+  if(isWindows(host))return null;
   const record=ownerRecord(store,owner,host);
   if(!record)return null;
   try { if(hub.get(record.id) && !stillAuthorized(hub,store,owner,host,record))return null; }
@@ -251,8 +263,8 @@ function validResult(value:unknown, method:Tool, args:SafeArgs, host:Host):boole
       if(!m||typeof m!=='object'||Array.isArray(m))return false;
       const row=m as Record<string,unknown>;
       if(typeof row.path!=='string'||!safePath(row.path,host,false))return false;
-      const prefix=a.relative_root+(host==='windows'?'\\':'/');
-      if(a.relative_root&&!(host==='windows'
+      const prefix=a.relative_root+(isWindows(host)?'\\':'/');
+      if(a.relative_root&&!(isWindows(host)
         ? row.path.toLowerCase().startsWith(prefix.toLowerCase())
         : row.path.startsWith(prefix)))return false;
       return a.mode==='names' ? Object.keys(row).sort().join(',')==='kind,path'
@@ -281,7 +293,7 @@ function validResult(value:unknown, method:Tool, args:SafeArgs, host:Host):boole
         ||typeof row.name!=='string'
         ||!safePath(row.name,host,false)
         ||row.name.includes('/')||row.name.includes('\\'))return false;
-      const key=host==='windows'?row.name.toLowerCase():row.name;
+      const key=isWindows(host)?row.name.toLowerCase():row.name;
       if(seen.has(key))return false;
       seen.add(key);
     }
@@ -313,10 +325,14 @@ export async function invokeOwnerNativeThreeRead(
   const reservation=await resolveOwnerDevice(hub,store,ctx.userId,checked.host);
   if(!reservation)return DENY;
   const identity=reservation.identity;
-  let sameSocket=false;
-  try { sameSocket=!reservation.socket || hub.get(identity.id)?.socket===reservation.socket; }
-  catch { /* fail closed without sending */ }
-  if(!sameSocket || !stillAuthorized(hub,store,ctx.userId,checked.host,identity)){
+  const sameSocket=()=>{
+    try { return !reservation.socket || hub.get(identity.id)?.socket===reservation.socket; }
+    catch { return false; }
+  };
+  const authorized=()=>stillAuthorized(hub,store,ctx.userId,checked.host,identity);
+  // A Linux reader can retire its socket normally. Pin the service through audit.
+  const canReturn=()=>authorized() && (checked.host!=='windows-scm'||sameSocket());
+  if(!sameSocket() || !authorized()){
     releaseReservation(reservation);
     return DENY;
   }
@@ -335,7 +351,7 @@ export async function invokeOwnerNativeThreeRead(
        && typeof response.content[0].text==='string'
        && response.content[0].text.length<=370000){
       const raw=JSON.parse(response.content[0].text);
-      const wrapped=checked.host==='windows' ? raw :
+      const wrapped=isWindows(checked.host) ? raw :
         raw && typeof raw==='object' && !Array.isArray(raw)
         && exactKeys(raw,['status','tool','id','result'])
         && raw.status==='ok' && raw.tool===tool
@@ -350,14 +366,14 @@ export async function invokeOwnerNativeThreeRead(
     if(!responded)releaseReservation(reservation);
     // Never forward original host exception paths or socket errors.
   }
-  if(!stillAuthorized(hub,store,ctx.userId,checked.host,identity))result=null;
+  if(!canReturn())result=null;
   try {
     store.audit({ts:started,user_id:ctx.userId,device_id:deviceId,
       client:ctx.clientId,tool:tool,args_hash:argsHash,ok:result?1:0,
       ms:Date.now()-started,error:result?null:'NATIVE_HOST_READ_DENIED'});
   }catch{return DENY;}
   // Revocation and deletion may race both remote call and audit.
-  if(!stillAuthorized(hub,store,ctx.userId,checked.host,identity))return DENY;
+  if(!canReturn())return DENY;
   return result ? {content:[{type:'text' as const,text:JSON.stringify(result)}],
     isError:false} : DENY;
 }
