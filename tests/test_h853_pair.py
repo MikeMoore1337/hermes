@@ -1,8 +1,11 @@
 """#853 synthetic admission, identity, interruption and rollback tests."""
 from copy import deepcopy
+import io
+import json
 import os
 from pathlib import Path
 import sqlite3
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -18,6 +21,29 @@ APPROVAL = "1"*64
 
 
 class Admission(unittest.TestCase):
+    def test_risk_scope_does_not_authorize_deployment(self):
+        path = Path(__file__).resolve().parents[1] / "docs/security/h853-625ce2b8-cve-dispositions.json"
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(ledger["evidence"]["image_id"], plan.CONFIG)
+        self.assertCountEqual([row["id"] for row in ledger["cves"]], tx.RISK)
+        self.assertEqual(sum(r["baseline_records"] for r in ledger["cves"]), 30)
+        self.assertEqual(ledger["owner_approval"], "NOT_GRANTED")
+        self.assertEqual(ledger["scope"], "DISPOSABLE_BRC_RELAY_OCI_ONLY")
+
+    def test_candidate_dispatcher_is_a_single_pinned_regular_file(self):
+        data = b"x"*21432
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            entry = tarfile.TarInfo(Path(tx.MODULE).name)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+        with patch.object(host, "docker", return_value=buffer.getvalue()) as docker:
+            with self.assertRaisesRegex(ValueError, "MODULE_DRIFT"):
+                tx.check_module(NEW[0])
+            with patch.object(tx, "MODULE_SHA", pair.digest(data)):
+                tx.check_module(NEW[0])
+            docker.assert_called_with("cp", NEW[0] + ":" + tx.MODULE, "-")
+
     def test_capacity_checks_all_filesystems_and_sqlite_bound(self):
         with patch.object(legacy, "DB") as db, patch.object(os, "statvfs") as stats:
             db.stat.return_value.st_size = 16 << 20
@@ -84,7 +110,7 @@ class Admission(unittest.TestCase):
                    runtime=plan.MANIFEST, inventory=plan.INVENTORY, before=plan.PAIR,
                    wss=plan.PROXY_SHA, clients=v2.fingerprint(SESSIONS),
                    trivy="f30be528e1a9a4e45a4acde47e1fabcc0ea433667bacfc3bbe54a5e485febcfb",
-                   accepted_residual_cves=list(tx.RISK), security_qa_approved=True,
+                   triage=tx.TRIAGE, accepted_residual_cves=list(tx.RISK), security_qa_approved=True,
                    authorize_switch_and_rollback=True)
         with (patch.object(gc, "private_json", return_value=doc),
               patch.object(plan.rotation, "installed_release", return_value=True),
@@ -199,6 +225,7 @@ class Switch(unittest.TestCase):
         self.enterContext(patch.object(plan.rotation, "present", return_value=False))
         self.enterContext(patch.object(plan, "PAIR", pair.digest(("\n".join(OLD)+"\n").encode())))
         self.enterContext(patch.object(plan, "artifacts"))
+        self.enterContext(patch.object(tx, "check_module"))
         self.enterContext(patch.object(gc, "sync_dir"))
         self.enterContext(patch.object(host, "docker", side_effect=self.docker))
         self.enterContext(patch.object(host, "inspect", side_effect=lambda i: self.objects[i]))

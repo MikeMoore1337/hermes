@@ -3,12 +3,13 @@
 The only accepted input channel is the existing private H371 MCP bridge. The
 root decision is independent of CI and of the command used to run this module.
 """
-import json
+import io
 import os
 from pathlib import Path
 import re
 import shutil
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -21,6 +22,9 @@ from scripts.h853_pair_plan import gc, host, legacy, pair, require, v2
 
 APPROVAL = Path("/etc/hermes-brc-relay/h853-pair-approval.json")
 RELEASE = Path("/var/lib/hermes-main-deploy/last-success.sha")
+TRIAGE = "67a965a2af024cd42275449ce3153c4b4e761268939df9b02693d54c5dc6269c"
+MODULE = "/opt/brc/packages/relay/dist/mcp/hermes-native-three-read.js"
+MODULE_SHA = "9f5d62bb9c6123ec862d9fcae0a551f3cae59becbd98532944dd7da1e156a2ef"
 RISK = (
     "CVE-2023-45853", "CVE-2025-6020", "CVE-2025-69720", "CVE-2026-9538",
     "CVE-2026-16742", "CVE-2026-41992", "CVE-2026-53613", "CVE-2026-54369",
@@ -43,7 +47,7 @@ def decision(runtime, sessions, *, recovering=False):
                     config=plan.CONFIG, runtime=runtime, inventory=plan.INVENTORY,
                     before=plan.PAIR, wss=plan.PROXY_SHA, clients=v2.fingerprint(sessions),
                     trivy="f30be528e1a9a4e45a4acde47e1fabcc0ea433667bacfc3bbe54a5e485febcfb",
-                    accepted_residual_cves=list(RISK), security_qa_approved=True,
+                    triage=TRIAGE, accepted_residual_cves=list(RISK), security_qa_approved=True,
                     authorize_switch_and_rollback=True)
     require(v2.encode(doc) == v2.encode(expected), "OWNER_DECISION")
     return v2.fingerprint(expected)
@@ -80,6 +84,17 @@ def same_policy(before, after):
             sorted(after["Mounts"], key=lambda m: m["Destination"]), "MOUNT_POLICY")
 
 
+def check_module(identity):
+    # Only the single compiled dispatcher from the stopped, ID-bound candidate.
+    raw = host.docker("cp", identity + ":" + MODULE, "-")
+    require(len(raw) <= 64 * 1024, "MODULE_SIZE")
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        entry, = archive.getmembers()
+        require(entry.name == Path(MODULE).name and entry.isreg() and entry.size == 21432,
+                "MODULE_ENTRY")
+        require(pair.digest(archive.extractfile(entry).read()) == MODULE_SHA, "MODULE_DRIFT")
+
+
 def verify_ids(record, staged=False):
     old, new = tuple(record["old"]), tuple(record["new"])
     actions = pair.PairContainers(host.docker, host.inspect, old, new, transaction="h853")
@@ -101,6 +116,8 @@ def verify_ids(record, staged=False):
                                                                expected[1]), "STAGE_DRIFT")
     for before, after in zip(left, right, strict=True):
         same_policy(before, after)
+    if staged:
+        check_module(new[0])
     return actions
 
 
