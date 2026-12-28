@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Hermes #454: invoke the compiled EXISTING MCP relay's new native dispatcher
-// against three strictly synthetic owner/device records. No owner host IO.
+// against synthetic owner/device records. No owner host IO.
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -203,6 +203,98 @@ for(const p of profiles){
     }
     if(p.host!=='windows')devices.set(p.id,{...devices.get(p.id),socket:{...devices.get(p.id).socket}});
   }
+}
+
+// #853. The owner reader may remain connected during a restricted SCM pilot.
+// An explicit service request must never reach it, even after a revocation.
+{
+  const args={host:'windows-scm',project:'financial-horizon',relative:'README.md'};
+  const read='native_file_read', stat='native_file_stat';
+  const id='h454-win-scm-'+'5'.repeat(32);
+  const name='H454 Windows SCM read-only';
+  const row={...rows[0],name,device_id:id};
+  const legacy=devices.get(profiles[0].id);
+  const live={...legacy,info:{...legacy.info,deviceId:id,name},
+    socket:{hermesAuthTokenHash:row.token_hash}};
+  const run=(tool=read,input=args)=>invokeOwnerNativeThreeRead(hub,store,ctx,tool,input);
+  const refuse=async(label,tool=read,input=args)=>{
+    const start=calls;
+    assert(denied(await run(tool,input)) && calls===start, label);
+  };
+  await refuse('SCM_MISSING_FELL_BACK_TO_OWNER');
+  rows.push(row);
+  await refuse('SCM_OFFLINE_FELL_BACK_TO_OWNER');
+  devices.set(id,live);
+  // The fake worker sends the same native wire response as the owner reader.
+  profiles.push({host:'windows',name,id,platform:'win32',n:4});
+  for(const tool of [stat,read]){
+    const start=calls;
+    const reply=await run(tool);
+    assert(!reply.isError && calls===start+1 && audited.at(-1)?.device_id===id,
+      'SCM_READ_NOT_BOUND_TO_SERVICE');
+  }
+  for(const tool of NATIVE_THREE_TOOLS){
+    const offered=tool.inputSchema.properties.host.enum.includes(args.host);
+    assert(offered===[stat,read].includes(tool.name),'SCM_CATALOG_SCOPE');
+  }
+  assert(!(await run(read,{...args,host:'windows'})).isError &&
+    audited.at(-1)?.device_id===profiles[0].id,'EXISTING_READER_CHANGED');
+  for(const wrong of [
+    {...args,project:'hermes'}, {...args,project:'ai-development-toolkit'},
+    {...args,relative:'src/foreign.md'}, {...args,relative:'..\\outside.md'},
+    {...args,relative:'.git\\config'}, {...args,relative:'.env'},
+    {...args,relative:'vault\\text.md'}, {...args,relative:'NUL.md'}, {...args,deviceId:id}
+  ])await refuse('SCM_ARGUMENT_SCOPE',stat,wrong);
+  await refuse('SCM_LIST_SCOPE','native_file_list',{...args,relative:''});
+  await refuse('SCM_SEARCH_SCOPE','native_file_search',
+    {host:args.host,project:args.project,query:'file',mode:'names',relative_root:''});
+  row.paused=1;
+  await refuse('SCM_PAUSED_FELL_BACK_TO_OWNER');
+  row.paused=0;
+  rows.push({...row});
+  await refuse('SCM_AMBIGUOUS_OWNER');
+  rows.pop();
+  row.device_id=profiles[0].id;
+  await refuse('SCM_NAME_WITH_LEGACY_ID');
+  row.device_id=id;
+  row.name=profiles[0].name;
+  await refuse('SCM_ID_WITH_LEGACY_NAME');
+  row.name=name;
+  live.tools=[...legacy.tools,{name:'unexpected'}];
+  await refuse('SCM_UNEXPECTED_WORKER_CATALOG');
+  live.tools=legacy.tools;
+  live.ownerId='another-owner';
+  await refuse('SCM_FOREIGN_OWNER');
+  live.ownerId=ctx.userId;
+  live.socket.hermesAuthTokenHash='3'.repeat(64);
+  await refuse('SCM_TOKEN_MISMATCH');
+  live.socket.hermesAuthTokenHash=row.token_hash;
+  {
+    const start=calls;
+    failCall=true;
+    assert(denied(await run()) && calls===start+1,'SCM_UNCERTAIN_READ_REPLAYED');
+    failCall=false;
+    const swapping={...hub,async call(...params){
+      const response=await hub.call(...params);
+      live.socket={...live.socket};
+      return response;
+    }};
+    assert(denied(await invokeOwnerNativeThreeRead(swapping,store,ctx,read,args)) &&
+      calls===start+2 && audited.at(-1)?.ok===0,'SCM_RECONNECTED_DURING_READ');
+  }
+  revokeNext=true;
+  const start=calls;
+  assert(denied(await run()) && calls===start+1 && row.paused===1,
+    'SCM_REVOKED_DURING_READ');
+  revokeNext=false;
+  row.paused=0;
+  rotateDuringAudit=true;
+  assert(denied(await run()) && calls===start+2,'SCM_ROTATED_DURING_AUDIT');
+  rotateDuringAudit=false;
+  devices.delete(id);
+  rows.pop();
+  profiles.pop();
+  await refuse('SCM_RETIRED_FELL_BACK_TO_OWNER');
 }
 
 // Calls arriving during the owner's brief disconnect wait before dispatch.

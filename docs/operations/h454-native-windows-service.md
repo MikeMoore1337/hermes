@@ -320,3 +320,29 @@ incomplete pairing/profile/config state before another attempt; never
 reuse the old revoked identity or silently replace the existing owner
 reader. On failure retain evidence, keep the service disabled, and use
 the existing owner reader until the new isolated route is accepted.
+
+### Financial Horizon service verification (#853)
+
+The relay source supports an explicit `host=windows-scm` selector on
+`native_file_stat` and `native_file_read` for `project=financial-horizon`.
+The original `host=windows` still selects the existing reader. Neither
+selector falls back to the other. The restricted service must have its
+own unique owner-bound record, the expected Win32 identity and four-tool
+HELLO, and the same authenticated socket through the audit. List, search,
+other projects and caller-supplied device IDs are refused on this route.
+
+A source release alone cannot enable the selector. Use a reviewed BRC
+build with separate deployment and rollback approval. Keep the existing
+reader and do not start or pair a service as part of a source update.
+After authorized provisioning and activation, refresh the MCP catalog in
+both clients. Verify the service selector with `relative=README.md` on
+both tools, comparing the file size and digest with a trusted local
+measurement. Correlate each request with the service record in the private
+relay audit. Test refusal during a separately authorized service outage
+while the original reader is still available. Keep credentials, raw device
+IDs and file contents out of the acceptance report.
+
+The relay test in `scripts/h454_native_three_read_route_e2e.mjs` uses
+synthetic devices. It cannot certify the original root, Git origin, branch,
+effective service and AppContainer ACLs, or a live two-client run. Verify
+these independently before accepting the Windows connection.
