@@ -239,6 +239,68 @@ class NativeWindowsReadOnRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(broker.NativeReadRefused, "too_large"):
             broker.handle_native_request("hermes", "big.py", "read")
 
+    @patch.object(broker, "_isolated_volume_map", None)
+    def test_isolated_read_rejects_junction_swap_before_relative_open(self):
+        # Exercise the service reader's NT-relative branch with real handles.
+        # The hook fixes the interleaving, without replacing the kernel open.
+        roots = [str(self.root)]
+        broker.configure_isolated_volume_map(broker.prepare_isolated_volume_map(roots), roots)
+        sentinel = self.outside / "safe.py"
+        sentinel.write_bytes(b"synthetic-outside")
+        parked = self.root / "parked"
+        original = broker._opened_relative
+        path = r"src\safe.py"
+
+        def open_after_swap(parent, relative, **options):
+            self.assertEqual(relative, path)
+            self.code.rename(parked)
+            try:
+                self._create_junction(self.code, self.outside)
+                try:
+                    self.assertTrue(os.path.samefile(self.file, sentinel))
+                    return original(parent, relative, **options)
+                finally:
+                    self.code.rmdir()
+            finally:
+                parked.rename(self.code)
+
+        for operation in ("stat", "read"):
+            with self.subTest(operation=operation):
+                with patch.object(broker, "_opened_relative", side_effect=open_after_swap) as attempt:
+                    with self.assertRaisesRegex(broker.NativeReadRefused, "relative_open_denied"):
+                        broker.handle_native_request("hermes", path, operation)
+                    attempt.assert_called_once()
+                self.assertEqual(sentinel.read_bytes(), b"synthetic-outside")
+                after = broker.handle_native_request("hermes", path, "read")
+                self.assertEqual(base64.b64decode(after["data"], validate=True), self.data)
+
+    @patch.object(broker, "_isolated_volume_map", None)
+    def test_isolated_handles_reject_hardlinks_and_rename_during_read(self):
+        roots = [str(self.root)]
+        broker.configure_isolated_volume_map(broker.prepare_isolated_volume_map(roots), roots)
+        link = self.root / "alias.py"
+        os.link(self.outside / "private.py", link)
+        for operation in ("read", "stat"):
+            with self.subTest(operation=operation):
+                with self.assertRaisesRegex(broker.NativeReadRefused, "hardlink_denied"):
+                    broker.handle_native_request("hermes", link.name, operation)
+
+        original = broker._read_file_handle
+        moved = self.code / "moved.py"
+
+        def read_locked(api, handle, *, initial_size):
+            with self.assertRaises(OSError) as denied:
+                self.file.rename(moved)
+            self.assertIn(denied.exception.winerror, (5, 32))
+            return original(api, handle, initial_size=initial_size)
+
+        with patch.object(broker, "_read_file_handle", side_effect=read_locked) as attempt:
+            result = broker.handle_native_request("hermes", r"src\safe.py", "read")
+            attempt.assert_called_once()
+        self.assertEqual(base64.b64decode(result["data"], validate=True), self.data)
+        self.file.rename(moved)
+        self.assertEqual(moved.read_bytes(), self.data)
+
     def test_actual_hardlink_does_not_leak_other_file_aliases(self):
         link = self.root / "alias.py"
         os.link(self.file, link)
@@ -379,13 +441,16 @@ class NativeWindowsReadOnRunnerTests(unittest.TestCase):
         with self.assertRaises(broker.NativeReadRefused):
             broker.handle_native_list('hermes','src',cursor=first['next_cursor'])
 
+    def _create_junction(self, junction, target):
+        result = subprocess.run(
+            [os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"), "/d", "/c",
+             "mklink", "/J", str(junction), str(target)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(result.returncode, 0, "disposable junction fixture unavailable")
+
     def test_nested_junction_cannot_redirect_listing_outside_project(self):
-        junction=self.code/'outside-link'
-        result=subprocess.run([os.environ.get('COMSPEC',r'C:\Windows\System32\cmd.exe'),'/d','/c',
-            'mklink','/J',str(junction),str(self.outside)],stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10,
-            creationflags=subprocess.CREATE_NO_WINDOW)
-        self.assertEqual(result.returncode,0,'disposable junction fixture unavailable')
+        self._create_junction(self.code / "outside-link", self.outside)
         names={entry['name'] for entry in broker.handle_native_list('hermes','src')['entries']}
         self.assertNotIn('outside-link',names)
         with self.assertRaises(broker.NativeReadRefused):
