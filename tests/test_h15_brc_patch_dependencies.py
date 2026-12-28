@@ -39,6 +39,10 @@ class H15DependencyFixTests(unittest.TestCase):
         self.assertEqual(result["packages"]["sharp"], "0.35.5")
         self.assertEqual(result["packages"]["markdown-it"], "14.3.3")
         self.assertEqual(result["packages"]["body-parser"], "2.4.0")
+        for package, version in (("ws", "8.23.0"), ("cross-spawn", "7.1.1"),
+                                 ("unzipper", "0.12.5")):
+            self.assertEqual(result["packages"][package], version)
+            self.assertIn(f"  {package}: {version}\n", PATCHED)
         self.assertNotIn("undici", result["packages"])
         self.assertIn("markdown-it: 14.3.3", PATCHED)
         self.assertIn("body-parser: 2.4.0", PATCHED)
@@ -105,6 +109,9 @@ class H15DependencyFixTests(unittest.TestCase):
             "  sharp@0.35.5:\n"
             "  markdown-it@14.3.3:\n"
             "  body-parser@2.4.0:\n"
+            "  ws@8.23.0:\n"
+            "  cross-spawn@7.1.1:\n"
+            "  unzipper@0.12.5:\n"
             "  brace-expansion@1.1.21:\n"
             "  brace-expansion@2.1.7:\n"
             "  brace-expansion@5.0.12:\n"
@@ -127,12 +134,20 @@ class H15DependencyFixTests(unittest.TestCase):
             "  sharp@0.35.5:\n"
             "  markdown-it@14.3.3:\n"
             "  body-parser@2.4.0:\n"
+            "  ws@8.23.0:\n"
+            "  cross-spawn@7.1.1:\n"
+            "  unzipper@0.12.5:\n"
             "  brace-expansion@1.1.21:\n"
             "  brace-expansion@2.1.7:\n"
             "  brace-expansion@5.0.12:\n"
             + " neutral@1.0.0:\n" * 400
         )
         for package, version in (
+            ("ws", "8.18.1"),
+            ("ws", "8.21.3"),
+            ("cross-spawn", "7.0.6"),
+            ("cross-spawn", "7.1.0"),
+            ("unzipper", "0.10.14"),
             ("sharp", "0.34.5"),
             ("markdown-it", "14.3.1"),
             ("markdown-it", "14.3.2"),
@@ -145,6 +160,11 @@ class H15DependencyFixTests(unittest.TestCase):
             with self.subTest(package=package, version=version):
                 path.write_text(fixed + f"  {package}@{version}:\n")
                 with self.assertRaisesRegex(AuditError, "vulnerable_version_remains"):
+                    validate_lock(self.root)
+        for key in ("ws@8.23.0", "cross-spawn@7.1.1", "unzipper@0.12.5"):
+            with self.subTest(missing=key):
+                path.write_text(fixed.replace(f"  {key}:\n", ""))
+                with self.assertRaisesRegex(AuditError, "fixed_version_absent"):
                     validate_lock(self.root)
         for package, version in (
             ("brace-expansion", "1.1.21"),
