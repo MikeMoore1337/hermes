@@ -57,7 +57,7 @@ def owner_host():
     legacy.check_files()
 
 
-def history():
+def accepted_history():
     """Replay both accepted rotations. Never reconstruct pins from live names."""
     root = rotation.STATE
     require(not rotation.present(gc.STATE / "pending.json"), "ROTATION_PENDING")
@@ -71,8 +71,14 @@ def history():
             and pair.digest(second) == SECOND and second == rotation.commitment(approval, chain[2]),
             "SECOND_RECEIPT_DRIFT")
     expected = dict(snapshot, items=json.loads(chain[2])["inventory"])
+    require(v2.fingerprint(expected) == INVENTORY, "INVENTORY_DRIFT")
+    return expected
+
+
+def history():
+    expected = accepted_history()
     observed = rotation.collect()[0]  # checks legacy markers, pins and retained anchors
-    require(v2.fingerprint(expected) == INVENTORY and v2.encode(observed) == v2.encode(expected),
+    require(v2.encode(observed) == v2.encode(expected),
             "INVENTORY_DRIFT")
 
 
