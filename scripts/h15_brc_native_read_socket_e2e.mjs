@@ -163,6 +163,7 @@ try {
   assert(await until(() => !relay.hub.get(DEVICE_ID)), 'NATIVE_DISCONNECT_OBSERVED');
   const offline = await invokeOwnerNativeRead(relay.hub, relay.store, ctx, 'native_file_stat', args);
   assert(offline.isError === true, 'NATIVE_OFFLINE_DENIED');
+  await scmLifecycle(owner, address.port);
   console.log('H454_NATIVE_READ_RELAY_SYNTHETIC_SOCKET_E2E=PASS');
 } finally {
   if (socket) {
@@ -170,4 +171,139 @@ try {
   }
   await relay.close();
   rmSync(tmp, { recursive: true, force: true });
+}
+
+// #371 / #853: exercise the compiled SCM route with the real relay, SQLite
+// store and loopback WebSockets. The peer only returns synthetic file stats.
+// Never read host state or start the Windows service from this test.
+async function scmLifecycle(owner, port) {
+  const { invokeOwnerNativeThreeRead, NATIVE_THREE_TOOLS } = await import(
+    pathToFileURL(path.join(cwd, 'packages/relay/dist/mcp/hermes-native-three-read.js')).href);
+  const deviceId = 'h454-win-scm-' + randomBytes(16).toString('hex');
+  const name = 'H454 Windows SCM read-only', platform = 'win32';
+  const base = '127.0.0.1:' + port;
+  const ctx = { userId: owner.id, clientId: 'scm-loopback' };
+  const input = { host: 'windows-scm', project: 'financial-horizon', relative: 'README.md' };
+  const run = (principal = ctx) => invokeOwnerNativeThreeRead(
+    relay.hub, relay.store, principal, 'native_file_stat', input);
+  const denied = r => r.isError === true &&
+    JSON.parse(r.content[0].text).reason === 'native_host_read_denied';
+  const correct = (r, size) => r.isError === false &&
+    JSON.parse(r.content[0].text).size_bytes === size;
+  const sockets = new Set(), received = [];
+  const send = (ws, id, size) => ws.send(JSON.stringify({
+    type: 'result', id, result: {isError: false, content: [{type: 'text',
+      text: JSON.stringify({status: 'ok', project: input.project, relative: input.relative,
+        action: 'stat', kind: 'file', size_bytes: size})}]},
+  }));
+  function peer(token) {
+    const ws = new WebSocket('ws://' + base + '/ws', {
+      headers: { Authorization: 'Bearer ' + token }, handshakeTimeout: 3000,
+    });
+    sockets.add(ws);
+    ws.on('error', () => {});
+    ws.on('message', data => {
+      const msg = JSON.parse(String(data));
+      if (msg.type === 'call') received.push({ws, id: msg.id, tool: msg.tool});
+    });
+    return ws;
+  }
+  async function connect(token) {
+    const ws = peer(token);
+    await once(ws, 'open');
+    ws.send(JSON.stringify({type: 'hello', protocol: 1,
+      device: {deviceId, name, platform, arch: 'x64', hostname: 'disposable',
+        agentVersion: 'test', coreVersion: 'test'}, tools: NATIVE_THREE_TOOLS}));
+    const hash = relay.store.getDevice(deviceId).token_hash;
+    if (!await until(() => relay.hub.get(deviceId)?.socket.hermesAuthTokenHash === hash))
+      throw Error('SCM_BIND_TIMEOUT');
+    return ws;
+  }
+  // An unrelated transport failure must not pass a credential denial test.
+  async function rejected(token) {
+    const ws = peer(token);
+    const status = await new Promise(resolve => {
+      ws.once('unexpected-response', (req, res) => {
+        res.resume();
+        req.destroy();
+        resolve(res.statusCode);
+      });
+      ws.once('open', () => resolve(101));
+      ws.once('error', () => resolve(0));
+    });
+    ws.terminate();
+    return status === 401;
+  }
+  async function pending(ws) {
+    const at = received.length;
+    const result = run();
+    if (!await until(() => received.length > at) || received.length !== at + 1 ||
+        received[at].ws !== ws || typeof received[at].id !== 'string' ||
+        !received[at].id || received[at].tool !== 'native_file_stat')
+      throw Error('SCM_UNEXPECTED_DISPATCH');
+    return {id: received[at].id, result};
+  }
+  async function positive(ws, size) {
+    const call = await pending(ws);
+    send(ws, call.id, size);
+    assert(correct(await call.result, size), 'SCM_AUTHORIZED_STAT');
+  }
+  try {
+    const code = relay.store.createDeviceCode(name, 60000);
+    relay.store.approveDeviceCode(code.device_code, owner.id, deviceId);
+    const poll = () => fetch('http://' + base + '/device/poll', {
+      method: 'POST', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({device_code: code.device_code, name, platform}),
+      signal: AbortSignal.timeout(3500), redirect: 'error',
+    });
+    const first = await poll();
+    const grant = await first.json();
+    assert(first.status === 200 && grant.device_id === deviceId &&
+      grant.token_type === 'bearer' && grant.device_token?.startsWith('brc_dev_'),
+      'SCM_OWNER_BOUND_PAIRING');
+    const replay = await poll();
+    await replay.arrayBuffer();
+    assert(replay.status >= 400 && replay.status < 500, 'SCM_PAIR_CODE_SINGLE_USE');
+    const old = await connect(grant.device_token);
+    await positive(old, 11);
+    relay.store.setDevicePaused(deviceId, true);
+    assert(denied(await run()) && received.length === 1, 'SCM_PAUSED_NO_DISPATCH');
+    relay.store.setDevicePaused(deviceId, false);
+    const other = relay.store.upsertUser('other-test-owner', secret());
+    assert(denied(await run({...ctx, userId: other.id})) && received.length === 1,
+      'SCM_OTHER_OWNER_NO_DISPATCH');
+    const before = await pending(old);
+    // Rotate in this private store, not through /device/poll, which must
+    // never overwrite an existing native device. Leave its socket open.
+    const token = relay.store.issueDeviceToken(deviceId, owner.id, name, platform);
+    send(old, before.id, 12);
+    assert(denied(await before.result) && denied(await run()) && received.length === 2,
+      'SCM_REKEY_DISCARDS_PENDING_AND_BLOCKS_NEXT');
+    assert(await rejected(grant.device_token), 'SCM_OLD_CREDENTIAL_REJECTED');
+    const fresh = await connect(token);
+    await positive(fresh, 13);
+    const lost = await pending(fresh);
+    fresh.terminate();
+    assert(denied(await lost.result) && await until(() => !relay.hub.get(deviceId)),
+      'SCM_LOST_REPLY_DENIED');
+    const back = await connect(token);
+    const next = await pending(back);
+    assert(received.length === 5 && new Set(received.map(x => x.id)).size === 5,
+      'SCM_NO_REDISPATCH_ON_RECONNECT');
+    // FIFO frames on the same connection: a stale response cannot complete
+    // the new request. Distinct file sizes make the oracle unambiguous.
+    send(back, lost.id, 14);
+    send(back, next.id, 15);
+    assert(correct(await next.result, 15), 'SCM_LATE_REPLY_IGNORED');
+    const last = await pending(back);
+    relay.store.deleteDevice(deviceId);
+    send(back, last.id, 16);
+    assert(denied(await last.result) && denied(await run()) && received.length === 6,
+      'SCM_REVOKE_DISCARDS_PENDING_AND_BLOCKS_NEXT');
+    assert(await rejected(token), 'SCM_REVOKED_CREDENTIAL_REJECTED');
+    assert(!relay.store.getDevice(deviceId) && received.length === 6,
+      'SCM_NO_DEVICE_RESURRECTION');
+  } finally {
+    for (const ws of sockets) if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
+  }
 }
