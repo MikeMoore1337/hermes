@@ -46,9 +46,13 @@ def verify_tag(refs):
             "unexpected upstream tag or peeled commit")
 
 
-def verify_image(info):
+def image_ref(mirror=False):
+    return ("mirror.gcr.io/" if mirror else "") + IMAGE
+
+
+def verify_image(info, *, mirror=False):
     require(info.get("Os") == "linux" and info.get("Architecture") == "amd64", "wrong platform")
-    require(info.get("Id") in IMAGE_IDS and IMAGE in (info.get("RepoDigests") or []),
+    require(info.get("Id") in IMAGE_IDS and image_ref(mirror) in (info.get("RepoDigests") or []),
             "image identity mismatch")
 
 

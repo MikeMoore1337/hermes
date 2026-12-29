@@ -37,13 +37,13 @@ def configure(url, *, local_page=False):
     os.chdir(HOME)
 
 
-def agent(url, toolsets):
+def agent(url, toolsets, *, session_id=None):
     from run_agent import AIAgent
 
     return AIAgent(model=MODEL, base_url=url, api_key=KEY, provider=PROVIDER,
                    enabled_toolsets=toolsets, quiet_mode=True, skip_context_files=True,
                    skip_memory=True, skip_background_review=True, max_iterations=5,
-                   run_budget_seconds=25, platform="cli")
+                   run_budget_seconds=25, platform="cli", session_id=session_id)
 
 
 def dialogue(server, nonce):
