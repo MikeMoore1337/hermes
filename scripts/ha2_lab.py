@@ -10,8 +10,8 @@ import time
 from scripts import ha1_lab as lab
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("budget", "peer", "probe", "profiles", "snapshot")
-CASES = ("dialogue", "failures", "profile", "neighbor")
+MODULES = ("budget", "peer", "probe", "profiles", "snapshot", "tools", "delegation")
+CASES = ("dialogue", "failures", "profile", "neighbor", "tools", "pair", "partial", "cancel", "stall")
 
 
 def payload(case, nonce):
@@ -39,7 +39,8 @@ print(json.dumps(run({case!r}, {nonce!r})), file=out, flush=True)
 
 
 def collect(case):
-    receipt = lab.exercise(True, probe=payload(case, secrets.token_hex(12)))
+    receipt = lab.exercise(True, probe=payload(case, secrets.token_hex(12)),
+                           pids=320 if case == "tools" else 160)
     lab.pin.require(receipt["probe"]["case"] == case, "wrong case")
     return receipt
 

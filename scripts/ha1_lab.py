@@ -34,12 +34,13 @@ def local_engine():
         pin.require(url.startswith(("unix:///", "npipe:////./pipe/")), "local Docker required")
 
 
-def create_args(run_id):
+def create_args(run_id, *, pids=160):
+    pin.require(pids in (160, 320), "unsupported task limit")
     return [
         "create", "-i", "--init", "--label", f"{LABEL}={run_id}",
         "--platform", "linux/amd64", "--pull=never", "--network", "none", "--read-only",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "10000:10000",
-        "--cpus", "2", "--memory", str(LIMIT), "--memory-swap", str(LIMIT), "--pids-limit", "160",
+        "--cpus", "2", "--memory", str(LIMIT), "--memory-swap", str(LIMIT), "--pids-limit", str(pids),
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m,uid=10000,gid=10000",
         "--tmpfs", "/opt/data:rw,noexec,nosuid,nodev,size=16m,uid=10000,gid=10000",
         "--env", "HOME=/tmp/user", "--env", "HERMES_HOME=/tmp/ha1",
@@ -48,7 +49,7 @@ def create_args(run_id):
     ]
 
 
-def check_created(container, image_id, run_id):
+def check_created(container, image_id, run_id, *, pids=160):
     config, host = container["Config"], container["HostConfig"]
     pin.require(container["State"]["Status"] == "created" and container["Image"] == image_id
                 and config["Image"] == pin.IMAGE and config["Labels"][LABEL] == run_id,
@@ -62,7 +63,7 @@ def check_created(container, image_id, run_id):
                 and host["NetworkMode"] == "none" and not host["PortBindings"]
                 and not host["PublishAllPorts"], "unexpected connection")
     pin.require(host["Memory"] == host["MemorySwap"] == LIMIT and host["NanoCpus"] == 2_000_000_000
-                and host["PidsLimit"] == 160, "unbounded execution")
+                and pids in (160, 320) and host["PidsLimit"] == pids, "unbounded execution")
     # Refuse Docker client-injected proxy credentials, even without a route.
     pin.require(not any("_PROXY=" in item.upper() for item in config["Env"]), "proxy in container")
 
@@ -74,7 +75,7 @@ def owned(run_id):
     return rows
 
 
-def exercise(start, *, probe=None):
+def exercise(start, *, probe=None, pids=160):
     image, = json.loads(docker("image", "inspect", pin.IMAGE))
     pin.verify_image(image)
     report = {"image": pin.IMAGE, "id": image["Id"], "image_bytes": image["Size"],
@@ -82,10 +83,10 @@ def exercise(start, *, probe=None):
     run_id = secrets.token_hex(16)
     cid = None
     try:
-        cid = docker(*create_args(run_id)).decode().strip()
+        cid = docker(*create_args(run_id, pids=pids)).decode().strip()
         pin.require(re.fullmatch("[0-9a-f]{64}", cid), "invalid container id")
         container, = json.loads(docker("inspect", cid))
-        check_created(container, image["Id"], run_id)
+        check_created(container, image["Id"], run_id, pids=pids)
         pin.verify_files(lambda path: pin.read_file(docker("cp", cid + ":" + path, "-"), path))
         report["verified"] = True
         if start:

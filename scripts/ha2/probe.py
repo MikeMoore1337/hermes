@@ -12,7 +12,7 @@ HOME = Path("/tmp/owner")
 PROVIDER = "workers-ai"
 
 
-def configure(url):
+def configure(url, *, local_page=False):
     env = profile(HOME.name, url)
     env.pop("OPENAI_BASE_URL")
     env.pop("OPENAI_API_KEY")
@@ -29,6 +29,8 @@ def configure(url):
     cfg["plugins"]["enabled"] = [plugin]
     cfg["agent"]["max_turns"] = 5
     cfg["tools"] = {"tool_search": {"enabled": "off"}}
+    if local_page:
+        cfg["browser"] = {"allow_private_urls": True}
     cfg["delegation"] = {"max_spawn_depth": 1, "max_concurrent_children": 2}
     path.write_text(json.dumps(cfg))
     (HOME / "models_dev_cache.json").write_text(json.dumps({MODEL: {"id": MODEL, "models": {}}}))
@@ -109,9 +111,9 @@ def failures():
 
 
 def run(case, nonce):
-    result = sandbox()
-    with account() as server:
-        configure(server.url)
+    result = sandbox(pids=320 if case == "tools" else 160)
+    with account(limit={"pair": 5, "stall": 1}.get(case, 16)) as server:
+        configure(server.url, local_page=case == "tools")
         if case == "dialogue":
             result.update(dialogue(server, nonce))
         elif case == "failures":
@@ -121,6 +123,14 @@ def run(case, nonce):
             from scripts.ha2.profiles import exercise
 
             result.update(exercise(server, nonce, HOME))
+        elif case == "tools":
+            from scripts.ha2.tools import exercise
+
+            result.update(exercise(server, nonce))
+        elif case in ("pair", "partial", "cancel", "stall"):
+            from scripts.ha2.delegation import exercise
+
+            result.update(exercise(server, case))
         else:
             raise ValueError("unknown_case")
     check(not [p for p in Path("/proc").glob("[0-9]*") if int(p.name) not in (1, os.getpid())],

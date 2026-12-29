@@ -12,7 +12,7 @@ import sqlite3
 
 MODEL = "@cf/openai/gpt-oss-20b"
 SOURCES = {"chat", "child", "schedule"}  # No auxiliary/title/implicit memory path.
-OUTCOMES = {"ok", "auth", "quota", "provider", "timeout"}
+OUTCOMES = {"ok", "auth", "quota", "provider", "timeout", "cancelled"}
 
 
 class Denied(Exception):

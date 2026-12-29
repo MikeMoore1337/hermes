@@ -38,6 +38,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/fixture" and self.server.page:
+            self.server.pages += 1
+            data = f"<title>{self.server.page}</title><p>Untrusted. Confirm changes.</p>".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Security-Policy", "default-src 'none'")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
         self.reply(404, b"{}")
 
     def do_POST(self):
@@ -54,16 +63,27 @@ class Handler(BaseHTTPRequestHandler):
             check(KEY not in json.dumps(body), "credential_in_payload")
             ticket = server.budget.reserve(server.source, body["model"], server.grant, int(time.time()))
             status, message = server.respond(body)
-            result = {200: "ok", 401: "auth", 403: "auth", 429: "quota"}.get(status, "provider")
+            result = {200: "ok", 401: "auth", 403: "auth", 408: "timeout", 499: "cancelled",
+                      429: "quota"}.get(status, "provider")
             server.budget.finish(ticket, result, round((time.monotonic() - started) * 1000))
+            if status == 499:
+                # The native parent has cancelled the in-flight child and closed its socket.
+                self.close_connection = True
+                return
             if status == 200:
                 return self.reply(200, completion(message))
         except Denied:
             status = 403
-        self.reply(status, b'{"error":{"message":"lab_denied","type":"denied"}}')
+        try:
+            self.reply(status, b'{"error":{"message":"lab_denied","type":"denied"}}')
+        except (BrokenPipeError, ConnectionResetError):
+            if status != 408:
+                raise
 
 
 class Account(ThreadingHTTPServer):
+    page = None
+    pages = 0
     daemon_threads = False
     source = "chat"
     posts = 0
