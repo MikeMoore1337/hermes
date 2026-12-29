@@ -22,9 +22,9 @@ def render(template: str) -> str:
         "FRESH_SECONDS": data["fresh_seconds"],
         "CLOCK_SKEW_SECONDS": data["clock_skew_seconds"],
         "SCHEMAS": data["schemas"],
-        "SANDBOXES": data["profiles"]["sandbox"],
-        "PERSONAL": data["profiles"]["personal"],
-        "NATIVE": data["profiles"]["native"],
+        "SANDBOXES": [row["name"] for row in data["profiles"]["sandbox"]],
+        "PERSONAL": [row["name"] for row in data["profiles"]["personal"]],
+        "NATIVE": [row["name"] for row in data["profiles"]["native"]],
         "WORKSPACES": [[p["repo"], p["branch"]] for p in data["projects"]],
     }
     block = [f"// Public catalog v{data['version']}"]

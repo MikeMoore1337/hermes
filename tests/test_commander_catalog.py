@@ -8,7 +8,7 @@ import unittest
 from control_center.brc_snapshot import CATALOG, SnapshotRejected, read_snapshot
 from control_center.brc_source_check import source_check
 from scripts.h15_commander_catalog import OBSERVER, render
-from tests.commander_cases import examples
+from tests.commander_cases import diagnostics, examples
 
 
 class CommanderCatalogTests(unittest.TestCase):
@@ -16,12 +16,17 @@ class CommanderCatalogTests(unittest.TestCase):
         template = OBSERVER.read_text(encoding="utf-8")
         self.assertEqual(render(template), template)
         self.assertEqual(set(CATALOG), {"version", "fresh_seconds", "clock_skew_seconds",
-                                        "schemas", "projects", "profiles"})
+                                        "schemas", "projects", "profiles", "plan"})
         self.assertEqual(CATALOG["version"], 1)
         self.assertEqual(CATALOG["schemas"]["fixed"]["order"], "canonical")
         self.assertEqual(CATALOG["schemas"]["registry"]["order"], "any")
         self.assertEqual(set(CATALOG["profiles"]), {"sandbox", "personal", "native"})
-        names = [name for group in CATALOG["profiles"].values() for name in group]
+        rows = [row for group in CATALOG["profiles"].values() for row in group]
+        names = [row["name"] for row in rows]
+        for row in rows:
+            self.assertEqual(set(row), {"name", "expected"})
+            self.assertIn(row["expected"], ("online", "paused", "offline"))
+        self.assertEqual(CATALOG["plan"], {"revision": "h297-2026-12-28", "schema": 1})
         self.assertEqual(len(names), len(set(names)))
         projects = CATALOG["projects"]
         for item in projects:
@@ -44,3 +49,34 @@ class CommanderCatalogTests(unittest.TestCase):
                         for reader in (read_snapshot, source_check):
                             with self.assertRaises(SnapshotRejected):
                                 reader(path, now=now)
+
+    def test_owner_plan_is_compared_by_profile_and_scope(self):
+        for name, value, revision, expected in diagnostics():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "snapshot.json"
+                path.write_text(json.dumps(value), encoding="utf-8")
+                now = dt.datetime.fromisoformat(value["observed_at"]) + dt.timedelta(seconds=12)
+                check = source_check(path, now=now, include_presence=True, revision=revision)
+                report = check["presence"]
+                self.assertEqual(report["state"], expected)
+                self.assertEqual(check["status"], "partial" if name == "sandbox" else "online")
+                self.assertEqual(check["verification"]["tools"], "not_probed")
+                self.assertEqual(report["required"], 0 if expected == "unknown" else 9)
+                if name == "planned":
+                    self.assertEqual((report["required_online"], report["online"], report["total"],
+                                      report["planned"], report["lost"]), (9, 9, 11, 2, []))
+                if name in ("lost", "substitution", "no timestamp", "stale heartbeat"):
+                    self.assertEqual(report["required_online"], 8)
+                    self.assertEqual(report["online"], 9 if name == "substitution" else 8)
+                    self.assertEqual(report["lost"], [{
+                        "name": "H454 YFC VPS personal Commander",
+                        "last_seen_age_seconds": {"no timestamp": None, "stale heartbeat": 322}.get(name, 137),
+                    }])
+                if name in ("substitution", "unexpected connection"):
+                    self.assertEqual(report["unexpected"], ["H454 Windows SCM read-only"])
+                if name == "missing required":
+                    self.assertEqual(report["missing"], ["H454 YFC VPS personal Commander"])
+                if name == "incomplete":
+                    self.assertEqual(report["missing"], ["H454 Windows SCM read-only"])
+                with self.assertRaises(SnapshotRejected):
+                    source_check(path, now=now + dt.timedelta(seconds=289), include_presence=True)

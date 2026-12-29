@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
-import {commanderProjects,commanderDevices,parseBrcObservation,
+import {commanderProjects,commanderDevices,commanderPresence,parseBrcObservation,
  projectExpectedOrigin,projectSandboxRoot,parseBrcSourceCheck} from "./commander-model.js";
 
-const cases=JSON.parse(execFileSync("python3",[
- fileURLToPath(new URL("../../../tests/commander_cases.py",import.meta.url))
+const fixtures=(...args)=>JSON.parse(execFileSync("python3",["-B",
+ fileURLToPath(new URL("../../../tests/commander_cases.py",import.meta.url)),...args
 ],{encoding:"utf8"}));
+const cases=fixtures();
 for(const [name,value,age,accepted] of cases){
  test(`shared schema ${value.schema}: ${name}`,()=>{
   const now=Date.parse(value.observed_at)+age*1000;
@@ -182,4 +183,42 @@ test("fork source check refuses presence that expired in transit",()=>{
  assert.equal(parseBrcSourceCheck(staleHeartbeat,now),null);
  const staleSnapshot=clone(checked);staleSnapshot.snapshot_age_seconds=291;
  assert.equal(parseBrcSourceCheck(staleSnapshot,now),null);
+});
+
+const reports=fixtures("--reports");
+for(const [name,snapshot,revision,state,check] of reports){
+ test("same server and client presence: "+name,()=>{
+  const now=Date.parse(check.checked_at);
+  const model=commanderPresence(snapshot,revision,now);
+  assert.equal(model.presence.state,state);
+  assert.deepEqual(model.presence,check.presence);
+  assert.deepEqual(parseBrcSourceCheck(check,now),check);
+  assert.equal(model.primary.scope,snapshot.schema===1?"sandbox":"registry");
+  assert.equal(model.primary.online,name==="sandbox"?2:3);
+  assert.equal(model.devices.filter(d=>d.expected==="online"&&d.status==="online").length,
+    model.presence.required_online);
+  for(const loss of model.presence.lost){
+   const profile=model.devices.find(d=>d.name===loss.name);
+   assert.equal(profile.signalAge,loss.last_seen_age_seconds);
+   assert.equal(profile.expected,"online");
+  }
+  assert.equal(commanderPresence(snapshot,revision,now+289000),null);
+  assert.equal(parseBrcSourceCheck(check,now+289000),null);
+ });
+}
+test("a forged plan, unsupported report field or contradictory success is rejected",()=>{
+ const [,packet,revision,,summary]=reports.find(([name])=>name==="substitution");
+ for(const mutation of [
+  p=>p.state="ok",p=>p.plan="invented",p=>p.required_online++,p=>p.online++,
+  p=>p.lost[0].device_id="secret",p=>p.lost[0].name=p.unexpected[0],
+  p=>p.lost[0].last_seen_age_seconds=-1,p=>p.missing.push("unknown"),
+  p=>p.unexpected.push(p.unexpected[0]),p=>p.required=0
+ ]){
+  const check=clone(summary);
+  mutation(check.presence);
+  assert.equal(parseBrcSourceCheck(check,Date.parse(check.checked_at)),null);
+ }
+ const now=Date.parse(summary.checked_at);
+ assert.equal(commanderPresence({...packet,plan:revision},revision,now),null);
+ assert.equal(commanderPresence(packet,null,now).presence.state,"unknown");
 });

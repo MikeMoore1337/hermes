@@ -70,5 +70,53 @@ def examples():
         yield "registry-only project", value, 0, schema == 2
 
 
+def diagnostics():
+    # The plan is selected by the owner service, never by counting profiles.
+    revision = "h297-2026-12-28"
+    yield "planned", observation(), revision, "ok"
+    for plan in (None, "unconfirmed"):
+        yield f"unknown {plan}", observation(), plan, "unknown"
+    yield "legacy", observation(projects=4, profiles=10), revision, "unknown"
+    yield "registry", observation(schema=2), revision, "unknown"
+    yield "incomplete", observation(profiles=10), revision, "incomplete"
+    value = observation()
+    value["personal_devices"].pop()
+    yield "missing required", value, revision, "incomplete"
+    value = observation()
+    value["native_devices"][-1].update(status="online")
+    yield "unexpected connection", value, revision, "deviation"
+    for name in ("lost", "substitution", "no timestamp", "stale heartbeat"):
+        value = observation()
+        value["personal_devices"][-1].update(
+            status="stale" if name == "stale heartbeat" else "offline",
+            last_seen_age_seconds={"no timestamp": 86400, "stale heartbeat": 310}.get(name, 125))
+        if name == "substitution":
+            value["native_devices"][-1].update(status="online")
+        yield name, value, revision, "loss"
+    value = observation()
+    value["devices"][1].update(status="paused", last_seen_age_seconds=20)
+    value["status"] = "partial"
+    yield "sandbox", value, revision, "loss"
+
+
 if __name__ == "__main__":
-    print(json.dumps(list(examples())))
+    import sys
+    if "--reports" in sys.argv:
+        import datetime as dt
+        from pathlib import Path
+        import tempfile
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from control_center.brc_source_check import source_check
+
+        reports = []
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.json"
+            for name, value, revision, expected in diagnostics():
+                path.write_text(json.dumps(value), encoding="utf-8")
+                now = dt.datetime.fromisoformat(value["observed_at"]) + dt.timedelta(seconds=12)
+                checked = source_check(path, now=now, include_presence=True, revision=revision)
+                reports.append([name, value, revision, expected, checked])
+        print(json.dumps(reports))
+    else:
+        print(json.dumps(list(examples())))

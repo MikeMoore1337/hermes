@@ -13,9 +13,24 @@
     {"repo": "ai-development-toolkit", "branch": "main", "id": "toolkit", "name": "AI Development Toolkit", "short": "Toolkit"},
     {"repo": "financial-horizon", "branch": "main", "id": "fh", "name": "Financial Horizon", "short": "FH"}
   ],
+  "plan": {"revision": "h297-2026-12-28", "schema": 1},
   "profiles": {
-    "sandbox": ["H15 Windows permanent sandbox", "H15 Hermes VPS sandbox", "H15 YFC VPS sandbox"],
-    "personal": ["H454 Windows personal Commander", "H454 Hermes VPS personal Commander", "H454 YFC VPS personal Commander"],
-    "native": ["H15 Windows native read-only", "H454 Windows native read-only", "H454 Hermes VPS native read-only", "H454 YFC VPS native read-only", "H454 Windows SCM read-only"]
+    "sandbox": [
+      {"name": "H15 Windows permanent sandbox", "expected": "online"},
+      {"name": "H15 Hermes VPS sandbox", "expected": "online"},
+      {"name": "H15 YFC VPS sandbox", "expected": "online"}
+    ],
+    "personal": [
+      {"name": "H454 Windows personal Commander", "expected": "online"},
+      {"name": "H454 Hermes VPS personal Commander", "expected": "online"},
+      {"name": "H454 YFC VPS personal Commander", "expected": "online"}
+    ],
+    "native": [
+      {"name": "H15 Windows native read-only", "expected": "paused"},
+      {"name": "H454 Windows native read-only", "expected": "online"},
+      {"name": "H454 Hermes VPS native read-only", "expected": "online"},
+      {"name": "H454 YFC VPS native read-only", "expected": "online"},
+      {"name": "H454 Windows SCM read-only", "expected": "offline"}
+    ]
   }
 }

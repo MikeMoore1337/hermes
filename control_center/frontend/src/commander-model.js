@@ -2,7 +2,7 @@ import catalog from "../../commander_catalog.json" with {type:"json"};
 
 const {fixed,registry}=catalog.schemas;
 const fresh=catalog.fresh_seconds, skew=catalog.clock_skew_seconds;
-export const commanderDevices=Object.freeze(catalog.profiles.sandbox);
+export const commanderDevices=Object.freeze(catalog.profiles.sandbox.map(row=>row.name));
 // Explorer presentation is independent of the schema 1 wire order.
 // Labels are not filesystem mounts, permissions or evidence of Git state.
 const explorerOrder=["toolkit","hermes","brain","yfc","fh"];
@@ -28,8 +28,8 @@ const projectByRepo=new Map(commanderProjects.map(p=>[p.repo,p]));
 const label=/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$/;
 const projectName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const branchName=/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
-const personalNames=new Set(catalog.profiles.personal);
-const nativeNames=new Set(catalog.profiles.native);
+const personalNames=new Set(catalog.profiles.personal.map(row=>row.name));
+const nativeNames=new Set(catalog.profiles.native.map(row=>row.name));
 const personalFields=["name","status","last_seen_age_seconds","agent_version","worker_settings_observed_at_ms",
  "settings","operations"];
 const observationFields=["schema","source","observed_at","status","execution_verified","native_host_access",
@@ -168,11 +168,83 @@ export function parseBrcObservation(value,now=Date.now()){
  return value;
 }
 
+export const planHeader="X-Hermes-BRC-Plan";
+export const reportHeader="X-Hermes-BRC-Report";
+const expectations=new Map(Object.values(catalog.profiles).flat().map(p=>[p.name,p.expected]));
+const required=[...expectations.values()].filter(state=>state==="online").length;
+
+function conclusion(plan,missing,lost,unexpected){
+ if(!plan)return "unknown";
+ if(missing.length)return "incomplete";
+ if(lost.length)return "loss";
+ return unexpected.length?"deviation":"ok";
+}
+
+// A single, time-bound view for summary, deviations and profile rows. Never
+// select a plan from the observed names/count or from a device-supplied field.
+export function commanderPresence(value,revision,now=Date.now()){
+ const snapshot=parseBrcObservation(value,now);
+ if(!snapshot)return null;
+ const plan=revision===catalog.plan.revision&&snapshot.schema===catalog.plan.schema&&
+   snapshot.workspaces.length===catalog.projects.length?revision:null;
+ const age=Math.floor(Math.max(0,now-Date.parse(snapshot.observed_at))/1000);
+ const devices=[...snapshot.devices,...(snapshot.personal_devices??[]),...(snapshot.native_devices??[])]
+  .map(device=>({...device,expected:plan?expectations.get(device.name):null,
+   signalAge:device.last_seen_age_seconds===86400?null:device.last_seen_age_seconds+age}));
+ const byName=new Map(devices.map(d=>[d.name,d]));
+ const lost=[],missing=[],unexpected=[];
+ let requiredOnline=0,planned=0;
+ if(plan)for(const [name,expected] of expectations){
+  const device=byName.get(name);
+  if(!device)missing.push(name);
+  else if(expected==="online"){
+   if(device.status==="online")requiredOnline++;
+   else lost.push({name,last_seen_age_seconds:device.signalAge});
+  }else if(device.status===expected)planned++;
+  else unexpected.push(name);
+ }
+ const online=rows=>rows.filter(d=>d.status==="online").length;
+ return {snapshot,devices,primary:{online:online(snapshot.devices),total:snapshot.devices.length,
+   scope:snapshot.schema===fixed.version?"sandbox":"registry"},
+  presence:{plan,state:conclusion(plan,missing,lost,unexpected),online:online(devices),total:devices.length,
+   required_online:requiredOnline,required:plan?required:0,planned,lost,missing,unexpected}};
+}
+
+function validPresence(p,check){
+ if(!exact(p,["plan","state","online","total","required_online","required","planned","lost","missing","unexpected"])||
+    !Array.isArray(p.lost)||!Array.isArray(p.missing)||!Array.isArray(p.unexpected)||
+    p.state!==conclusion(p.plan,p.missing,p.lost,p.unexpected)||
+    !integer(p.total,check.devices.length,registry.limit+personalNames.size+nativeNames.size)||
+    !integer(p.online,0,p.total))return false;
+ const primaryOnline=check.devices.filter(d=>d.status==="online").length;
+ if(p.online<primaryOnline||p.total-p.online<check.devices.length-primaryOnline)return false;
+ if(p.plan===null)return p.required===0&&p.required_online===0&&p.planned===0&&
+   !p.missing.length&&!p.lost.length&&!p.unexpected.length;
+ if(p.plan!==catalog.plan.revision||check.schema!==catalog.plan.schema||p.required!==required||
+    !integer(p.required_online,0,required)||!integer(p.planned,0,expectations.size-required)||
+    p.total+p.missing.length!==expectations.size)return false;
+ const seen=new Set(),take=name=>{
+  if(!expectations.has(name)||seen.has(name))return false;
+  seen.add(name);
+  return true;
+ };
+ if(p.missing.some(name=>!take(name)||commanderDevices.includes(name))||
+    p.unexpected.some(name=>!take(name)||expectations.get(name)==="online")||
+    p.lost.some(d=>!exact(d,["name","last_seen_age_seconds"])||!take(d.name)||expectations.get(d.name)!=="online"||
+     (d.last_seen_age_seconds!==null&&!integer(d.last_seen_age_seconds,0,86399+check.snapshot_age_seconds))))return false;
+ const absent=p.missing.filter(name=>expectations.get(name)==="online").length;
+ return p.required_online+absent+p.lost.length===required&&
+  p.required_online+p.lost.length+p.planned+p.unexpected.length===p.total&&
+  p.online>=p.required_online&&p.online<=p.required_online+p.unexpected.length&&
+  check.devices.every(d=>(d.status!=="online")===p.lost.some(l=>l.name===d.name));
+}
+
 // The explicit source-check revalidates only the existing sanitized snapshot;
 // relay, tools, Git, OAuth and original Windows access remain unprobed.
 export function parseBrcSourceCheck(value,now=Date.now()){
+ const report=value!=null&&Object.hasOwn(value,"presence");
  if(!Number.isFinite(now)||!exact(value,["schema","source","check","checked_at","snapshot_age_seconds",
-     "status","devices","verification"])||![fixed.version,registry.version].includes(value.schema)||
+     "status","devices","verification",...(report?["presence"]:[])])||![fixed.version,registry.version].includes(value.schema)||
     value.source!=="hermes_brc_validated_snapshot"||
     value.check!=="snapshot_validity_only"||
     !["online","partial","unavailable"].includes(value.status)||
@@ -180,7 +252,8 @@ export function parseBrcSourceCheck(value,now=Date.now()){
     value.snapshot_age_seconds<0||value.snapshot_age_seconds>fresh||
     typeof value.checked_at!=="string")return null;
  const stamp=Date.parse(value.checked_at);
- if(!Number.isFinite(stamp)||Math.abs(now-stamp)>60000)return null;
+ if(!Number.isFinite(stamp)||Math.abs(now-stamp)>skew*1000)return null;
+ if(report&&(!Array.isArray(value.devices)||value.devices.some(d=>!exact(d,deviceFields))||!validPresence(value.presence,value)))return null;
  if(!exact(value.verification,["snapshot","relay","oauth","tools","git","onboarding","native_host"])||
     value.verification.snapshot!=="valid"||
     !["relay","oauth","tools","git"].every(key=>value.verification[key]==="not_probed")||
