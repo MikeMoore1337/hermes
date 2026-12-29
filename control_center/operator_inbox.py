@@ -85,6 +85,12 @@ _GITHUB_CANDIDATES = {
 }
 
 
+_OBSERVE_CHANNELS = {
+    "issues": "задачи", "issue_comment": "комментарии", "workflow_run": "наблюдение за CI",
+    "pull_request_target": "PR (прежний канал)", "pull_request": "PR",
+}
+
+
 def _add_github_observations(overview, now, coverage, events):
     source = "github_observe"
     if not isinstance(overview, dict):
@@ -115,6 +121,23 @@ def _add_github_observations(overview, now, coverage, events):
     coverage[source]["details"] = (
         "Только последние 12 запусков GitHub Actions; не полный журнал"
     )
+    if "observer_failures" not in value:
+        coverage[source]["details"] += ". В старом снимке нет данных об отказах наблюдателя"
+    elif not value["inspected_count"]:
+        coverage[source]["details"] = "Окно наблюдений пусто. Работа каналов не подтверждена"
+    for channel, counts in sorted(value.get("observer_failures", {}).items()):
+        label = _OBSERVE_CHANNELS[channel]
+        total = sum(counts.values())
+        reasons = ", ".join(f"{key} × {count}" for key, count in sorted(counts.items()))
+        coverage[source]["details"] += f". Отказы ({label}) — {total}"
+        events.append({
+            **_event(source, f"observer:{channel}", category="needs_review", severity="warning",
+                     status="needs_review", observed=captured,
+                     hint="Проверить запуски GitHub Observe и доступность канала.",
+                     evidence=None),
+            "title": f"Сбой наблюдателя GitHub · {label}",
+            "detail": f"Неудачных наблюдений в окне — {total} ({reasons}).",
+        })
     for record in value["events"]:
         candidate = record["candidate"]
         label, subject_label, route = _GITHUB_CANDIDATES[candidate]
