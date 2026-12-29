@@ -1,17 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {commanderProjects,commanderDevices,parseBrcObservation,
+import {execFileSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {commanderProjects,commanderDevices,commanderPresence,parseBrcObservation,
  projectExpectedOrigin,projectSandboxRoot,parseBrcSourceCheck} from "./commander-model.js";
 
-const clean=()=>({
- schema:1,source:"hermes_brc_mcp",status:"online",
- observed_at:new Date().toISOString(),execution_verified:false,
- native_host_access:false,onboarding_enabled:false,
- devices:commanderDevices.map(name=>({name,status:"online",
-    last_seen_age_seconds:2,command_execution:"not_verified"})),
- workspaces:commanderProjects.map(p=>({name:p.repo,root:projectSandboxRoot(p),
-    branch:p.branch,git_verified:false,state:"reachable_not_git_verified"}))
-});
+const fixtures=(...args)=>JSON.parse(execFileSync("python3",["-B",
+ fileURLToPath(new URL("../../../tests/commander_cases.py",import.meta.url)),...args
+],{encoding:"utf8"}));
+const cases=fixtures();
+for(const [name,value,age,accepted] of cases){
+ test(`shared schema ${value.schema}: ${name}`,()=>{
+  const now=Date.parse(value.observed_at)+age*1000;
+  assert.deepEqual(parseBrcObservation(value,now),accepted?value:null);
+ });
+}
+const clean=()=>{
+ const packet=structuredClone(cases.find(([name,v])=>v.schema===1&&name==="5 projects, 11 profiles")[1]);
+ delete packet.personal_devices;
+ delete packet.native_devices;
+ packet.observed_at=new Date().toISOString();
+ return packet;
+};
 const clone=obj=>structuredClone(obj);
 test("approved explorer resolves five exact project contracts",()=>{
  assert.equal(commanderProjects.length,5);
@@ -173,4 +183,56 @@ test("fork source check refuses presence that expired in transit",()=>{
  assert.equal(parseBrcSourceCheck(staleHeartbeat,now),null);
  const staleSnapshot=clone(checked);staleSnapshot.snapshot_age_seconds=291;
  assert.equal(parseBrcSourceCheck(staleSnapshot,now),null);
+});
+
+const reports=fixtures("--reports");
+for(const [name,snapshot,revision,state,check] of reports){
+ test("same server and client presence: "+name,()=>{
+  const now=Date.parse(check.checked_at);
+  const model=commanderPresence(snapshot,revision,now);
+  assert.equal(model.presence.state,state);
+  assert.deepEqual(model.presence,check.presence);
+  assert.deepEqual(parseBrcSourceCheck(check,now),check);
+  assert.equal(model.primary.scope,snapshot.schema===1?"sandbox":"registry");
+  assert.equal(model.primary.online,name==="sandbox"?2:3);
+  assert.equal(model.devices.filter(d=>d.expected==="online"&&d.status==="online").length,
+    model.presence.required_online);
+  for(const loss of model.presence.lost){
+   const profile=model.devices.find(d=>d.name===loss.name);
+   assert.equal(profile.signalAge,loss.last_seen_age_seconds);
+   assert.equal(profile.expected,"online");
+  }
+  if(name.startsWith("expires")){
+   assert.equal(commanderPresence(snapshot,revision,now+1),null);
+   assert.equal(parseBrcSourceCheck(check,now+1),null);
+  }
+  assert.equal(commanderPresence(snapshot,revision,now+289000),null);
+  assert.equal(parseBrcSourceCheck(check,now+289000),null);
+ });
+}
+test("only extended reports carry a well-formed snapshot tag",()=>{
+ const check=reports[0][4],now=Date.parse(check.checked_at);
+ assert.match(check.snapshot_tag,/^[0-9a-f]{64}$/);
+ for(const tag of [undefined,null,check.snapshot_tag.slice(1),"z".repeat(64)]){
+  assert.equal(parseBrcSourceCheck({...check,snapshot_tag:tag},now),null);
+ }
+ const {presence,snapshot_tag,...legacy}=check;
+ assert.deepEqual(parseBrcSourceCheck(legacy,now),legacy);
+ assert.equal(parseBrcSourceCheck({...legacy,snapshot_tag},now),null);
+});
+test("a forged plan, unsupported report field or contradictory success is rejected",()=>{
+ const [,packet,revision,,summary]=reports.find(([name])=>name==="substitution");
+ for(const mutation of [
+  p=>p.state="ok",p=>p.valid_for_ms=300001,p=>p.plan="invented",p=>p.required_online++,p=>p.online++,
+  p=>p.lost[0].device_id="secret",p=>p.lost[0].name=p.unexpected[0],
+  p=>p.lost[0].last_seen_age_seconds=-1,p=>p.missing.push("unknown"),
+  p=>p.unexpected.push(p.unexpected[0]),p=>p.required=0
+ ]){
+  const check=clone(summary);
+  mutation(check.presence);
+  assert.equal(parseBrcSourceCheck(check,Date.parse(check.checked_at)),null);
+ }
+ const now=Date.parse(summary.checked_at);
+ assert.equal(commanderPresence({...packet,plan:revision},revision,now),null);
+ assert.equal(commanderPresence(packet,null,now).presence.state,"unknown");
 });

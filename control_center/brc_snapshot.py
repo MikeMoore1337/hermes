@@ -12,23 +12,15 @@ from pathlib import Path
 import re
 import stat
 
-SCHEMA = 1
-SOURCE = "hermes_brc_mcp"
-STALE_AFTER_MS = 300_000
-CLOCK_SKEW_MS = 60_000
-DEVICES = (
-    "H15 Windows permanent sandbox",
-    "H15 Hermes VPS sandbox",
-    "H15 YFC VPS sandbox",
-)
-PROJECTS = {
-    "hermes": "main",
-    "your-fitness-coach": "master",
-    "second-brain": "main",
-    "ai-development-toolkit": "main",
-    "financial-horizon": "main",
-}
-LEGACY_PROJECT_COUNT = len(PROJECTS) - 1  # Previous exact catalog during coordinated rollout.
+CATALOG = json.loads(Path(__file__).with_name("commander_catalog.json").read_text(encoding="utf-8"))
+FIXED, REGISTRY = CATALOG["schemas"]["fixed"], CATALOG["schemas"]["registry"]
+SCHEMA, SOURCE = FIXED["version"], FIXED["source"]
+FRESH_SECONDS = CATALOG["fresh_seconds"]
+STALE_AFTER_MS = FRESH_SECONDS * 1000
+CLOCK_SKEW_MS = CATALOG["clock_skew_seconds"] * 1000
+DEVICES = tuple(row["name"] for row in CATALOG["profiles"]["sandbox"])
+PROJECTS = {project["repo"]: project["branch"] for project in CATALOG["projects"]}
+LEGACY_PROJECT_COUNT = FIXED["legacy_projects"]
 WINDOWS = DEVICES[0]
 # A separately owner-approved, currently disabled original Windows reader is
 # registered alongside the three permanent sandboxes. It is NOT a fourth
@@ -39,11 +31,8 @@ DEVICE_ID = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$")
 PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
-PERSONAL_NAMES = frozenset(("H454 Windows personal Commander", "H454 Hermes VPS personal Commander",
-                            "H454 YFC VPS personal Commander"))
-NATIVE_NAMES = frozenset((NATIVE_READER_NAME, "H454 Windows native read-only",
-                          "H454 Hermes VPS native read-only", "H454 YFC VPS native read-only",
-                          "H454 Windows SCM read-only"))
+PERSONAL_NAMES = frozenset(row["name"] for row in CATALOG["profiles"]["personal"])
+NATIVE_NAMES = frozenset(row["name"] for row in CATALOG["profiles"]["native"])
 VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[a-zA-Z0-9.]{1,24})?")
 TOOL = re.compile(r"[a-z][a-z0-9_]{0,63}")
 SETTING_BOUNDS = {
@@ -91,7 +80,7 @@ def _validate_personal_settings(device: dict, observed_ms: int) -> None:
         keys.add(key)
     stamp = device["worker_settings_observed_at_ms"]
     if keys - {RELAY_SETTING}:
-        if not _integer(stamp, observed_ms - 300_000, observed_ms):
+        if not _integer(stamp, observed_ms - STALE_AFTER_MS, observed_ms):
             _reject("invalid_snapshot_personal_settings")
     elif stamp is not None:
         _reject("invalid_snapshot_personal_settings")
@@ -109,7 +98,7 @@ def _validate_personal_devices(records: object, observed_ms: int, age_seconds: f
         version, age = device["agent_version"], device["last_seen_age_seconds"]
         if (not isinstance(name, str) or name not in PERSONAL_NAMES or name in names
             or status not in ("online", "offline", "paused", "stale") or not _integer(age, 0, 86400)
-            or (status == "online" and age + age_seconds > 300)
+            or (status == "online" and age + age_seconds > FRESH_SECONDS)
             or (version is not None and (status != "online" or not isinstance(version, str) or not VERSION.fullmatch(version)))
             or (status != "online" and device["settings"] != [])):
             _reject("invalid_snapshot_personal_device")
@@ -138,7 +127,7 @@ def _validate_native_devices(records: object, age_seconds: float) -> set[str]:
             or type(device["name"]) is not str or device["name"] not in NATIVE_NAMES or device["name"] in names
             or device["status"] not in ("online", "offline", "paused", "stale")
             or not _integer(device["last_seen_age_seconds"], 0, 86400)
-            or (device["status"] == "online" and device["last_seen_age_seconds"] + age_seconds > 300)
+            or (device["status"] == "online" and device["last_seen_age_seconds"] + age_seconds > FRESH_SECONDS)
             or device["configured_access"] != "read_only"):
             _reject("invalid_snapshot_native_device")
         names.add(device["name"])
@@ -147,18 +136,18 @@ def _validate_native_devices(records: object, age_seconds: float) -> set[str]:
 
 def _validate_fork_snapshot(value: dict, age_seconds: float) -> dict:
     records, projects = value["devices"], value["workspaces"]
-    if not isinstance(records, list) or len(records) > 64:
+    if not isinstance(records, list) or len(records) > REGISTRY["limit"]:
         _reject("invalid_snapshot_devices")
     devices = {}
     for device in records:
         if (not isinstance(device, dict)
             or set(device) != {"name", "status", "last_seen_age_seconds", "command_execution"}
             or not isinstance(device["name"], str) or not LABEL.fullmatch(device["name"])
-            or device["name"] in devices
+            or device["name"] in devices or device["name"] in PERSONAL_NAMES | NATIVE_NAMES
             or device["status"] not in ("online", "offline", "paused", "stale")
             or type(device["last_seen_age_seconds"]) is not int
             or not 0 <= device["last_seen_age_seconds"] <= 86400
-            or (device["status"] == "online" and device["last_seen_age_seconds"] + age_seconds > 300)
+            or (device["status"] == "online" and device["last_seen_age_seconds"] + age_seconds > FRESH_SECONDS)
             or device["command_execution"] != "not_verified"):
             _reject("invalid_snapshot_device")
         devices[device["name"]] = device["status"]
@@ -166,7 +155,7 @@ def _validate_fork_snapshot(value: dict, age_seconds: float) -> dict:
     status = "online" if online and online == len(devices) else "partial" if online else "unavailable"
     if value["status"] != status:
         _reject("snapshot_inconsistent_status")
-    if not isinstance(projects, list) or len(projects) > 64:
+    if not isinstance(projects, list) or len(projects) > REGISTRY["limit"]:
         _reject("invalid_snapshot_workspaces")
     names, roots = set(), set()
     for entry in projects:
@@ -234,14 +223,15 @@ def normalize(devices: object, catalog: object, *, now_ms: int) -> dict:
                   "offline" if not row["online"] else
                   "stale" if age > STALE_AFTER_MS else "online")
         output.append({"name": name, "status": status,
-                       "last_seen_age_seconds": age // 1000,
+                       "last_seen_age_seconds": min(86400, age // 1000),
                        "command_execution": "not_verified"})
     if len(output) != len(DEVICES):
         _reject("invalid_device_count")
     output.sort(key=lambda row: DEVICES.index(row["name"]))
     windows_online = output[0]["status"] == "online"
 
-    if not isinstance(catalog, dict) or catalog.get("schema") != 1 or catalog.get("status") != "catalog":
+    if (not isinstance(catalog, dict) or type(catalog.get("schema")) is not int
+            or catalog["schema"] != SCHEMA or catalog.get("status") != "catalog"):
         _reject("invalid_workspace_catalog")
     entries = catalog.get("workspaces")
     if not isinstance(entries, list) or len(entries) not in (LEGACY_PROJECT_COUNT, len(PROJECTS)):
@@ -251,7 +241,7 @@ def normalize(devices: object, catalog: object, *, now_ms: int) -> dict:
         if not isinstance(entry, dict):
             _reject("invalid_workspace")
         name = entry.get("name")
-        if name not in PROJECTS or name in seen_projects:
+        if not isinstance(name, str) or name not in PROJECTS or name in seen_projects:
             _reject("unexpected_workspace")
         seen_projects.add(name)
         expected_origin = f"https://github.com/MikeMoore1337/{name}.git"
@@ -322,10 +312,10 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
         fields.add("native_devices")
     if (not isinstance(value, dict) or set(value) != fields
         or type(value["schema"]) is not int
-        or (value["schema"], value["source"]) not in ((SCHEMA, SOURCE), (2, "hermes_brc_fork"))
+        or (value["schema"], value["source"]) not in ((SCHEMA, SOURCE), (REGISTRY["version"], REGISTRY["source"]))
         or value["execution_verified"] is not False or value["onboarding_enabled"] is not False
-        or value["native_host_access"] != (False if value["schema"] == 1 else "not_verified")
-        or (value["schema"] == 1 and value["native_host_access"] is not False)):
+        or value["native_host_access"] != (False if value["schema"] == SCHEMA else "not_verified")
+        or (value["schema"] == SCHEMA and value["native_host_access"] is not False)):
         _reject("invalid_snapshot_schema")
     time_text = value["observed_at"]
     if not isinstance(time_text, str) or not 19 <= len(time_text) <= 35:
@@ -348,7 +338,7 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
                 isinstance(device, dict) and isinstance(device.get("name"), str)
                 and device["name"] in native_names for device in value["devices"]):
             _reject("invalid_snapshot_native_projection")
-    if value["schema"] == 2:
+    if value["schema"] == REGISTRY["version"]:
         return _validate_fork_snapshot(value, max(0, delta))
     records = value["devices"]
     if not isinstance(records, list) or len(records) != len(DEVICES):
@@ -360,7 +350,7 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
             or d["status"] not in ("online", "offline", "paused", "stale")
             or type(d["last_seen_age_seconds"]) is not int
             or not 0 <= d["last_seen_age_seconds"] <= 86400
-            or (d["status"] == "online" and d["last_seen_age_seconds"] + max(0, delta) > 300)
+            or (d["status"] == "online" and d["last_seen_age_seconds"] + max(0, delta) > FRESH_SECONDS)
             or d["command_execution"] != "not_verified"):
             _reject("invalid_snapshot_device")
     online = sum(d["status"] == "online" for d in records)
@@ -368,6 +358,7 @@ def read_snapshot(path: Path = DEFAULT_OUTPUT, *, now: dt.datetime | None = None
     if value["status"] != aggregate:
         _reject("snapshot_inconsistent_status")
     projects = value["workspaces"]
+    # Schema 1 is canonical on the wire, even though normalize() sorts raw input.
     if not isinstance(projects, list) or len(projects) not in (LEGACY_PROJECT_COUNT, len(PROJECTS)):
         _reject("invalid_snapshot_workspaces")
     ready = records[0]["status"] == "online"

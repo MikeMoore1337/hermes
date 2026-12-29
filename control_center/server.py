@@ -40,7 +40,10 @@ from control_center.desktop_commander import (DEFAULT_OUTPUT as DC_OUTPUT,
 from control_center.desktop_commander_history import read as read_desktop_history, HistoryError
 from control_center.brc_snapshot import (DEFAULT_OUTPUT as BRC_OUTPUT,
     read_snapshot as read_brc_snapshot, SnapshotRejected as BrcSnapshotRejected)
-from control_center.brc_source_check import source_check as check_brc_source
+from control_center.brc_source_check import (
+    CONFIRMED_PLAN, PLAN_HEADER, REPORT_HEADER, SNAPSHOT_HEADER, plan_for, snapshot_tag,
+    source_check as check_brc_source,
+)
 from control_center.credentials import load_runtime_credentials
 from control_center.yfc_editorial import (
     EditorialTransportError, get_draft as get_yfc_draft,
@@ -426,7 +429,9 @@ def make_handler(snapshot_path: Path = DEFAULT_OUTPUT, *,
                     return self.respond(401, "application/json",
                                         b'{"error":"authentication_required"}')
                 try:
-                    data = check_brc_source(brc_snapshot_path)
+                    data = check_brc_source(
+                        brc_snapshot_path, include_presence=self.headers.get(REPORT_HEADER) == "1"
+                    )
                 except BrcSnapshotRejected:
                     return self.respond(503, "application/json",
                                         b'{"error":"hermes_brc_snapshot_unavailable"}')
@@ -443,8 +448,13 @@ def make_handler(snapshot_path: Path = DEFAULT_OUTPUT, *,
                 except BrcSnapshotRejected:
                     return self.respond(503, "application/json",
                                         b'{"error":"hermes_brc_snapshot_unavailable"}')
+                # Keep the strict v1/v2 snapshot bodies unchanged for existing clients.
+                plan = plan_for(data, CONFIRMED_PLAN)
+                headers = [(SNAPSHOT_HEADER, snapshot_tag(data))]
+                if plan:
+                    headers.append((PLAN_HEADER, plan))
                 return self.respond(200, "application/json; charset=utf-8",
-                                    json.dumps(data, separators=(",", ":")).encode())
+                                    json.dumps(data, separators=(",", ":")).encode(), headers)
             if path in ("/api/providers/desktop-commander",
                         "/control-center/api/providers/desktop-commander"):
                 if config.mode == "github" and not oauth.authenticated(
