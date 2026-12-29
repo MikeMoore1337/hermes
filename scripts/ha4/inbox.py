@@ -1,70 +1,69 @@
-"""Consume the existing owner Inbox. No monitor, log reader or HA-4 status calculation."""
+"""Read the trusted #1134 server projection only. Never recalculate health from events."""
 
 from datetime import datetime
 
-from control_center.operator_inbox import assemble
+LABELS = {"systemd": "Службы", "h01": "H-01", "ops": "Ops Watch", "github": "GitHub Observe",
+          "commander": "Commander", "release": "Выпуск и откат", "disk": "Диск"}
+UNKNOWN = "нет данных"
+UNAVAILABLE = "Operator Inbox недоступен. Срабатывание, результат и восстановление неизвестны. Проверьте источник."
 
 
 def age(at, now):
+    if at is None:
+        return "время и давность неизвестны"
     stamp = datetime.fromisoformat(at)
-    if stamp.utcoffset() != now.utcoffset() or stamp > now:
+    if stamp.utcoffset() != now.utcoffset():
         raise ValueError("unverified_time")
-    return f"{stamp.isoformat()} ({int((now - stamp).total_seconds())} с назад)"
+    seconds = (now - stamp).total_seconds()
+    relative = f"{int(seconds)} с назад" if seconds >= 0 else "будущее время"
+    return f"{stamp.isoformat()} ({relative})"
 
 
-def inbox(overview, now):
-    """Project only fixed producer labels. Never serialize the overview or event envelope."""
-    panel = assemble(overview, None, now=now)
-    source = panel["sources"]["systemd"]
-    observed = age(overview["generated_at"], now) if overview else "время и давность неизвестны"
-    lines = [f'Operator Inbox · systemd · {observed} · {source["status"]} · '
-             f'{source["details"]} · охват {panel["completeness"]}']
-    for event in panel["events"]:
-        if event["source"] == "systemd":
-            lines.append(f'{event["title"]} — {event["status"]} · {event["detail"]} · '
-                         f'{event["action_hint"]}')
-    lines.append("Сверьте последний полезный цикл. Пустая выборка не подтверждает исправность.")
-    return lines
+def count(value):
+    if value is None:
+        return UNKNOWN
+    if type(value) is not int or value < 0:
+        raise ValueError("count")
+    return str(value)
 
 
-# No #1134 wire format exists in the base revision. Only reviewed lab statements
-# may supplement the current panel. Never accept arbitrary prose from a source.
-FIXTURE = {
-    "timer": {
-        "tick": "таймер сработал · проверить результат",
-        "unknown": "срабатывание неизвестно · проверить связь",
-    },
-    "result": {
-        "useful": "полезный результат подтверждён · наблюдать",
-        "absent": "полезный результат не подтверждён · проверить последний цикл",
-        "unknown": "результат неизвестен · восстановить наблюдение",
-        "stale": "результат просрочен · запросить свежие сведения",
-    },
-    "incident": {
-        "clear": "активных инцидентов в окне нет · наблюдать",
-        "active": "активный инцидент, нет полезного результата · проверить H-01",
-        "recovered": "восстановление подтверждено повторной проверкой · наблюдать",
-        "unknown": "нет связи, восстановление не подтверждено · проверить канал",
-        "stale": "сведения об инцидентах просрочены · обновить снимок",
-    },
-}
-
-
-def read(overview, sample, now):
-    try:
-        lines = inbox(overview, now)
-    except (ValueError, TypeError, KeyError, AttributeError):
-        lines = ["Operator Inbox · нет проверенного снимка · проверить источник"]
-    if sample is None:
-        return "\n".join(lines + ["#1134 недоступна. Срабатывание, результат и восстановление неизвестны."])
-    lines.append("Тестовые сведения, без контракта #1134")
-    for key, label in (("timer", "H-01"), ("result", "H-01"), ("incident", "Ops Watch")):
-        try:
-            code, at = sample[key]
-            time = age(at, now) if at else "время и давность неизвестны"
-            if code != "unknown" and not at:
-                raise ValueError("missing_time")
-            lines.append(f"{label} · {time} · {code} · {FIXTURE[key][code]}")
-        except (ValueError, TypeError, KeyError, AttributeError):
-            lines.append(f"{label} · {key} · нет данных · проверить источник")
+def read(report, now):
+    """Input exclusively from read_owner_inbox after host authorization, never from tool arguments."""
+    if (not report or report.get("schema") != "hermes-diagnostics-v1"
+            or report["actions_enabled"] is not False or datetime.fromisoformat(report["checked_at"]) != now):
+        return UNAVAILABLE
+    sources = report["sources"]
+    coverage = report["coverage"]
+    lines = [f'Operator Inbox · {report["status"]} · {report["checked_at"]} · '
+             f'свежих источников {coverage["fresh"]}/{coverage["total"]}']
+    for issue in report["issues"]:
+        proof = "подтверждено" if issue["confirmed"] else "требуется проверка"
+        lines.append(f'{LABELS[issue["source"]]} · {issue["severity"]} · {age(issue["observed_at"], now)} · '
+                     f'{issue["freshness"]} · {proof} · {issue["reason"]} {issue["action"]}')
+    if report["truncated"]:
+        lines.append(f'Показана часть отклонений из {count(report["total"])}')
+    for key, label in LABELS.items():
+        row = sources.get(key)
+        if not row:
+            lines.append(f"{label} · нет данных · проверить источник")
+            continue
+        line = f'{label} · {row["status"]} · {row["freshness"]} · {age(row["observed_at"], now)}'
+        if key in ("h01", "ops"):
+            line += " · полные сведения" if row["complete"] else " · неполные сведения"
+        if key == "h01":
+            line += (f' · таймер за 24 ч {count(row["actual"])}/{count(row["expected"])}'
+                     f' · полезных циклов {count(row["useful"])}')
+            if row["last_useful_cycle"]:
+                line += " · последний " + age(row["last_useful_cycle"], now)
+        if key == "ops":
+            line += f' · активных {count(row["active"])} · восстановлений {count(row["resolved"])}'
+            for episode in row["episodes"]:
+                if episode["recovered_at"]:
+                    line += " · восстановление подтверждено " + age(episode["recovered_at"], now)
+            if row["episodes_truncated"]:
+                line += " · часть эпизодов скрыта"
+        if key == "github" and row.get("pr"):
+            line += f' · PR {row["pr"]}'
+        lines.append(line)
+    lines.append("Пустая выборка не подтверждает исправность. По остальным источникам продолжайте наблюдение.")
     return "\n".join(lines)

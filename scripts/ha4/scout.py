@@ -67,6 +67,7 @@ def search(view, args):
     # These four reviewed mappings come from the repository, never a model argument or daily title.
     known = {r["pmid"]: r for r in report_view.curated_reports()}
     paired = {r["doi"].casefold(): key for key, r in known.items()}
+    verified_dois = {}
     for curated, field, maximum in ((True, "curated_reports", 4), (False, "items", 6)):
         rows = view.get(field)
         if type(rows) is not list or len(rows) > maximum:
@@ -85,10 +86,20 @@ def search(view, args):
             except (KeyError, ValueError, TypeError):
                 gaps.add("неполные или недоверенные записи исключены")
                 continue
+            # MED and PMC identifiers are different namespaces. A checked DOI alone
+            # cannot reconcile two different PMIDs or disagreeing titles/dates.
+            checked = curated or row.get("crossref_doi_status") == "MATCHED_METADATA_ONLY"
+            if doi and checked and ident.startswith("PMC") and doi in verified_dois:
+                ident = verified_dois[doi]
             if (doi in paired and paired[doi] != ident
                     or ident in known and doi and known[ident]["doi"].casefold() != doi):
                 gaps.add("противоречие DOI и PMID, нужна сверка")
                 continue
+            if doi and checked:
+                if doi in verified_dois and verified_dois[doi] != ident:
+                    gaps.add("противоречие идентификаторов, нужна сверка")
+                    continue
+                verified_dois[doi] = ident
             if ident in found:
                 previous = found[ident]
                 if (previous["date"] != published or previous["title"].casefold() != title.casefold()
@@ -97,13 +108,14 @@ def search(view, args):
                     previous["conflict"] = True
                     continue
                 previous["origins"].add("PubMed" if curated else "Europe PMC")
+                previous["ids"].add(row.get("identifier", ident))
                 previous["hold"] |= row["status"] == "HOLD"
                 if doi and not previous["doi"]:
                     previous["doi"] = doi
                 continue
             found[ident] = dict(title=title, date=published, first=first, last=last, doi=doi,
                                 origins={"PubMed" if curated else "Europe PMC"}, curated=curated,
-                                conflict=False, hold=row["status"] == "HOLD")
+                                conflict=False, hold=row["status"] == "HOLD", ids={ident})
     lines = ["Research Scout · метаданные сохранённой выборки"]
     ids = []
     for ident, record in sorted(found.items(), key=lambda p: (p[1]["first"], p[0]), reverse=True):
@@ -117,7 +129,7 @@ def search(view, args):
             break
         ids.append(ident)
         origin = " + ".join(sorted(record["origins"]))
-        code = ("PMCID " if ident.startswith("PMC") else "PMID ") + ident
+        code = ", ".join(("PMCID " if i.startswith("PMC") else "PMID ") + i for i in sorted(record["ids"]))
         lines.append(f'{record["title"]} · {record["date"]} · {origin} · {code} · '
                      f'DOI {record["doi"] or "не указан"}')
         if record["hold"] or record["conflict"]:

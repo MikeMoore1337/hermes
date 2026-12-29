@@ -43,14 +43,16 @@ class Reader:
     def get(self, who, name):
         self.authorize(who, name)
         self.counts[name] += 1
-        return self.fetch(name)
+        result = self.fetch(name)
+        self.authorize(who, name)
+        return result
 
     def ops(self, who):
         try:
             data = self.get(who, OPS)
-            return inbox.read(data.get("overview"), data.get("fixture"), self.now)
-        except (OSError, ValueError, TypeError, AttributeError):
-            return inbox.read(None, None, self.now)
+            return inbox.read(data, self.now)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return inbox.UNAVAILABLE
 
     def read(self, who, name, args):
         self.authorize(who, name)

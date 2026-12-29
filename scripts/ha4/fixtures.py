@@ -3,38 +3,19 @@
 from datetime import UTC, datetime
 import hashlib
 
-from control_center.snapshot import UNITS
 from qa_advisor import (deppilot, engineering_feed, github_observe_feed as github, merge_control,
                         opensource_radar, release_guard)
 from research_scout import daily_digest, report_view
 
 from .quality import REPO
 
-NOW = datetime(2026, 12, 29, 12, tzinfo=UTC)
-AT = "2026-12-29T11:59:00Z"
-OLD = "2026-12-29T10:00:00Z"
+NOW = datetime(2026, 12, 29, tzinfo=UTC)
+AT = "2026-12-28T23:59:00Z"
+OLD = "2026-12-28T22:00:00Z"
 HEAD = "a" * 40
 PR = 17
 QUESTION = {"pr": PR, "sha": HEAD}
 TOPIC = {"query": "восстановление", "start": "2026-09-01", "end": "2026-10-31", "limit": 3}
-
-# Test statements only, independent of the existing Inbox. No inference from service health.
-STATES = {
-    "normal": ("active", AT, ["tick", AT], ["useful", AT], ["clear", AT]),
-    "incident": ("failed", AT, ["tick", AT], ["absent", AT], ["active", AT]),
-    "recovery": ("active", AT, ["tick", AT], ["useful", AT], ["recovered", AT]),
-    "missing": (None, None, ["unknown", None], ["unknown", None], ["unknown", None]),
-    "stale": ("active", OLD, ["tick", OLD], ["stale", OLD], ["stale", OLD]),
-    "partial": ("active", AT, ["tick", AT], ["useful", AT], ["unknown", None]),
-}
-
-
-def ops(case):
-    state, at, tick, result, incident = STATES[case]
-    services = [{"id": key, "unit": unit, "state": "inactive" if key == "agent" else
-                 state if key == "ops" else "active"} for key, _, unit, _ in UNITS]
-    overview = dict(schema=1, mode="read_only", services=services, generated_at=at) if state else None
-    return {"overview": overview, "fixture": {"timer": tick, "result": result, "incident": incident}}
 
 
 def research():
