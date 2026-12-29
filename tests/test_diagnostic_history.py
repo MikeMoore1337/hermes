@@ -1,0 +1,147 @@
+"""Real temporary SQLite and the H-01 wire format, without any agent invocation."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from control_center import diagnostic_history as diag
+from control_center.diagnostic_data import timestamp
+from ops_watch import incident_preview
+from scripts.h01_installed_parity_readonly import probe
+from tests.diagnostics_cases import NOW, stamp, ticks
+
+
+def journal(runs):
+    def runner(argv, **kwargs):
+        assert "_SYSTEMD_UNIT=hermes-h01-ops-agent.service" in argv and not kwargs.get("shell")
+        assert kwargs["timeout"] == 3 and "_UID=0" in argv
+        output = b"\n".join(json.dumps({"MESSAGE": json.dumps(row)}).encode() for row in runs)
+        return subprocess.CompletedProcess(argv, 0, output)
+    return diag.journal(NOW, runner)
+
+
+class HistoryTests(unittest.TestCase):
+    def test_calendar_slots_and_exact_lower_inclusive_upper_exclusive_window(self):
+        rows = ticks()
+        rows += [dict(observed_at=stamp(age), status="BLOCKED") for age in (0, 86401)]
+        result = diag.history({"journal": journal(rows)}, NOW)["h01"]
+        self.assertEqual((result["window_start"], result["window_end"]), (stamp(86400), stamp()))
+        self.assertEqual((result["expected"], result["actual"], result["no_event"]), (40, 40, 34))
+        self.assertEqual(result["skipped"], {"load_above_operating_limit": 6})
+        self.assertEqual((result["useful"], result["errors"], result["complete"]), (0, 0, True))
+        self.assertIsNone(result["last_useful_cycle"])
+
+    def test_empty_missing_stale_short_and_duplicated_are_not_full(self):
+        empty = journal([])
+        stale = dict(empty, observed_at=stamp(180))
+        for data, state, age in ((None, "unknown", "missing"), (empty, "empty", "fresh"),
+                                 (stale, "unknown", "stale")):
+            row = diag.history({"journal": data}, NOW)["h01"]
+            self.assertEqual((row["status"], row["freshness"], row["actual"], row["useful"]),
+                             (state, age, None, None))
+        for rows in (ticks()[1:], ticks()[1:] + ticks()[1:2], ticks() + [{"status": "secret"}]):
+            self.assertFalse(diag.history({"journal": journal(rows)}, NOW)["h01"]["complete"])
+        failed = dict(observed_at=stamp(120), status="BLOCKED", reason="DO_NOT_COPY")
+        partial = diag.history({"journal": journal([failed])}, NOW)["h01"]
+        self.assertEqual((partial["errors"], partial["actual"], partial["status"]), (1, 1, "error"))
+        self.assertNotIn("DO_NOT_COPY", json.dumps(partial))
+
+    def test_no_pass_without_reservation_and_opening(self):
+        candidate = dict(observed_at=stamp(1), status="PASS", event_id=1, result="PRIVATE")
+        data = journal([candidate])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        for proof in ({}, {"1": "pass"}):
+            result = diag.history({"journal": data, "reservations": proof}, NOW)["h01"]
+            self.assertEqual((result["useful"], result["unconfirmed"], result["complete"]), (0, 1, False))
+
+    def test_closed_vocabulary_stays_in_sync(self):
+        self.assertEqual(diag.TITLES, incident_preview.TITLES)
+        self.assertEqual(diag.CRITICAL, incident_preview.CRITICAL)
+
+
+class IncidentTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.db = self.root / "incidents.sqlite3"
+        self.state = self.root / "state.json"
+
+    def record(self, age, *codes):
+        from ops_watch.state_store import persist
+        rows = [dict(code=code, fingerprint="ops:" + code) for code in codes]
+        when = timestamp(stamp(age))
+        persist(self.root, rows, lambda: [], observed=when)
+        p = self.root / "findings.json"
+        p.write_text(json.dumps(rows))
+        p.chmod(0o600)
+        os.utime(p, (when.timestamp(), when.timestamp()))
+
+    def ack(self, age, expected):
+        from ops_watch.delivery_contract import claim_one, confirm_one
+        now = timestamp(stamp(age))
+        item = claim_one(self.root, now=now)
+        self.assertEqual(item["event_id"], expected)
+        confirm_one(self.root, event_id=expected, lease_token=item["lease_token"],
+                    telegram_message_id=987650 + expected, now=now)
+
+    def test_quiet_stale_and_unavailable(self):
+        self.assertRaises(OSError, diag.incidents, self.root, NOW)
+        self.assertFalse(self.db.exists())
+        for age, expected in ((901, None), (1, 0)):
+            self.record(age)
+            row = diag.history({"ops": diag.incidents(self.root, NOW)}, NOW)["ops"]
+            self.assertEqual(row["active"], expected)
+            self.assertEqual(row["complete"], expected == 0)
+
+    def test_two_openings_partial_recovery_ack_reopen_and_utc_rollover(self):
+        first, second = "drain_failures", "outbox_backlog"
+        self.record(420, first)
+        self.ack(400, 1)
+        self.record(350, first, second)
+        self.ack(345, 2)
+        self.record(300, first)
+        self.ack(290, 3)
+        runs = journal([dict(status="PASS", event_id=2, observed_at=stamp(330))])
+        for status, useful, outcome in (("RESERVED_NO_RETRY", 0, "reserved"),
+                                        ("agent_process_nonzero", 0, "failed"), ("PASS", 1, "pass")):
+            self.state.write_text(json.dumps(dict(utc_date="2026-12-28", calls=1, last_event_id=2,
+                                                  last_status=status)))
+            self.state.chmod(0o600)
+            before = self.db.read_bytes()
+            data = dict(journal=runs, ops=diag.incidents(self.root, NOW), reservations=diag.reservations(self.root))
+            result = diag.history(data, NOW)
+            self.assertEqual(result, diag.history(data, NOW))
+            self.assertEqual(before, self.db.read_bytes())
+            self.assertEqual((result["ops"]["active"], result["ops"]["resolved"]), (1, 1))
+            self.assertEqual(result["h01"]["useful"], useful)
+            resolved, active = result["ops"]["episodes"]
+            self.assertEqual((resolved["opening"], resolved["analysis"], resolved["acknowledged_at"],
+                              resolved["recovered_at"], resolved["recovery_ack_at"]),
+                             (2, outcome, stamp(345), stamp(300), stamp(290)))
+            self.assertIsNone(active["reserved"])
+            self.assertNotIn("98765", json.dumps(result))
+        self.assertEqual(result["h01"]["last_useful_cycle"], stamp(330))
+        marker = self.root / "missing"
+        reference = probe(self.root, marker, self.state)
+        self.assertEqual(reference["reservation_summary"]["last_status_kind"], "PASS_RECORDED")
+        self.assertEqual(reference["useful_incident_model_turn"], "NOT_VERIFIED")
+        self.record(220)
+        self.assertEqual(diag.history({"ops": diag.incidents(self.root, NOW)}, NOW)["ops"]["active"], 0)
+        self.record(100, second)
+        data["ops"] = diag.incidents(self.root, NOW)
+        episodes = diag.history(data, NOW)["ops"]["episodes"]
+        self.assertEqual([e["opening"] for e in episodes], [2, 1, 5])
+        self.assertEqual(episodes[-1]["analysis"], "unknown")
+
+    def test_older_outcome_must_match_the_current_reservation(self):
+        self.state.write_text(json.dumps(dict(utc_date="2026-12-28", calls=1, last_event_id=3,
+                                              last_status="PASS")))
+        self.state.chmod(0o600)
+        path = self.root / "episodes.json"
+        for binding, expected in ((2, None), (3, "pass")):
+            path.write_text(json.dumps(dict(reservation=binding, older={"1": "EVENT_ALREADY_HANDLED"})))
+            path.chmod(0o600)
+            self.assertEqual(diag.reservations(self.root).get("1"), expected)
