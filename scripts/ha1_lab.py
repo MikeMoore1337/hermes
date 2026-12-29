@@ -74,7 +74,7 @@ def owned(run_id):
     return rows
 
 
-def exercise(start):
+def exercise(start, *, probe=None):
     image, = json.loads(docker("image", "inspect", pin.IMAGE))
     pin.verify_image(image)
     report = {"image": pin.IMAGE, "id": image["Id"], "image_bytes": image["Size"],
@@ -89,7 +89,8 @@ def exercise(start):
         pin.verify_files(lambda path: pin.read_file(docker("cp", cid + ":" + path, "-"), path))
         report["verified"] = True
         if start:
-            probe = Path(__file__).with_name("ha1_probe.py").read_bytes()
+            if probe is None:
+                probe = Path(__file__).with_name("ha1_probe.py").read_bytes()
             report["probe"] = json.loads(docker("start", "-ai", cid, data=probe, timeout=240))
             state, = json.loads(docker("inspect", "--size", cid))
             pin.require(state["State"]["Status"] == "exited" and state["State"]["ExitCode"] == 0
