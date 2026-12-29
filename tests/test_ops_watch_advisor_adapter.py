@@ -113,6 +113,21 @@ class OpsWatchAdvisorAdapterTests(unittest.TestCase):
         self.assertEqual(len(first), 2)
         self.assertIn("ADVISOR_CANDIDATE", {item["analysis"]["decision"] for item in first})
 
+    def test_window_does_not_invent_or_backfill_a_missing_opening(self):
+        opening = self.row(1, "drain_failures")
+        later = [self.row(i, "ci_failed", "new" if i % 2 == 0 else "resolved")
+                 for i in range(51, 1, -1)]
+        for count in (49, 50):
+            rows = (later[50-count:] + [opening])[:50]
+            with self.subTest(count=count), patch.object(adapter, "inspect", return_value=rows) as read:
+                projected = read_events(self.directory, provenance="synthetic")
+                read.assert_called_once_with(self.directory, max_items=50)
+                self.assertEqual([r["event_id"] for r in projected
+                                  if r["analysis"]["decision"] == "ADVISOR_CANDIDATE"],
+                                 [1] if count == 49 else [])
+        with self.assertRaisesRegex(AdvisorAdapterError, "event_limit_invalid"):
+            read_events(self.directory, provenance="synthetic", max_items=51)
+
     def test_old_episodes_and_recovery_never_inflate_current_repeats(self) -> None:
         rows = [
             self.row(5, "provider_rate_limited", "new"),

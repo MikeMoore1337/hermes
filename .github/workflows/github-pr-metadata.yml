@@ -1,0 +1,17 @@
+name: Hermes PR metadata
+run-name: ${{ github.event.action }}
+
+# Untrusted PR context. Signal only, no checkout, credentials or artifacts.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo "PR metadata available"

@@ -38,9 +38,19 @@ UNITS = (
     ("agent", "Полный AI Agent (без допуска)", "hermes-agent-sandbox.service", "restricted"),
 )
 ALLOWED = {"active", "inactive", "failed", "unknown", "blocked", "unexpected_active"}
+PROBE_REASONS = {
+    "timeout": "systemd не ответил вовремя",
+    "read_error": "Не удалось прочитать состояние службы",
+    "load_unconfirmed": "Загрузка службы не подтверждена",
+    "unknown_state": "systemd не подтвердил состояние службы",
+}
 
 
 def unit_state(unit: str, runner=subprocess.run) -> str:
+    return _probe(unit, runner)[0]
+
+
+def _probe(unit: str, runner) -> tuple[str, str | None]:
     """Call only the fixed systemd show command; no shell, journals or secrets."""
     try:
         proc = runner(
@@ -48,26 +58,38 @@ def unit_state(unit: str, runner=subprocess.run) -> str:
              "--property=LoadState", unit],
             capture_output=True, text=True, timeout=3, check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return "unknown"
-    if proc.returncode != 0:
-        return "unknown"
-    fields = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
-    if fields.get("LoadState") not in ("loaded",):
-        return "unknown"
+    except subprocess.TimeoutExpired:
+        return "unknown", "timeout"
+    except (OSError, UnicodeError):
+        return "unknown", "read_error"
+    if proc.returncode != 0 or not isinstance(proc.stdout, str):
+        return "unknown", "read_error"
+    fields = {}
+    for line in proc.stdout.splitlines():
+        key, _, value = line.partition("=")
+        if key in ("LoadState", "ActiveState"):
+            if key in fields:
+                return "unknown", "read_error"
+            fields[key] = value
+    if fields.get("LoadState") != "loaded":
+        return "unknown", "load_unconfirmed"
     state = fields.get("ActiveState", "")
-    return state if state in {"active", "inactive", "failed"} else "unknown"
+    if state not in {"active", "inactive", "failed"}:
+        return "unknown", "unknown_state"
+    return state, None
 
 
 def collect(runner=subprocess.run, now=None) -> dict:
     time = now or dt.datetime.now(dt.timezone.utc)
     services = []
     for ident, label, unit, kind in UNITS:
-        state = unit_state(unit, runner)
-        if kind == "restricted":
-            state = "unexpected_active" if state == "active" else "blocked"
-        services.append({"id": ident, "name": label, "unit": unit,
-                         "kind": kind, "state": state})
+        state, reason = _probe(unit, runner)
+        if kind == "restricted" and state == "active":
+            state = "unexpected_active"
+        service = {"id": ident, "name": label, "unit": unit, "kind": kind, "state": state}
+        if kind == "restricted" and reason:
+            service["reason"] = reason
+        services.append(service)
     # Root-owned sanitized feed projected by the existing snapshot collector.
     # The web server has no GitHub token or outbound network access.
     try:

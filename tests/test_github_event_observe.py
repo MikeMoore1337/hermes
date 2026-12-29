@@ -45,6 +45,25 @@ def event(event_type="issues", action=None):
     return data
 
 
+def pr_signal(action="opened"):
+    repo = {**REPO, "id": 735}
+    return {
+        "action": "completed", "repository": repo,
+        "workflow": {"id": 912, "name": "Hermes PR metadata", "path": obs.PR_SIGNAL_PATH},
+        "workflow_run": {
+            "id": 123, "workflow_id": 912, "path": obs.PR_SIGNAL_PATH,
+            "repository": dict(repo), "head_repository": dict(repo),
+            "event": "pull_request", "status": "completed", "conclusion": "success",
+            "display_title": action, "head_sha": SHA,
+            "pull_requests": [{
+                "number": 51, "base": {"ref": "main", "repo": {"id": 735}},
+                "head": {"sha": SHA, "repo": {"id": 735}},
+            }],
+            "head_commit": {"message": "SAMPLE_PRIVATE_VALUE"},
+        },
+    }
+
+
 class GithubObserveTests(unittest.TestCase):
     def check_safe(self, result):
         self.assertEqual(result["schema"], "hermes-github-event-observe-v1")
@@ -97,6 +116,42 @@ class GithubObserveTests(unittest.TestCase):
                 self.assertEqual(result["subject_number"], 51)
                 self.assertEqual(result["candidate"], "REVIEW_PR")
         self.assertNotIn(SHA, json.dumps(result))  # avoid exposing project refs beyond bounded IDs
+
+    def test_base_workflow_accepts_only_github_linked_pr_metadata(self):
+        for action in ("opened", "reopened", "synchronize", "ready_for_review"):
+            result = obs.observe("workflow_run", pr_signal(action), delivery_run_id=174)
+            self.check_safe(result)
+            self.assertEqual((result["action"], result["subject_number"], result["candidate"]),
+                             (action, 51, "REVIEW_PR"))
+            self.assertNotIn("SAMPLE_PRIVATE_VALUE", obs.render_summary(result))
+            self.assertNotIn(SHA, json.dumps(result))
+
+    def test_untrusted_or_failed_pr_run_cannot_issue_recommendation(self):
+        for path, replacement in (
+            (("workflow", "path"), "other.yml"), (("workflow", "id"), 913),
+            (("workflow", "name"), "untrusted"), (("repository", "id"), True),
+            (("workflow_run", "path"), "other.yml"),
+            (("workflow_run", "event"), "push"),
+            (("workflow_run", "head_repository", "full_name"), "fork/hermes"),
+            (("workflow_run", "repository", "id"), 22),
+            (("workflow_run", "status"), "in_progress"),
+            (("workflow_run", "conclusion"), "failure"),
+            (("workflow_run", "display_title"), "opened\nSAMPLE_PRIVATE_VALUE"),
+            (("workflow_run", "head_sha"), "d" * 40),
+            (("workflow_run", "pull_requests"), []),
+            (("workflow_run", "pull_requests"), pr_signal()["workflow_run"]["pull_requests"] * 2),
+            (("workflow_run", "pull_requests", 0, "number"), True),
+            (("workflow_run", "pull_requests", 0, "base", "ref"), "dev"),
+            (("workflow_run", "pull_requests", 0, "base", "repo", "id"), 1),
+            (("workflow_run", "pull_requests", 0, "head", "repo", "id"), 2),
+        ):
+            payload = pr_signal()
+            obj = payload
+            for key in path[:-1]:
+                obj = obj[key]
+            obj[path[-1]] = replacement
+            with self.subTest(path=path), self.assertRaises(obs.ObserveRefused):
+                obs.observe("workflow_run", payload, delivery_run_id=174)
 
     def test_ci_success_failure_and_unknown_are_distinct(self):
         outcomes = (
@@ -301,9 +356,21 @@ class GithubObserveTests(unittest.TestCase):
 
     def test_workflow_is_event_driven_and_runs_only_trusted_main_code(self):
         config = (ROOT / ".github/workflows/github-event-observe.yml").read_text(encoding="utf-8")
+        relay = (ROOT / obs.PR_SIGNAL_PATH).read_text(encoding="utf-8")
+        self.assertIn("pull_request:", relay)
+        self.assertIn("branches: [main]", relay)
+        self.assertIn("types: [opened, reopened, synchronize, ready_for_review]", relay)
+        self.assertIn("permissions: {}", relay)
+        self.assertIn("run-name: ${{ github.event.action }}", relay)
+        for forbidden in ("pull_request_target:", "uses:", "secrets.", "GITHUB_TOKEN", "checkout@"):
+            self.assertNotIn(forbidden, relay)
+        for action in obs.PR_ACTIONS:
+            self.assertIn(f"display_title == '{action}' && '{action}'", config)
         for required in (
-            "pull_request_target:", "issue_comment:", "issues:", "workflow_run:",
-            "workflows: [\"Hermes repository checks\"]",
+            "issue_comment:", "issues:", "workflow_run:", obs.PR_SIGNAL_PATH,
+            'workflows: ["Hermes repository checks", "Hermes PR metadata"]',
+            "github.event.workflow_run.pull_requests[0].number",
+            "github.event.workflow_run.head_branch == 'main'",
             "contents: read", "ref: ${{ github.sha }}", "persist-credentials: false",
             "--summary", "test \"$(git rev-parse HEAD)\" = \"$EVENT_MAIN_SHA\"",
             "GITHUB_EVENT_NAME", "GITHUB_STEP_SUMMARY", "github-event-observe",
@@ -314,6 +381,7 @@ class GithubObserveTests(unittest.TestCase):
             self.assertIn(required, config)
         self.assertNotIn("\n          ref: main\n", config)
         for forbidden in (
+            "pull_request_target:", "\n  pull_request:", "download-artifact", "head_sha",
             "secrets.", "pull_request.head.sha", "permissions: write",
             "contents: write", "issues: write", "pull-requests: write",
             "workflow_dispatch:", "schedule:", "GITHUB_TOKEN", "curl ",

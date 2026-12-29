@@ -5,12 +5,14 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from ops_watch.incident_advisor import SCENARIOS
 from ops_watch import advisor_adapter
 from ops_watch.incident_preview import TITLES, ACTIONS, resolved_title, resolved_action
+from ops_watch.state_store import persist
 from scripts import h01_ops_agent_service as agent
 
 
@@ -20,6 +22,226 @@ def candidate(event_id: int = 12) -> dict:
         "analysis": {"decision": "ADVISOR_CANDIDATE"},
         "event": SCENARIOS["notification_queue_stopped"],
     }
+
+
+class EpisodeTests(unittest.TestCase):
+    """Real SQLite, lock and durable reservation, simulated host and provider."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ops = root / "ops"
+        self.ops.mkdir()
+        self.state = root / "agent"
+        self.clock = datetime(2026, 12, 31, 23, 58, tzinfo=UTC)
+        self.enterContext(patch.multiple(
+            agent, STATE=self.state, OPS_DATA=self.ops, verify_host=Mock(),
+            verify_credentials=Mock(), safe_image=Mock(return_value="fixture"),
+        ))
+        self.enterContext(patch.object(agent, "datetime")).now.side_effect = lambda tz: self.clock
+        self.model = self.enterContext(patch.object(agent, "model_once", return_value={
+            "status": "PASS", "quality": "PASS", "result": {},
+        }))
+
+    def observe(self, *codes):
+        current = [{"code": c, "fingerprint": "ops:" + c} for c in codes]
+        persist(self.ops, current, lambda: [], observed=self.clock)
+        self.clock += timedelta(seconds=1)
+
+    def test_only_second_opening_was_handled(self):
+        self.observe("drain_failures")
+        self.observe("drain_failures", "outbox_backlog")
+        first = agent.run()
+        self.assertEqual((first["status"], first["event_id"]), ("PASS", 2))
+        self.observe("drain_failures")
+        same_day = agent.run()
+        self.clock += timedelta(minutes=3)
+        next_day = agent.run()
+        self.assertEqual(
+            [(r["event_id"], r["status"]) for r in (same_day, next_day)] + [self.model.call_count],
+            [(1, "EVENT_SKIPPED_NEWER"), (1, "EVENT_SKIPPED_NEWER"), 1],
+        )
+
+    def test_opening_just_inside_then_outside_window(self):
+        self.observe("drain_failures")
+        for _ in range(24):
+            self.observe("drain_failures", "ci_failed")
+            self.observe("drain_failures")
+        self.observe("drain_failures", "ci_failed")
+        inside = agent.run()
+        self.observe("drain_failures")
+        outside = agent.run()
+        self.assertEqual(
+            (inside["status"], inside["event_id"], outside["status"], self.model.call_count),
+            ("PASS", 1, "EVENT_HISTORY_INSUFFICIENT", 1),
+        )
+        self.assertEqual(outside["history_missing"], ["drain_failures"])
+
+    def test_processed_older_opening_keeps_proof_and_reopening_gets_new_id(self):
+        from scripts.h01_installed_parity_readonly import _reservation
+
+        self.observe("drain_failures")
+        self.assertEqual(agent.run()["event_id"], 1)
+        self.observe("drain_failures", "outbox_backlog")
+        self.assertEqual(agent.run()["status"], "DAILY_CALL_LIMIT_REACHED")
+        self.clock += timedelta(minutes=3)
+        self.assertEqual(agent.run()["event_id"], 2)
+        self.observe("drain_failures")
+        self.assertEqual(agent.run()["status"], "EVENT_ALREADY_HANDLED")
+        self.observe()
+        self.assertEqual(agent.run()["reason"], "EVENT_CLOSED")
+        self.observe("drain_failures")
+        self.assertEqual(agent.run()["status"], "DAILY_CALL_LIMIT_REACHED")
+        self.assertEqual(self.model.call_count, 2)
+        self.clock += timedelta(days=1)
+        self.assertEqual(agent.run()["event_id"], 5)
+        self.assertEqual(self.model.call_count, 3)
+        path = self.state / "state.json"
+        self.assertEqual(_reservation(path)["last_status_kind"], "PASS_RECORDED")
+        self.assertEqual(set(json.loads(path.read_bytes())),
+                         {"utc_date", "calls", "last_event_id", "last_status"})
+
+    def test_crash_after_durable_reservation_has_no_second_dispatch(self):
+        self.observe("drain_failures")
+        write = agent._write_state
+
+        def interrupt(path, data):
+            write(path, data)
+            raise SystemExit
+
+        with patch.object(agent, "_write_state", side_effect=interrupt), self.assertRaises(SystemExit):
+            agent.run()
+        self.assertEqual(agent.run()["status"], "EVENT_RESERVED_UNCONFIRMED")
+        self.observe("drain_failures", "worker_unhealthy")
+        self.assertEqual(agent.run()["status"], "DAILY_CALL_LIMIT_REACHED")
+        self.clock += timedelta(minutes=3)
+        self.assertEqual(agent.run()["event_id"], 2)
+        self.observe("drain_failures")
+        self.assertEqual(agent.run()["status"], "EVENT_RESERVED_UNCONFIRMED")
+        self.model.assert_called_once()
+
+    def test_midnight_during_reservation_cannot_dispatch_twice_on_new_day(self):
+        self.observe("drain_failures")
+        self.clock = self.clock.replace(minute=59, second=59)
+        write = agent._write_state
+
+        def cross_midnight(path, data):
+            write(path, data)
+            self.clock += timedelta(seconds=2)
+
+        with patch.object(agent, "_write_state", side_effect=cross_midnight):
+            first = agent.run()
+        self.observe("drain_failures", "outbox_backlog")
+        second = agent.run()
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual((first["status"], second["status"]),
+                         ("EVENT_RESERVED_UNCONFIRMED", "PASS"))
+
+    def test_migrated_active_code_without_opening_never_invents_history(self):
+        legacy = [{"code": "drain_failures", "fingerprint": "ops:drain_failures"}]
+        persist(self.ops, legacy, lambda: legacy, observed=self.clock)
+        self.assertEqual(agent.run()["status"], "EVENT_HISTORY_INSUFFICIENT")
+        self.model.assert_not_called()
+
+    def test_inconsistent_legacy_reservation_cannot_reopen_quota(self):
+        self.observe("drain_failures")
+        self.observe("drain_failures", "outbox_backlog")
+        self.state.mkdir(mode=0o700)
+        for calls, last_id in ((0, 1), (1, 0)):
+            saved = {"utc_date": self.clock.date().isoformat(), "calls": calls,
+                     "last_event_id": last_id, "last_status": "RESERVED_NO_RETRY"}
+            agent._write_state(self.state / "state.json", saved)
+            with self.subTest(calls=calls), self.assertRaises(agent.H01Denied):
+                agent.run()
+        self.model.assert_not_called()
+
+    def test_concurrent_tick_cannot_enter_while_dispatch_is_pending(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        started, release = Event(), Event()
+
+        def hold(*args):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return self.model.return_value
+
+        self.observe("outbox_backlog")
+        self.model.side_effect = hold
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(agent.run)
+            try:
+                self.assertTrue(started.wait(5))
+                with self.assertRaises(BlockingIOError):
+                    agent.run()
+            finally:
+                release.set()
+            self.assertEqual(first.result()["status"], "PASS")
+        self.model.assert_called_once()
+
+    def test_failure_after_dispatch_stays_consumed_across_midnight(self):
+        self.observe("worker_unhealthy")
+        self.model.side_effect = agent.H01Denied("agent_process_nonzero")
+        with self.assertRaises(agent.H01Denied):
+            agent.run()
+        self.clock += timedelta(minutes=3)
+        self.assertEqual(agent.run()["status"], "EVENT_FAILED_NO_RETRY")
+        self.model.assert_called_once()
+
+    def test_legacy_or_mismatched_evidence_never_backfills_an_older_id(self):
+        self.observe("drain_failures")
+        self.observe("drain_failures", "outbox_backlog")
+        self.observe("drain_failures")
+        self.state.mkdir(mode=0o700)
+        path = self.state / "state.json"
+        saved = {"utc_date": self.clock.date().isoformat(), "calls": 1,
+                 "last_event_id": 2, "last_status": "PASS"}
+        agent._write_state(path, saved)
+        self.assertEqual(agent.run()["status"], "EVENT_HISTORY_INSUFFICIENT")
+        agent._write_state(self.state / "episodes.json", {
+            "reservation": 3, "older": {"1": "EVENT_ALREADY_HANDLED"},
+        })
+        self.clock += timedelta(days=1)
+        self.assertEqual(agent.run()["status"], "EVENT_HISTORY_INSUFFICIENT")
+        self.assertEqual(json.loads(path.read_bytes()), saved)
+        self.model.assert_not_called()
+
+    def test_journal_and_current_codes_share_one_read_transaction(self):
+        import sqlite3
+
+        self.observe("drain_failures")
+        connect = sqlite3.connect
+        trace = []
+
+        def observe_sql(*args, **kwargs):
+            self.assertTrue(args[0].endswith("?mode=ro"))
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(lambda sql: trace.append((sql, db.in_transaction)))
+            return db
+
+        with patch("ops_watch.state_store.sqlite3.connect", side_effect=observe_sql) as reader:
+            self.assertEqual(agent.run()["event_id"], 1)
+        reader.assert_called_once()
+        queries = [sql for sql, transactional in trace if transactional]
+        self.assertEqual(len(queries), 2)
+        self.assertIn("FROM events ORDER BY id DESC LIMIT 50", queries[0])
+        self.assertIn("FROM state WHERE id=1", queries[1])
+
+    def test_bad_or_future_reservation_date_does_not_reset_budget(self):
+        self.observe("drain_failures")
+        self.state.mkdir(mode=0o700)
+        for day in ("", "2026-02-31", "2027-01-01"):
+            saved = {"utc_date": day, "calls": 1, "last_event_id": 0,
+                     "last_status": "RESERVED_NO_RETRY"}
+            agent._write_state(self.state / "state.json", saved)
+            with self.subTest(day=day), self.assertRaises(agent.H01Denied):
+                agent.run()
+        self.model.assert_not_called()
+
+    def test_no_retry_diagnostics_are_successful_service_ticks(self):
+        for status in agent.EPISODE_STATUSES:
+            with self.subTest(status=status), patch.object(agent, "run", return_value={"status": status}), \
+                    patch("builtins.print"):
+                self.assertEqual(agent.main(), 0)
 
 
 class H01OpsContractTests(unittest.TestCase):
@@ -70,8 +292,8 @@ class H01OpsContractTests(unittest.TestCase):
             with patch.object(agent, "STATE", Path(tmp) / "agent"), \
                  patch.object(agent, "verify_host"), patch.object(agent, "verify_credentials"), \
                  patch.object(agent, "safe_image", return_value="sha256:" + "a" * 64), \
-                 patch.object(agent, "read_events", return_value=[]), \
-                 patch.object(agent, "read_current", side_effect=AssertionError("unexpected Ops Watch read")), \
+                 patch.object(agent, "read_episode_window", return_value=([], set())), \
+                 patch("ops_watch.state_store.read_current", side_effect=AssertionError("unexpected Ops Watch read")), \
                  patch.object(agent, "model_once") as provider:
                 outcome = agent.run()
             self.assertEqual(outcome["status"], "NO_ADVISOR_CANDIDATE")
@@ -94,8 +316,8 @@ class H01OpsContractTests(unittest.TestCase):
                  patch.object(agent, "verify_host"), \
                  patch.object(agent, "verify_credentials"), \
                  patch.object(agent, "safe_image", return_value="sha256:" + "a" * 64), \
-                 patch.object(advisor_adapter, "inspect", return_value=rows), \
-                 patch.object(agent, "read_current", side_effect=AssertionError("unexpected Ops Watch read")), \
+                 patch.object(advisor_adapter, "inspect_with_current", return_value=(rows, [])), \
+                 patch("ops_watch.state_store.read_current", side_effect=AssertionError("unexpected Ops Watch read")), \
                  patch.object(agent, "model_once") as model:
                 result = agent.run()
         self.assertEqual(result["status"], "NO_ADVISOR_CANDIDATE")
@@ -107,8 +329,7 @@ class H01OpsContractTests(unittest.TestCase):
             with patch.object(agent, "STATE", state), \
                  patch.object(agent, "verify_host"), patch.object(agent, "verify_credentials"), \
                  patch.object(agent, "safe_image", return_value="sha256:" + "a" * 64), \
-                 patch.object(agent, "read_events", return_value=[candidate()]), \
-                 patch.object(agent, "read_current", return_value=[{"code": "drain_failures"}]), \
+                 patch.object(agent, "read_episode_window", return_value=([candidate()], {"drain_failures"})), \
                  patch.object(agent, "model_once",
                               return_value={"status": "PASS", "result": {"priority": "high"}, "quality": "PASS"}) as provider:
                 first = agent.run()
@@ -126,12 +347,11 @@ class H01OpsContractTests(unittest.TestCase):
             with patch.object(agent, "STATE", state), \
                  patch.object(agent, "verify_host"), patch.object(agent, "verify_credentials"), \
                  patch.object(agent, "safe_image", return_value="sha256:" + "a" * 64), \
-                 patch.object(agent, "read_events", return_value=[candidate()]), \
-                 patch.object(agent, "read_current", return_value=[{"code": "drain_failures"}]), \
+                 patch.object(agent, "read_episode_window", return_value=([candidate()], {"drain_failures"})), \
                  patch.object(agent, "model_once", side_effect=agent.H01Denied("agent_result_unverified")) as provider:
                 with self.assertRaises(agent.H01Denied):
                     agent.run()
-                self.assertEqual(agent.run()["status"], "EVENT_ALREADY_HANDLED")
+                self.assertEqual(agent.run()["status"], "EVENT_FAILED_NO_RETRY")
             self.assertEqual(provider.call_count, 1)
             saved = json.loads((state / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["last_status"], "agent_result_unverified")
@@ -144,12 +364,11 @@ class H01OpsContractTests(unittest.TestCase):
             with patch.object(agent, "STATE", state), \
                  patch.object(agent, "verify_host"), patch.object(agent, "verify_credentials"), \
                  patch.object(agent, "safe_image", return_value="sha256:" + "a" * 64), \
-                 patch.object(agent, "read_events", return_value=[
+                 patch.object(agent, "read_episode_window", return_value=([
                      candidate(263),
                      {"event_id": 264, "phase": "resolved",
                       "analysis": {"decision": "RULES_ONLY"}},
-                 ]), \
-                 patch.object(agent, "read_current", return_value=[]), \
+                 ], set())), \
                  patch.object(agent, "model_once") as model:
                 outcome = agent.run()
             self.assertEqual(outcome["status"], "NO_ADVISOR_CANDIDATE")
@@ -162,15 +381,12 @@ class H01OpsContractTests(unittest.TestCase):
             with patch.object(agent, "STATE", Path(tmp) / "agent"), \
                  patch.object(agent, "verify_host"), patch.object(agent, "verify_credentials"), \
                  patch.object(agent, "safe_image", return_value="sha256:" + "a" * 64), \
-                 patch.object(agent, "read_events", return_value=[
+                 patch.object(agent, "read_episode_window", return_value=([
                      candidate(263),
                      {"event_id": 264, "phase": "resolved",
                       "analysis": {"decision": "RULES_ONLY"}},
                      candidate(275),
-                 ]), \
-                 patch.object(agent, "read_current", return_value=[
-                     {"code": "drain_failures"}
-                 ]), \
+                 ], {"drain_failures"})), \
                  patch.object(agent, "model_once", return_value={
                      "status": "PASS", "result": {"priority": "high"}, "quality": "PASS"
                  }) as model:
@@ -186,8 +402,8 @@ class H01OpsContractTests(unittest.TestCase):
             with patch.object(agent, "STATE", state), \
                  patch.object(agent, "verify_host"), patch.object(agent, "verify_credentials"), \
                  patch.object(agent, "safe_image", return_value="sha256:" + "a" * 64), \
-                 patch.object(agent, "read_events", return_value=[candidate(263)]), \
-                 patch.object(agent, "read_current", side_effect=InputError("unavailable")), \
+                 patch.object(agent, "OPS_DATA", Path(tmp) / "ops"), \
+                 patch.object(advisor_adapter, "inspect_with_current", side_effect=InputError("unavailable")), \
                  patch.object(agent, "model_once") as model:
                 with self.assertRaisesRegex(
                     agent.AdvisorAdapterError, "source_unavailable"
@@ -273,8 +489,7 @@ class H01OpsContractTests(unittest.TestCase):
                  patch.object(agent, "verify_host"), \
                  patch.object(agent, "verify_credentials"), \
                  patch.object(agent, "safe_image", return_value="sha256:" + "a" * 64), \
-                 patch.object(agent, "read_events", return_value=[candidate()]), \
-                 patch.object(agent, "read_current", return_value=[{"code": "drain_failures"}]), \
+                 patch.object(agent, "read_episode_window", return_value=([candidate()], {"drain_failures"})), \
                  patch.object(agent, "model_once") as provider, \
                  patch.object(agent.os, "fsync", side_effect=fail_directory_sync):
                 with self.assertRaisesRegex(OSError, "simulated_parent_fsync_error"):

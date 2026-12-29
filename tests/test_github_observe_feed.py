@@ -38,6 +38,69 @@ def packet(*runs):
 
 
 class GithubFeedTests(unittest.TestCase):
+    def test_mixed_window_reports_four_observer_failures_separately(self):
+        comments = [run(100+i, event="issue_comment", action="created", subject=n)
+                    for i, n in enumerate((7, 7, 8, 9, 10))]
+        checks = [run(110+i, event="workflow_run", action="completed", outcome="success")
+                  for i in range(3)]
+        failures = [run(120+i, event="pull_request_target", conclusion="startup_failure",
+                        title="SAMPLE_DO_NOT_ECHO") for i in range(4)]
+        value = feed.from_runs(packet(*comments, *checks, *failures), now=NOW)
+        self.assertEqual(value["inspected_count"], 12)
+        self.assertEqual([e["candidate"] for e in value["events"]], ["REVIEW_FOLLOWUP"] * 4)
+        self.assertNotIn("SAMPLE_DO_NOT_ECHO", json.dumps(value))
+        self.assertEqual(value.get("observer_failures"), {"pull_request_target": {"startup_failure": 4}})
+
+    def test_pr_relay_requires_trusted_observer_and_deduplicates_legacy_entries(self):
+        for action in ("opened", "reopened", "synchronize", "ready_for_review"):
+            relay = dict(run(20, event="workflow_run", title=f"observe:pr:{action}:51:none:20"),
+                         path=feed.OBSERVE_PATH, head_branch="main", head_repository={"full_name": REPO})
+            previous = run(18, event="pull_request_target", subject=51)
+            value = feed.from_runs(packet(relay, previous, relay), now=NOW)
+            self.assertEqual([(r["candidate"], r["action"], r["run_id"]) for r in value["events"]],
+                             [("REVIEW_PR", action, 20)])
+            for patch_ in ({"head_branch": "topic"}, {"path": "other.yml"},
+                           {"head_repository": {"full_name": "other/hermes"}},
+                           {"id": 21}, {"event": "pull_request"}, {"display_title": "forged"}):
+                with self.subTest(patch=patch_), self.assertRaises(feed.FeedRefused):
+                    feed.from_runs(packet({**relay, **patch_}), now=NOW)
+            failed = {**relay, "conclusion": "failure"}
+            rejected = feed.from_runs(packet(failed, failed), now=NOW)
+            self.assertEqual(rejected["events"], [])
+            self.assertEqual(rejected["observer_failures"], {"pull_request": {"failure": 1}})
+            with self.assertRaisesRegex(feed.FeedRefused, "workflow_identity_conflict"):
+                feed.from_runs(packet(failed, relay), now=NOW)
+
+    def test_failures_expire_and_unknown_values_are_not_copied(self):
+        failed = run(10, event="issues", conclusion="failure")
+        old = run(11, conclusion="failure", when=NOW-timedelta(days=2))
+        unknown = run(12, conclusion="SAMPLE_DO_NOT_ECHO")
+        bad_title = run(13, title="SAMPLE_DO_NOT_ECHO")
+        data = feed.from_runs(packet(failed, old, unknown, bad_title), now=NOW)
+        self.assertEqual(data["observer_failures"],
+                         {"issues": {"failure": 1, "other": 1, "unrecognized": 1}})
+        self.assertNotIn("SAMPLE_DO_NOT_ECHO", json.dumps(data))
+        self.assertEqual(feed.from_runs(packet(), now=NOW)["observer_failures"], {})
+        self.assertEqual(feed.from_runs(packet(run(14)), now=NOW)["observer_failures"], {})
+        with self.assertRaisesRegex(feed.FeedRefused, "workflow_identity_invalid"):
+            feed.from_runs(packet({**failed, "workflow_id": 0}), now=NOW)
+
+    def test_quality_on_topic_branch_is_neither_main_failure_nor_observer_failure(self):
+        for conclusion in ("skipped", "success"):
+            ignored = run(200, event="workflow_run", title="observe:ignored", conclusion=conclusion)
+            data = feed.from_runs(packet(ignored), now=NOW)
+            self.assertEqual((data["events"], data["observer_failures"]), ([], {}))
+
+    def test_conflicting_pr_provenance_cannot_hide_behind_a_duplicate(self):
+        trusted = dict(run(20, event="workflow_run", title="observe:pr:opened:51:none:20"),
+                       path=feed.OBSERVE_PATH, head_branch="main", head_repository={"full_name": REPO})
+        legacy = run(21, event="pull_request_target", subject=51)
+        for source in (trusted, legacy):
+            foreign = {**source, "head_repository": {"full_name": "other/hermes"}}
+            for rows in ([source, foreign], [foreign, source], [foreign]):
+                with self.subTest(kind=source["event"], rows=len(rows)), self.assertRaises(feed.FeedRefused):
+                    feed.from_runs(packet(*rows), now=NOW)
+
     def test_multiple_event_kinds_are_bounded_without_raw_text(self):
         records = packet(
             run(310, event="issues", action="opened", subject=31),
