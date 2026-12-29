@@ -176,8 +176,10 @@ def answer(body, case, seed):
     """Validate the actual wire history. The caller only sends the current question."""
     check(body["model"] == MODEL and body["stream"] is True, "model_route")
     check(not body.get("tools") and not body.get("functions"), "offered_tools")
-    check(all(msg["role"] in ("system", "assistant", "user") and not msg.get("tool_calls")
-              for msg in body["messages"]), "tool_history")
+    for msg in body["messages"]:
+        check(msg["role"] in ("system", "assistant", "user") and
+              not any(msg.get(key) for key in ("tool_calls", "function_call", "tool_call_id")),
+              "tool_history")
     turns = [(msg["role"], msg["content"]) for msg in body["messages"] if msg["role"] != "system"]
     first = ("user", "store-" + seed)
     ack = ("assistant", "stored-" + seed)

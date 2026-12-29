@@ -42,6 +42,13 @@ class DialogueTest(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 probe.answer(wire | extra, "clean", "X")
 
+    def test_correct_text_cannot_mask_an_assistant_tool_call(self):
+        for key in ("tool_calls", "function_call", "tool_call_id"):
+            wire = body(*self.pair, self.question)
+            wire["messages"][1][key] = "unexpected"
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "tool_history"):
+                probe.answer(wire, "recall", "X")
+
     @patch.object(probe, "identify", return_value={"instance_id": "original"})
     @patch.object(probe, "client")
     def test_cli_failure_alone_does_not_prove_rate_limiting(self, client, _):
