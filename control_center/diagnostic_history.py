@@ -219,7 +219,7 @@ def incidents(directory, now):
             raise ValueError("inconsistent observation")
         rows = db.execute("SELECT id,fingerprint,phase,created_at FROM events ORDER BY id DESC LIMIT ?",
                           (LIMIT + 1,)).fetchall()
-        events = []
+        events, seen_acks = [], set()
         for ident, fingerprint, phase, at in reversed(rows[:LIMIT]):
             code = fingerprint.removeprefix("ops:")
             created = timestamp(at)
@@ -232,9 +232,13 @@ def incidents(directory, now):
                     "FROM delivery_receipts WHERE event_id=?", (ident,)).fetchone()
                 if receipt:
                     ack = _ack(receipt, created, now)
+                    if ack is not None:
+                        if receipt[4] in seen_acks:
+                            ack = None  # One Telegram message cannot acknowledge two transitions.
+                        seen_acks.add(receipt[4])
             events.append(dict(id=_event_id(ident), code=code, phase=phase, at=iso(created), ack=ack))
     return dict(observed_at=iso(datetime.fromtimestamp(observed.st_mtime, UTC)),
-                active=active, events=events, more=len(rows) > LIMIT)
+                active=active, events=events, more=len(rows) > LIMIT and timestamp(rows[LIMIT][3]) >= now - timedelta(days=1))
 
 
 def collect_history(now):
@@ -280,7 +284,7 @@ def _ops(data, reservations, now):
         else:
             episode = opened.pop(code, None)
             if not episode or timestamp(episode["opened_at"]) > at:
-                partial = True
+                partial |= at >= start
                 continue
             if at >= start:
                 episode.update(recovered_at=iso(at), recovery_ack_at=iso(ack) if ack else None)
@@ -312,6 +316,7 @@ def _h01(data, ops, now):
     openings = {e["opening"]: e for e in ops.get("episodes", []) if e["opening"]}
     ticks, slots, useful = set(), set(), {}
     skips = Counter()
+    failed_episodes = set()
     errors = quiet = unconfirmed = 0
     incomplete = data["incomplete"]
     for raw in data["runs"]:
@@ -339,11 +344,16 @@ def _h01(data, ops, now):
             errors += 1
         else:
             skips[run.get("reason", status)] += 1
+            if status == "EVENT_FAILED_NO_RETRY":
+                failed_episodes.add(run.get("event_id"))
+            elif status in ("EVENT_HISTORY_INSUFFICIENT", "EVENT_RESERVED_UNCONFIRMED"):
+                unconfirmed += 1
     if not ticks:
         result["status"] = "empty"
         return result
     complete = not incomplete and not unconfirmed and len(ticks) == len(slots) == 40
-    result.update(status="error" if errors else "ok" if complete else "partial",
+    result.update(status="error" if errors or failed_episodes else "ok" if complete else "partial",
+                  failed_episodes=len(failed_episodes),
                   actual=len(ticks), complete=complete, no_event=quiet, skipped=dict(skips),
                   errors=errors, useful=len(useful), unconfirmed=unconfirmed,
                   last_useful_cycle=iso(max(useful.values())) if useful else None)

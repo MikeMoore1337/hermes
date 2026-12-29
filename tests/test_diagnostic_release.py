@@ -1,4 +1,5 @@
 """Only local fixture snapshots, never a connection or a switch."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -79,20 +80,38 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn(str(backup), json.dumps(read()))
         window = root / "h297-staged-window"
         window.mkdir()
-        private(window / "decision", json.dumps(dict(scope="h297-created-pair-only", source=BRC, wss=WSS)))
+        decision = dict(scope="h297-created-pair-only", source=BRC, wss=WSS, runtime="sha256:" + "8"*64)
+        encoded = json.dumps(decision, sort_keys=True, separators=(",", ":"))
+        private(window / "decision", encoded)
+        checkpoint = json.dumps(dict(window=hashlib.sha256(encoded.encode()).hexdigest(),
+                                     image=decision["runtime"], old=["1"*64, "2"*64], new=["3"*64, "4"*64]))
         private(window / "prepared", "PRIVATE")
+        self.assertEqual(read()["phase"], "unknown")
+        private(window / "prepared", checkpoint)
+        private(audit, json.dumps(dict(release("switch_pending")["pair"], schema="h297-runtime-v1",
+                                       source_sha=SHA, observed_at=stamp(181))))
+        self.assertEqual(read()["pair_freshness"], "stale")
         self.assertEqual(read()["status"], "incomplete")
-        private(window / "committed", "PRIVATE")
+        private(window / "committed", checkpoint)
         self.assertIsNone(read()["brc"])
         proof = dict(release()["pair"], schema="h297-runtime-v1", source_sha=SHA)
-        for age, expected in ((181, "unknown"), (0, "ok")):
+        for age, expected in ((181, "partial"), (0, "ok")):
             private(audit, json.dumps(dict(proof, observed_at=stamp(age))))
             self.assertEqual(read()["status"], expected)
         private(audit, json.dumps(dict(proof, source_sha="f"*40)))
         self.assertIsNone(read()["brc"])
-        private(window / "restored", "PRIVATE")
+        private(window / "restored", checkpoint)
         self.assertEqual(read()["phase"], "unknown")
         self.assertEqual(read()["source_sha"], SHA)
+
+    def test_first_journal_conflicting_terminals_are_unknown(self):
+        original = self.root / "h297-observer"
+        original.mkdir()
+        intent = dict(image="sha256:" + "5" * 64, old=["1"*64, "2"*64])
+        private(original / "intent", json.dumps(intent))
+        for filename in ("prepared", "committed", "restored"):
+            private(original / filename, json.dumps(dict(intent, new=["3"*64, "4"*64])))
+        self.assertRaises(ValueError, diag._phase, self.root)
 
     def test_mismatch_and_stale_receipt_keep_other_signals(self):
         data = release()

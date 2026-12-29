@@ -1,5 +1,6 @@
 """Passive release, Commander and disk projections. No switch, rollback or probe."""
 from datetime import timedelta
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -91,32 +92,43 @@ def _phase(root):
     for folder in (root, current, first):
         if folder.is_symlink():
             raise ValueError("indirect journal")
+    expected = {}
     if current.exists():
-        decision = json.loads(read_fixed(current / "decision", 8192), object_pairs_hook=unique)
+        folder = current
+        decision = json.loads(read_fixed(folder / "decision", 8192), object_pairs_hook=unique)
         if decision["scope"] != "h297-created-pair-only":
             raise ValueError("decision")
         expected = dict(expected_brc=_sha(decision["source"]), expected_wss=_sha(decision["wss"], 64))
-        if not (current / "prepared").exists():
-            if any((current / key).exists() for key in ("committed", "restored")):
-                raise ValueError("terminal without preparation")
-            return dict(phase="staged", **expected)
-        prepared = read_fixed(current / "prepared", 16384)
-        terminals = [key for key in ("committed", "restored") if (current / key).exists()]
-        if not terminals:
-            return dict(phase="prepared", **expected)
-        if len(terminals) != 1 or read_fixed(current / terminals[0], 16384) != prepared:
-            raise ValueError("journal drift")
-        return dict(phase=terminals[0], **expected)
-    if first.exists():
-        read_fixed(first / "intent", 16384)
-        if (first / "prepared").exists():
-            prepared = read_fixed(first / "prepared", 16384)
-            for terminal in ("committed", "restored"):
-                if (first / terminal).exists() and read_fixed(first / terminal, 16384) == prepared:
-                    return dict(phase=terminal)
-            return dict(phase="prepared")
-        return dict(phase="staged")
-    return dict(phase="source_only" if root.is_dir() else "unknown")
+        runtime = decision["runtime"]
+    elif first.exists():
+        folder = first
+        intent = json.loads(read_fixed(folder / "intent", 16384), object_pairs_hook=unique)
+        runtime = intent["image"]
+    else:
+        return dict(phase="source_only" if root.is_dir() else "unknown")
+    if not re.fullmatch("sha256:[0-9a-f]{64}", runtime):
+        raise ValueError("image")
+    terminals = [key for key in ("committed", "restored") if (folder / key).exists()]
+    if not (folder / "prepared").exists():
+        if terminals:
+            raise ValueError("terminal without preparation")
+        return dict(phase="staged", **expected)
+    prepared = read_fixed(folder / "prepared", 16384)
+    record = json.loads(prepared, object_pairs_hook=unique)
+    if (record["image"] != runtime or not all(type(record[k]) is list and len(record[k]) == 2
+                                              for k in ("old", "new"))):
+        raise ValueError("checkpoint")
+    if folder == current:
+        bound = json.dumps(decision, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        if record["window"] != hashlib.sha256(bound).hexdigest():
+            raise ValueError("decision drift")
+    elif record != dict(intent, new=record["new"]):
+        raise ValueError("intent drift")
+    if not terminals:
+        return dict(phase="prepared", **expected)
+    if len(terminals) != 1 or read_fixed(folder / terminals[0], 16384) != prepared:
+        raise ValueError("journal drift")
+    return dict(phase=terminals[0], **expected)
 
 
 def _version(value, size):
@@ -148,7 +160,7 @@ def collect_release(now, *, marker=MARKER, releases=RELEASES, ui=UI, root=PAIR, 
         pass
     try:
         progress = _phase(root)
-        result["pair"] = dict(observed_at=iso(now), **progress)
+        result["pair"] = dict(progress_at=iso(now), **progress)
         # A separate, dated proof is required for actual runtime versions.
         # Neither the source receipt nor rollback=true in H297 proves these.
         proof = json.loads(read_fixed(audit, 4096), object_pairs_hook=unique)
@@ -178,17 +190,23 @@ def release(raw, now):
         result = source(now, **empty)
     try:
         pair = raw["pair"]
-        check = source(now, pair["observed_at"])
+        progress = source(now, pair.get("progress_at", pair.get("observed_at")))
+        check = source(now, pair.get("observed_at"))
         phase = pair["phase"]
         if phase not in ("source_only", "staged", "prepared", "committed", "restored"):
             return result
         result.update(pair_freshness=check["freshness"], pair_observed_at=check["observed_at"],
                       pair_expires_at=check["expires_at"])
-        if check["freshness"] != "fresh":
+        if progress["freshness"] != "fresh":
             return result
         result["phase"] = phase
+        result["progress_at"] = progress["observed_at"]
         if phase in ("staged", "prepared"):
             result["status"] = "incomplete"
+        elif result["source_sha"]:
+            result["status"] = "partial"
+        if check["freshness"] != "fresh":
+            return result
         versions = _versions(pair)
         result.update(versions)
         if phase in ("staged", "prepared"):

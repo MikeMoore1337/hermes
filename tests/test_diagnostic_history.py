@@ -48,6 +48,15 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((partial["errors"], partial["actual"], partial["status"]), (1, 1, "error"))
         self.assertNotIn("DO_NOT_COPY", json.dumps(partial))
 
+    def test_full_timer_does_not_clear_failed_or_unconfirmed_analysis(self):
+        for status, expected in (("EVENT_FAILED_NO_RETRY", "error"),
+                                 ("EVENT_HISTORY_INSUFFICIENT", "partial"),
+                                 ("EVENT_RESERVED_UNCONFIRMED", "partial")):
+            rows = [dict(tick, status=status, event_id=5) for tick in ticks()]
+            result = diag.history({"journal": journal(rows)}, NOW)["h01"]
+            self.assertEqual((result["actual"], result["status"]), (40, expected))
+            self.assertEqual(result["failed_episodes"], int(status == "EVENT_FAILED_NO_RETRY"))
+
     def test_no_pass_without_reservation_and_opening(self):
         candidate = dict(observed_at=stamp(1), status="PASS", event_id=1, result="PRIVATE")
         data = journal([candidate])
@@ -135,6 +144,31 @@ class IncidentTests(unittest.TestCase):
         episodes = diag.history(data, NOW)["ops"]["episodes"]
         self.assertEqual([e["opening"] for e in episodes], [2, 1, 5])
         self.assertEqual(episodes[-1]["analysis"], "unknown")
+
+    def test_old_truncation_and_duplicate_ack_have_distinct_effects(self):
+        import sqlite3
+        from contextlib import closing
+        self.record(100000, "drain_failures")
+        self.record(99000)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            for _ in range(25):
+                db.execute("INSERT INTO events(fingerprint,phase,severity,title,action,created_at) "
+                           "SELECT fingerprint,phase,severity,title,action,created_at FROM events WHERE id<=2")
+        self.record(1)
+        self.assertFalse(diag.incidents(self.root, NOW)["more"])
+
+    def test_same_message_cannot_acknowledge_opening_and_recovery(self):
+        import sqlite3
+        from contextlib import closing
+        self.record(300, "drain_failures")
+        self.ack(290, 1)
+        self.record(100)
+        self.ack(90, 2)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE delivery_receipts SET telegram_message_id=987651 WHERE event_id=2")
+        event = diag.history({"ops": diag.incidents(self.root, NOW)}, NOW)["ops"]["episodes"][0]
+        self.assertIsNotNone(event["acknowledged_at"])
+        self.assertIsNone(event["recovery_ack_at"])
 
     def test_older_outcome_must_match_the_current_reservation(self):
         self.state.write_text(json.dumps(dict(utc_date="2026-12-28", calls=1, last_event_id=3,

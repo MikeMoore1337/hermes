@@ -37,9 +37,12 @@ def summarize(now, sources, overview, github, coverage, events):
                     status="attention" if services else "ok" if valid and agent == "inactive" else "unknown")
     feed = github or {}
     failures = feed.get("observer_failures", {})
-    channels = {row["event"] for row in feed.get("events", [])}
+    channels = {row["event"] for row in feed.get("events", [])
+                if now - MAX_AGE < timestamp(row["occurred_at"]) <= now}
+    ci = [row for row in feed.get("events", []) if row["candidate"] in
+          ("REVIEW_CI_FAILURE", "REVIEW_CI_UNCERTAIN")]
     observed = source(now, feed.get("observed_at"), MAX_AGE.total_seconds(),
-                      status="attention" if failures else "ok" if "observer_failures" in feed
+                      status="attention" if failures or ci else "ok" if "observer_failures" in feed
                       and "pull_request" in channels else "unknown")
     if observed["freshness"] == "fresh":
         observed.update(inspected=feed.get("inspected_count"), comments="issue_comment" in channels,
@@ -66,10 +69,19 @@ def summarize(now, sources, overview, github, coverage, events):
             critical=item["severity"] == "critical",
             confirmed=valid and "unknown" not in item["detail"])
 
+    if observed["freshness"] == "fresh":
+        for row in ci:
+            failure = row["candidate"] == "REVIEW_CI_FAILURE"
+            key = "ci:" + str(row["subject_number"])
+            reason = "Сбой CI" if failure else "Результат CI не подтверждён"
+            add(key, "github", f"{reason} · проверка №{row['subject_number']}",
+                "Проверить итог запуска GitHub Actions.", critical=failure,
+                at=iso(timestamp(row["occurred_at"])), confirmed=failure)
     for event in events:
         if event["event_id"].startswith("github_observe:observer:") and observed["freshness"] == "fresh":
             channel = event["event_id"].split(":")[-1]
-            reason = event["title"] + ". " + event["detail"]
+            reason = ("Сбой канала PR." if channel == "pull_request" else
+                      event["title"] + ". " + event["detail"])
             if channel == "pull_request" and observed["comments"]:
                 reason += " Комментарии поступают."
             add("github:" + channel, "github", reason, "Проверить последний запуск наблюдателя этого канала.")
@@ -77,24 +89,28 @@ def summarize(now, sources, overview, github, coverage, events):
     h01, ops, brc, deploy, space = (sources[key] for key in ("h01", "ops", "commander", "release", "disk"))
     if h01["status"] in ("partial", "empty", "error"):
         reason = ("История запусков пуста" if h01["actual"] is None else
+                  f"Эпизодов с неудачным разбором — {h01['failed_episodes']}" if h01["failed_episodes"] else
                   f"Ошибок за сутки — {h01['errors']}" if h01["errors"] else
+                  f"Нет подтверждения результата для запусков — {h01['unconfirmed']}" if h01["unconfirmed"] else
                   f"История неполная. Подтверждено запусков — {h01['actual']} из {h01['expected']}")
         add("h01:history", "h01", reason, "Сверить отчёт таймера с результатами запусков.",
-            confirmed=bool(h01.get("errors")))
+            confirmed=bool(h01.get("errors") or h01.get("failed_episodes")))
     if brc["status"] in ("loss", "deviation", "incomplete"):
         add("commander:presence", "commander",
             f"Обязательных подключений {brc['required_online']} из {brc['required']}. "
             f"Не найдены — {len(brc['missing'])}, вне плана — {len(brc['unexpected'])}.",
             "Сверить отклонения с подтверждённым планом Commander.", critical=bool(brc["lost"]))
     if space["status"] == "low":
-        free = f"{space['free_bytes']/2**30:.2f}".replace(".", ",")
+        free = f"{(space['free_bytes'] * 100 // 2**30) / 100:.2f}".replace(".", ",")
         add("disk:reserve", "disk", f"Свободно {free} ГиБ при резерве 5 ГиБ",
             "Проверить, что занимает место на сервере.", critical=True)
     if deploy["status"] in ("incomplete", "mismatch"):
         add("release:" + deploy["status"], "release",
+            "Подготовка пары без подтверждённого переключения" if deploy["phase"] == "staged" else
             "Переключение пары не завершено" if deploy["status"] == "incomplete" else
             "Работающая пара расходится с ожидаемыми версиями",
-            "Сверить последний этап переключения в журнале владельца.", critical=True)
+            "Сверить последний этап переключения в журнале владельца.",
+            at=deploy.get("progress_at"), critical=deploy["phase"] != "staged")
     elif deploy["status"] == "partial":
         if not deploy["brc"] or not deploy["wss"] or not deploy["expected_brc"] or not deploy["expected_wss"]:
             add("release:versions", "release", "Нет подтверждения версии или плана BRC/WSS",

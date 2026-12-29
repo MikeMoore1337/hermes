@@ -103,7 +103,7 @@ def _add_github_observations(overview, now, coverage, events):
         return
     try:
         value = validate_github_feed(raw)
-    except (FeedRefused, AttributeError, TypeError, ValueError):
+    except (FeedRefused, AttributeError, TypeError, ValueError, OverflowError):
         coverage[source]["status"] = "PARTIAL"
         coverage[source]["details"] = "Недопустимый снимок GitHub; записи скрыты"
         return
@@ -178,7 +178,7 @@ def _add_public_projects(overview, now, coverage, events):
         return
     try:
         data = validate_public_feed(overview["github_project_feed"])
-    except (ProjectFeedRefused, ValueError, TypeError, AttributeError):
+    except (ProjectFeedRefused, ValueError, TypeError, AttributeError, OverflowError):
         for source, label in _PUBLIC_SOURCES.values():
             coverage[source]["details"] = "Снимок источника не прошёл проверку"
         return
@@ -265,7 +265,7 @@ def _add_engineering_reports(overview, now, coverage, events):
         return
     try:
         report = validate_engineering_feed(overview["engineering_feed"])
-    except (EngineeringViewRefused, ValueError, AttributeError, TypeError):
+    except (EngineeringViewRefused, ValueError, AttributeError, TypeError, OverflowError):
         coverage[source]["status"] = "PARTIAL"
         coverage[source]["details"] = "Некорректный отчёт скрыт, проверка недоступна"
         return

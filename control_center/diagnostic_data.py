@@ -24,8 +24,11 @@ def iso(moment):
 
 def source(now, at=None, ttl=180, *, status="unknown", **facts):
     stamp = timestamp(at) if at else None
+    if stamp and stamp > now:
+        return {"observed_at": iso(stamp), "expires_at": None, "freshness": "future",
+                "status": "unknown", **facts}
     expires = stamp + timedelta(seconds=ttl) if stamp else None
-    freshness = ("missing" if stamp is None else "future" if stamp > now
+    freshness = ("missing" if stamp is None
                  else "stale" if now >= expires else "fresh")
     return {"observed_at": iso(stamp) if stamp else None,
             "expires_at": iso(expires) if expires else None,

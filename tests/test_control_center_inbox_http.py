@@ -76,7 +76,7 @@ class InboxHttpTests(unittest.TestCase):
         endpoint = "/api/operator/inbox"
         cookie = "hermes_cc_session=owner-session"
         read = partial(read_owner_inbox, snapshot_path=self.snapshot, **paths)
-        with patch("control_center.server.read_owner_inbox", side_effect=lambda **kw: read(now=NOW)):
+        with patch("control_center.server.read_owner_inbox", side_effect=lambda **kw: read_owner_inbox(now=NOW, **kw)):
             for case, expected in CASES.items():
                 with self.subTest(case=case):
                     write_case(root, case)
