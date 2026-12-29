@@ -202,6 +202,10 @@ for(const [name,snapshot,revision,state,check] of reports){
    assert.equal(profile.signalAge,loss.last_seen_age_seconds);
    assert.equal(profile.expected,"online");
   }
+  if(name.startsWith("expires")){
+   assert.equal(commanderPresence(snapshot,revision,now+1),null);
+   assert.equal(parseBrcSourceCheck(check,now+1),null);
+  }
   assert.equal(commanderPresence(snapshot,revision,now+289000),null);
   assert.equal(parseBrcSourceCheck(check,now+289000),null);
  });
@@ -209,7 +213,7 @@ for(const [name,snapshot,revision,state,check] of reports){
 test("a forged plan, unsupported report field or contradictory success is rejected",()=>{
  const [,packet,revision,,summary]=reports.find(([name])=>name==="substitution");
  for(const mutation of [
-  p=>p.state="ok",p=>p.plan="invented",p=>p.required_online++,p=>p.online++,
+  p=>p.state="ok",p=>p.valid_for_ms=300001,p=>p.plan="invented",p=>p.required_online++,p=>p.online++,
   p=>p.lost[0].device_id="secret",p=>p.lost[0].name=p.unexpected[0],
   p=>p.lost[0].last_seen_age_seconds=-1,p=>p.missing.push("unknown"),
   p=>p.unexpected.push(p.unexpected[0]),p=>p.required=0

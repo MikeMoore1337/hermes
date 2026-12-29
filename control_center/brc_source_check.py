@@ -8,7 +8,7 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
-from control_center.brc_snapshot import CATALOG, SCHEMA, read_snapshot
+from control_center.brc_snapshot import CATALOG, SCHEMA, STALE_AFTER_MS, read_snapshot
 
 # Operational expectation from #297, independent of the observed roster. A
 # later catalog needs a separate, reviewed match before reporting health.
@@ -25,9 +25,14 @@ def plan_for(snapshot: dict, revision: str | None) -> str | None:
     return None
 
 
-def _presence(snapshot: dict, age: int, revision: str | None) -> dict:
+def _presence(snapshot: dict, elapsed: dt.timedelta, revision: str | None) -> dict:
     """Compare only a freshly validated, owner-scoped snapshot."""
     rows = snapshot["devices"] + snapshot.get("personal_devices", []) + snapshot.get("native_devices", [])
+    # The legacy devices array covers only the primary group. Bound the
+    # whole report by the oldest online signal, including personal/native.
+    age = elapsed // dt.timedelta(seconds=1)
+    elapsed_ms = -(-elapsed // dt.timedelta(milliseconds=1))
+    oldest = max((row["last_seen_age_seconds"] for row in rows if row["status"] == "online"), default=0)
     actual = {row["name"]: row for row in rows}
     plan = plan_for(snapshot, revision)
     expected = {p["name"]: p["expected"] for group in CATALOG["profiles"].values()
@@ -59,6 +64,7 @@ def _presence(snapshot: dict, age: int, revision: str | None) -> dict:
         state = "ok"
     return {
         "plan": plan, "state": state,
+        "valid_for_ms": STALE_AFTER_MS - elapsed_ms - oldest * 1000,
         "online": sum(row["status"] == "online" for row in rows), "total": len(rows),
         "required_online": sum(name in actual and actual[name]["status"] == "online" for name in required),
         "required": len(required), "planned": planned,
@@ -73,9 +79,10 @@ def source_check(path: Path, *, now: dt.datetime | None = None, include_presence
     observed = dt.datetime.fromisoformat(
         snapshot["observed_at"].replace("Z", "+00:00")
     ).astimezone(dt.timezone.utc)
-    age = max(0, int((checked - observed).total_seconds()))
+    elapsed = max(dt.timedelta(), checked - observed)
+    age = elapsed // dt.timedelta(seconds=1)
     return {
-        **({"presence": _presence(snapshot, age, revision)} if include_presence else {}),
+        **({"presence": _presence(snapshot, elapsed, revision)} if include_presence else {}),
         "schema": snapshot["schema"],
         "source": "hermes_brc_validated_snapshot",
         "check": "snapshot_validity_only",

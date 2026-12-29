@@ -74,6 +74,10 @@ def diagnostics():
     # The plan is selected by the owner service, never by counting profiles.
     revision = "h297-2026-12-28"
     yield "planned", observation(), revision, "ok"
+    for role in ("personal_devices", "native_devices"):
+        value = observation()
+        value[role][1]["last_seen_age_seconds"] = 288
+        yield f"expires {role}", value, revision, "ok"
     for plan in (None, "unconfirmed"):
         yield f"unknown {plan}", observation(), plan, "unknown"
     yield "legacy", observation(projects=4, profiles=10), revision, "unknown"

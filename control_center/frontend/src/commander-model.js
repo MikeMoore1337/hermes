@@ -187,10 +187,12 @@ export function commanderPresence(value,revision,now=Date.now()){
  if(!snapshot)return null;
  const plan=revision===catalog.plan.revision&&snapshot.schema===catalog.plan.schema&&
    snapshot.workspaces.length===catalog.projects.length?revision:null;
- const age=Math.floor(Math.max(0,now-Date.parse(snapshot.observed_at))/1000);
+ const elapsed=Math.max(0,now-Date.parse(snapshot.observed_at));
+ const age=Math.floor(elapsed/1000);
  const devices=[...snapshot.devices,...(snapshot.personal_devices??[]),...(snapshot.native_devices??[])]
   .map(device=>({...device,expected:plan?expectations.get(device.name):null,
    signalAge:device.last_seen_age_seconds===86400?null:device.last_seen_age_seconds+age}));
+ const oldest=Math.max(0,...devices.filter(d=>d.status==="online").map(d=>d.last_seen_age_seconds));
  const byName=new Map(devices.map(d=>[d.name,d]));
  const lost=[],missing=[],unexpected=[];
  let requiredOnline=0,planned=0;
@@ -207,11 +209,14 @@ export function commanderPresence(value,revision,now=Date.now()){
  return {snapshot,devices,primary:{online:online(snapshot.devices),total:snapshot.devices.length,
    scope:snapshot.schema===fixed.version?"sandbox":"registry"},
   presence:{plan,state:conclusion(plan,missing,lost,unexpected),online:online(devices),total:devices.length,
+   valid_for_ms:(fresh-oldest)*1000-Math.ceil(elapsed),
    required_online:requiredOnline,required:plan?required:0,planned,lost,missing,unexpected}};
 }
 
-function validPresence(p,check){
- if(!exact(p,["plan","state","online","total","required_online","required","planned","lost","missing","unexpected"])||
+function validPresence(p,check,transit){
+ if(!exact(p,["plan","state","valid_for_ms","online","total","required_online","required","planned",
+     "lost","missing","unexpected"])||
+    !integer(p.valid_for_ms,0,(fresh-check.snapshot_age_seconds)*1000)||transit>p.valid_for_ms||
     !Array.isArray(p.lost)||!Array.isArray(p.missing)||!Array.isArray(p.unexpected)||
     p.state!==conclusion(p.plan,p.missing,p.lost,p.unexpected)||
     !integer(p.total,check.devices.length,registry.limit+personalNames.size+nativeNames.size)||
@@ -253,7 +258,7 @@ export function parseBrcSourceCheck(value,now=Date.now()){
     typeof value.checked_at!=="string")return null;
  const stamp=Date.parse(value.checked_at);
  if(!Number.isFinite(stamp)||Math.abs(now-stamp)>skew*1000)return null;
- if(report&&(!Array.isArray(value.devices)||value.devices.some(d=>!exact(d,deviceFields))||!validPresence(value.presence,value)))return null;
+
  if(!exact(value.verification,["snapshot","relay","oauth","tools","git","onboarding","native_host"])||
     value.verification.snapshot!=="valid"||
     !["relay","oauth","tools","git"].every(key=>value.verification[key]==="not_probed")||
@@ -263,7 +268,7 @@ export function parseBrcSourceCheck(value,now=Date.now()){
   const age=Math.max(0,now-stamp)/1000;
   if(value.snapshot_age_seconds+age>fresh||!forkDevices(value.devices,value.status)||
     value.devices.some(d=>d.status==="online"&&d.last_seen_age_seconds+age>fresh))return null;
-  return value;
+  return !report||validPresence(value.presence,value,Math.max(0,now-stamp))?value:null;
  }
  if(value.snapshot_age_seconds+Math.max(0,now-stamp)/1000>fresh||
     !Array.isArray(value.devices)||value.devices.length!==commanderDevices.length||
@@ -274,5 +279,5 @@ export function parseBrcSourceCheck(value,now=Date.now()){
       (d.status==="online"&&d.last_seen_age_seconds+Math.max(0,now-stamp)/1000>fresh)))return null;
  const online=value.devices.filter(d=>d.status==="online").length;
  if(value.status!==(online===commanderDevices.length?"online":online?"partial":"unavailable"))return null;
- return value;
+ return !report||validPresence(value.presence,value,Math.max(0,now-stamp))?value:null;
 }
