@@ -3,17 +3,19 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import subprocess
 import tempfile
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from control_center.auth import AuthConfig
 from control_center.server import make_handler
-from control_center.snapshot import UNITS
+from control_center.snapshot import UNITS, collect
 from qa_advisor.github_observe_feed import from_runs, OBSERVE_WORKFLOW_ID, OBSERVE_WORKFLOW
 
 
@@ -77,6 +79,83 @@ class InboxHttpTests(unittest.TestCase):
         self.assertEqual(self.request(port, "/api/operator/inbox?refresh=true")[0], 404)
         self.assertEqual(self.request(port, "/api/operator/inbox", method="POST")[0], 501)
         self.assertEqual(self.request(port, "/api/operator/inbox", host="evil.example")[0], 400)
+
+    def test_from_systemd_probe_to_owner_api_and_verified_recovery(self):
+        port = self.serve(auth=AuthConfig(mode="github"), oauth=_FakeOAuth())
+        cookie = "hermes_cc_session=owner-session"
+        for path in ("/api/overview", "/api/operator/inbox"):
+            self.assertEqual(self.request(port, path)[0], 401)
+
+        def capture(observed, age=0):
+            def runner(argv, **kwargs):
+                self.assertEqual(argv[:2], ["systemctl", "show"])
+                if argv[-1] != "hermes-agent-sandbox.service":
+                    return subprocess.CompletedProcess(argv, 0, "LoadState=loaded\nActiveState=active")
+                if observed == "timeout":
+                    raise subprocess.TimeoutExpired(argv, 3, stderr="DO_NOT_COPY")
+                if observed == "error":
+                    raise OSError("DO_NOT_COPY")
+                if observed == "nonzero":
+                    return subprocess.CompletedProcess(argv, 1, "DO_NOT_COPY")
+                if observed == "missing":
+                    return subprocess.CompletedProcess(argv, 0, "ActiveState=inactive")
+                if observed == "not-found":
+                    return subprocess.CompletedProcess(argv, 0, "LoadState=not-found\nActiveState=inactive")
+                return subprocess.CompletedProcess(argv, 0, f"LoadState=loaded\nActiveState={observed}")
+
+            now = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=age)
+            with patch("control_center.snapshot.read_github_observe_feed", return_value=None), \
+                    patch("control_center.snapshot.read_public_projects_feed", return_value=None), \
+                    patch("control_center.snapshot.read_engineering_feed", return_value=None), \
+                    patch("control_center.snapshot.read_owner_view", return_value=None):
+                snapshot = collect(runner, now)
+            self.snapshot.write_text(json.dumps(snapshot), encoding="utf-8")
+
+        def read(path):
+            code, headers, raw = self.request(port, path, cookie=cookie)
+            self.assertEqual(code, 200)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertNotIn(b"DO_NOT_COPY", raw)
+            return json.loads(raw)
+
+        for observed, state, reason, severity in (
+            ("inactive", "inactive", None, None),
+            ("active", "unexpected_active", None, "critical"),
+            ("failed", "failed", None, "critical"),
+            ("timeout", "unknown", "timeout", "warning"),
+            ("error", "unknown", "read_error", "warning"),
+            ("nonzero", "unknown", "read_error", "warning"),
+            ("missing", "unknown", "load_unconfirmed", "warning"),
+            ("not-found", "unknown", "load_unconfirmed", "warning"),
+            ("DO_NOT_COPY", "unknown", "unknown_state", "warning"),
+        ):
+            with self.subTest(observed=observed):
+                capture(observed)
+                overview = read("/api/overview")
+                self.assertIs(overview["agent_runtime"]["full_agent_allowed"], False)
+                self.assertEqual(overview["agent_runtime"]["scheduler_state"], "active")
+                unit = overview["services"][-1]
+                self.assertEqual((unit["state"], unit.get("reason")), (state, reason))
+                inbox = read("/api/operator/inbox")
+                self.assertFalse(inbox["actions_enabled"])
+                expected = [("systemd:agent", severity)] if severity else []
+                self.assertEqual([(e["event_id"], e["severity"]) for e in inbox["events"]], expected)
+                if severity:
+                    self.assertIn(state, inbox["events"][0]["detail"])
+                    if reason:
+                        self.assertIn(reason, inbox["events"][0]["detail"])
+
+        for _ in range(2):
+            capture("failed")
+            self.assertEqual([e["event_id"] for e in read("/api/operator/inbox")["events"]],
+                             ["systemd:agent"])
+        capture("inactive", age=181)
+        self.assertEqual(self.request(port, "/api/overview", cookie=cookie)[0], 503)
+        stale = read("/api/operator/inbox")
+        self.assertEqual(stale["sources"]["systemd"]["status"], "STALE")
+        self.assertEqual([e["event_id"] for e in stale["events"]], ["systemd:unverified"])
+        capture("inactive")
+        self.assertEqual(read("/api/operator/inbox")["events"], [])
 
     def test_oauth_denied_before_sensitive_lookups(self):
         # In OAuth mode a cookie must be verified; no ambient proxy bypass.

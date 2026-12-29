@@ -10,7 +10,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from control_center.snapshot import UNITS
+from control_center.snapshot import PROBE_REASONS, UNITS
 from control_center.github_observe_view import (
     FeedRefused, validate as validate_github_feed, fresh as github_feed_fresh,
 )
@@ -345,9 +345,22 @@ def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime 
             for item in raw:
                 code = item["state"]
                 ident = item["id"]
-                # The intentionally disabled full Agent is never treated as failed.
-                if ident == "agent" and code == "blocked":
-                    continue
+                detail = ""
+                if ident == "agent":
+                    if code == "blocked":
+                        # The old collector collapsed every non-active result.
+                        coverage["systemd"]["details"] += ". Состояние полного агента в старом снимке неизвестно"
+                        continue
+                    if code == "inactive":
+                        continue
+                    if code == "active":
+                        code = "unexpected_active"
+                    if code == "unknown":
+                        reason = item.get("reason")
+                        if type(reason) is str and reason in PROBE_REASONS:
+                            detail = f". {PROBE_REASONS[reason]} ({reason})"
+                        coverage["systemd"]["status"] = "PARTIAL"
+                        coverage["systemd"]["details"] += f". Состояние полного агента неизвестно{detail}"
                 if code == "active":
                     continue
                 if code in ("failed", "unexpected_active"):
@@ -361,7 +374,7 @@ def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime 
                              status=status, observed=stamp.isoformat().replace("+00:00", "Z"),
                              hint="Проверить состояние службы в реестре; запуск недоступен.",
                              evidence="/api/overview"),
-                    "title": LABELS[ident][0], "detail": f"Наблюдаемое состояние: {code}",
+                    "title": LABELS[ident][0], "detail": f"Наблюдаемое состояние: {code}{detail}",
                 })
         else:
             coverage["systemd"]["status"] = "STALE" if valid and not recent else "PARTIAL"
@@ -406,7 +419,15 @@ def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime 
             continue
         seen.add(ev["event_id"])
         unique.append(ev)
-    unique.sort(key=lambda ev: ({"critical": 0, "warning": 1, "info": 2}[ev["severity"]], ev["event_id"]))
+    # Within a severity, retain service and observer diagnostics ahead of
+    # routine review prompts when the bounded Inbox is full.
+    def priority(ev):
+        key = ev["event_id"]
+        diagnostic = (ev["source"] == "systemd" or key == "github_observe:stale"
+                      or key.startswith("github_observe:observer:"))
+        return ({"critical": 0, "warning": 1, "info": 2}[ev["severity"]], not diagnostic, key)
+
+    unique.sort(key=priority)
     unique = unique[:MAX_EVENTS]
     summary = {
         "total": len(unique),

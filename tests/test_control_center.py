@@ -37,7 +37,9 @@ class SnapshotTests(unittest.TestCase):
     def test_non_running_agent_does_not_report_healthy(self):
         def run(argv, **kwargs):
             return type("P", (), {"returncode": 0, "stdout": "LoadState=loaded\nActiveState=inactive\n"})()
-        self.assertEqual(collect(run)["services"][-1]["state"], "blocked")
+        snapshot = collect(run)
+        self.assertEqual(snapshot["services"][-1]["state"], "inactive")
+        self.assertFalse(snapshot["agent_runtime"]["full_agent_allowed"])
 
     def test_bounded_timer_does_not_prove_success(self):
         def run(argv, **kwargs):
@@ -46,7 +48,8 @@ class SnapshotTests(unittest.TestCase):
                                   "stdout": f"LoadState=loaded\nActiveState={state}\n"})()
         result = collect(run)
         self.assertEqual(result["services"][-2]["state"], "active")
-        self.assertEqual(result["services"][-1]["state"], "blocked")
+        self.assertEqual(result["services"][-1]["state"], "inactive")
+        self.assertFalse(result["agent_runtime"]["full_agent_allowed"])
         self.assertEqual(result["agent_runtime"]["last_useful_cycle"], "unknown")
         self.assertIn("не доказана", result["agent_policy"])
 

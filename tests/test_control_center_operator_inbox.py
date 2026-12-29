@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from control_center.operator_inbox import (
     InboxUnavailable, MAX_EVENTS, assemble, load_overview,
 )
-from control_center.snapshot import UNITS
+from control_center.snapshot import UNITS, collect
 from qa_advisor.github_observe_feed import from_runs, OBSERVE_WORKFLOW_ID, OBSERVE_WORKFLOW
 
 NOW = dt.datetime(2026, 10, 22, 12, 0, tzinfo=dt.timezone.utc)
@@ -36,6 +38,34 @@ def scheduler(counts=None, *, queue_state="available"):
 
 
 class InboxTests(unittest.TestCase):
+    def test_restricted_unit_keeps_technical_state_and_launch_denial(self):
+        for source in ("read_github_observe_feed", "read_public_projects_feed",
+                       "read_engineering_feed", "read_owner_view"):
+            self.enterContext(patch(f"control_center.snapshot.{source}", return_value=None))
+        for observed, expected, severity in (
+            ("inactive", "inactive", None),
+            ("active", "unexpected_active", "critical"),
+            ("failed", "failed", "critical"),
+            ("timeout", "unknown", "warning"),
+            ("unknown", "unknown", "warning"),
+        ):
+            def runner(argv, **kwargs):
+                state = "active"
+                if argv[-1] == "hermes-agent-sandbox.service":
+                    if observed == "timeout":
+                        raise subprocess.TimeoutExpired(argv, 3)
+                    state = observed
+                return subprocess.CompletedProcess(argv, 0, f"LoadState=loaded\nActiveState={state}\n")
+
+            with self.subTest(observed=observed):
+                snapshot = collect(runner, now=NOW)
+                self.assertIs(snapshot["agent_runtime"]["full_agent_allowed"], False)
+                self.assertEqual(snapshot["agent_runtime"]["scheduler_state"], "active")
+                inbox = assemble(snapshot, None, now=NOW)
+                signals = [(e["event_id"], e["severity"]) for e in inbox["events"]]
+                self.assertEqual((snapshot["services"][-1]["state"], signals),
+                                 (expected, [("systemd:agent", severity)] if severity else []))
+
     def test_source_coverage_not_fabricated(self):
         result = assemble(fixture(), scheduler(), now=NOW)
         self.assertEqual(result["mode"], "read_only")
@@ -50,6 +80,55 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(result["sources"]["ops_incidents"]["status"], "NOT_AVAILABLE")
         self.assertEqual(result["sources"]["github_observe"]["status"], "NOT_AVAILABLE")
         self.assertIn("не доказывает", result["note"])
+
+    def test_legacy_blocked_has_no_invented_state_or_diagnostic(self):
+        snapshot = fixture()
+        result = assemble(snapshot, None, now=NOW)
+        self.assertEqual(result["events"], [])
+        self.assertNotIn("inactive", json.dumps(result))
+        self.assertIn("неизвестно", result["sources"]["systemd"]["details"])
+        snapshot["services"][-1]["state"] = "active"
+        result = assemble(snapshot, None, now=NOW)
+        self.assertEqual(result["summary"]["critical"], 1)
+
+    def test_full_inbox_cannot_hide_observer_or_service_diagnostics_behind_comments(self):
+        from control_center import engineering_view, github_projects_view
+
+        stamp = NOW.isoformat()
+        common = {"observed_at": stamp, "owner_approval": "NOT_GRANTED", "execution_authorized": False}
+        projects = {}
+        for key, (repo, workflow_id) in github_projects_view.PROJECTS.items():
+            rows = [{"kind": "issue_comment", "number": n, "run_id": n + 10,
+                     "candidate": "REVIEW_FOLLOWUP", "occurred_at": stamp}
+                    for n in range(1, 6)] if workflow_id else []
+            projects[key] = {"repo": repo, "workflow_id": workflow_id, "events": rows,
+                             "status": "PARTIAL" if rows else "NOT_AVAILABLE", "inspected_count": len(rows)}
+        feed = self.github_feed()
+        comment = next(r for r in feed["events"] if r["event"] == "issue_comment")
+        feed.update(inspected_count=11, observer_failures={"pull_request_target": {"startup_failure": 1}},
+                    events=[dict(comment, subject_number=n, run_id=100+n) for n in range(1, 11)])
+        for age, expected in ((10, "systemd:agent"), (181, "systemd:unverified")):
+            data = fixture({"agent": "unknown"}, age_seconds=age)
+            data["github_observe_feed"] = feed
+            data["github_project_feed"] = dict(common, schema=github_projects_view.SCHEMA,
+                                               scope="PUBLIC_METADATA_ONLY", sources=projects)
+            data["engineering_feed"] = dict(common, schema=engineering_view.SCHEMA,
+                scope="SANITIZED_READONLY_ENGINEERING", sources={
+                    key: {"status": "NEEDS_REVIEW" if key == "opensource_radar" else "INCONCLUSIVE",
+                          "checked_at": stamp, "reason_count": 1} for key in engineering_view.KINDS})
+            events = assemble(data, None, now=NOW)["events"]
+            ids = {e["event_id"] for e in events}
+            self.assertEqual(len(ids), MAX_EVENTS)
+            self.assertIn(expected, ids)
+            self.assertIn("github_observe:observer:pull_request_target", ids)
+
+
+    def test_probe_text_is_never_an_inbox_instruction(self):
+        snapshot = fixture({"agent": "unknown"})
+        snapshot["services"][-1]["reason"] = "DO_NOT_COPY"
+        result = assemble(snapshot, None, now=NOW)
+        self.assertNotIn("DO_NOT_COPY", json.dumps(result))
+        self.assertEqual(result["summary"]["review"], 1)
 
     def test_incidents_and_stable_ids(self):
         data = fixture({"ops": "failed", "alerts": "unknown", "agent": "unexpected_active"})
