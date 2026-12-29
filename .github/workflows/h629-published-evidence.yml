@@ -9,6 +9,12 @@ permissions:
 jobs:
   read-only-import:
     if: github.repository == 'MikeMoore1337/hermes' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'qa/629-jobbench-export'
+    strategy:
+      fail-fast: false
+      matrix:
+        bridge: [shell, python]
+    env:
+      BRIDGE: ${{ matrix.bridge }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -75,10 +81,23 @@ jobs:
               print("CAMPAIGN=pilot-v1 DATASET=" + manifest["dataset_revision"] + " ACTOR=" + manifest["models"]["actor"])
               for path in ("source-provenance.json", "phase-provenance.json", "runtime-provenance.json"):
                   metadata = json.loads(record(path)[1])
-                  print(path, sorted(k for k in metadata if re.fullmatch("[a-z_]{1,34}", k)))
-                  for key in ("experiment_commit", "harness2_revision", "commit"):
-                      if re.fullmatch("[0-9a-f]{40}", str(metadata.get(key))):
-                          print(key, metadata[key])
+                  if path == "source-provenance.json":
+                      assert metadata["dataset_revision"] == manifest["dataset_revision"]
+                  rows = metadata if isinstance(metadata, list) else [metadata]
+                  print(path, len(rows), "entries")
+                  for row in rows:
+                      assert isinstance(row, dict)
+                      print("H629_FIELDS", sorted(k for k in row if re.fullmatch("[a-z_]{1,34}", k))[:12])
+                      for key, value in row.items():
+                          if re.fullmatch("[a-z_]{1,34}", key) and re.fullmatch("[0-9a-f]{40}", str(value)):
+                              print("H629_REVISION", key, value)
+                      if row.get("phase") in ("smoke", "adapt", "evaluate", "report"):
+                          print("H629_PHASE", row["phase"])
+              print("H629_ENTRY", os.environ["BRIDGE"])
+              if os.environ["BRIDGE"] == "python":
+                  import sys
+                  sys.path.insert(0, str(Path.cwd() / "scripts"))
+                  from harness2_upstream_manifest import read_external_summary
               runs = home / "published" / "runs"
               os.environ["HARNESS2_RUNS_DIR"] = str(runs)
               cases = {
@@ -97,9 +116,12 @@ jobs:
                   path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                   with path.open("xb") as out:
                       out.write(raw)
-                  result = subprocess.run(["bash", "scripts/harness2_upstream.sh", "summary", rel],
-                                          capture_output=True, check=True, timeout=30)
-                  report = json.loads(result.stdout)
+                  if os.environ["BRIDGE"] == "python":
+                      report = read_external_summary(rel)
+                  else:
+                      result = subprocess.run(["bash", "scripts/harness2_upstream.sh", "summary", rel],
+                                              capture_output=True, check=True, timeout=30)
+                      report = json.loads(result.stdout)
                   assert report["source_file_sha256"] == digest and report["upstream_sha"] == pin
                   assert report["claimed_task_id"] == task.replace("__", "/") and report["budget_k"] == 1
                   assert report["review_status"] == "SOURCE_METADATA_ONLY"
