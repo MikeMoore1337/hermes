@@ -1,9 +1,9 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from "react";
-import {Activity,ArrowUpRight,Check,Clipboard,ExternalLink,FolderGit2,
+import {Activity,ArrowUpRight,Check,CircleAlert,Clipboard,ExternalLink,FolderGit2,
   GitBranch,HardDrive,LockKeyhole,Monitor,RefreshCw,Search,Server,ShieldCheck,
   ShieldAlert,Workflow} from "lucide-react";
-import {commanderDevices,commanderProjects,operationLabels,parseBrcObservation,
-  parseBrcSourceCheck,personalSettingLabels,projectSandboxRoot} from "./commander-model.js";
+import {commanderPresence,commanderProjects,operationLabels,parseBrcObservation,
+  parseBrcSourceCheck,personalSettingLabels,planHeader,projectSandboxRoot,reportHeader} from "./commander-model.js";
 import "./commander.css";
 
 // This is an Orbit 3.0 module, not a second standalone application.
@@ -20,6 +20,7 @@ const projects=[
 const errorText={
  not_loaded:"Нет проверенного снимка BRC.",
  auth:"Сессия Control Center не подтверждена. Войдите через GitHub и обновите страницу.",
+ changed:"Данные изменились. Обновите снимок для повторного сравнения.",
  stale:"Нет свежего наблюдения BRC. Проверьте relay и обновление снимка.",
  invalid:"Источник вернул неподтверждённые данные. Статусы скрыты.",
  network:"Не удалось получить снимок BRC. Проверьте соединение и повторите запрос."
@@ -69,6 +70,90 @@ function SectionHead({number,title,sub,children}){
    <h2>{title}</h2>{sub&&<p>{sub}</p>}</div>{children}
  </div>;
 }
+function signalTime(age){
+ if(age===null)return "Время последнего сигнала неизвестно";
+ const hours=Math.floor(age/3600),minutes=Math.floor(age/60)%60;
+ return "Последний сигнал "+(hours?hours+" ч ":"")+(minutes?minutes+" мин ":"")+age%60+" с назад";
+}
+function Deviations({presence}){
+ if(!presence)return null;
+ const {lost,missing,unexpected}=presence;
+ if(!lost.length&&!missing.length&&!unexpected.length)return null;
+ return <div id="brc-deviations" className="oc-deviations">
+  {lost.map(row=><div key={row.name}>
+   <CircleAlert size={20} aria-hidden="true"/><strong>Нет связи с обязательным профилем</strong>
+   <b>{row.name}</b><span>{signalTime(row.last_seen_age_seconds)}</span>
+  </div>)}
+  {missing.length>0&&<div><CircleAlert size={20} aria-hidden="true"/>
+   <strong>В снимке нет данных о профилях</strong><b>{missing.join(", ")}</b>
+  </div>}
+  {unexpected.length>0&&<div><CircleAlert size={20} aria-hidden="true"/>
+   <strong>Состояние отличается от плана</strong><b>{unexpected.join(", ")}</b>
+  </div>}
+ </div>;
+}
+function requiredCount(presence){
+ return presence?.plan&&presence.state!=="incomplete"
+  ?presence.required_online+" из "+presence.required:"—";
+}
+function Summary({view,forkView,loading}){
+ const {snapshot,primary,presence:p}=view??{};
+ const reachable=snapshot?.workspaces.filter(w=>w.state==="reachable_not_git_verified").length;
+ const health=!p?(loading?"Загрузка…":"Снимок недоступен"):
+  p.state==="unknown"?"План не подтверждён":p.state==="incomplete"?"Неполные данные":"На связи";
+ const planned=p?.planned??0;
+ return <>
+  <div className="oc-summary" role="group" aria-label="Сводка Hermes BRC">
+   <div><span>ОБЯЗАТЕЛЬНЫЕ</span>
+    <strong id="brc-required-count" className={p?.lost.length?"oc-loss":undefined}
+     aria-describedby={p?.lost.length?"brc-deviations":undefined}>{requiredCount(p)}</strong>
+    <small id="brc-health">{health}</small></div>
+   <div><span>ВСЕ ПРОФИЛИ</span><strong id="brc-device-count">{p?p.online+"/"+p.total:"—"}</strong>
+    <small>{!p?.total?"Нет данных":planned===1?"1 отключён по плану":
+      planned?planned+" отключены по плану":"На связи"}</small></div>
+   <div><span>{forkView?"УСТРОЙСТВА РЕЕСТРА":"ИЗОЛИРОВАННЫЕ СРЕДЫ"}</span>
+    <strong id="brc-primary-count">{primary?primary.online+"/"+primary.total:"—"}</strong>
+    <small>{primary?.total?"На связи":"Нет данных"}</small></div>
+   <div><span>{forkView?"ПРОЕКТЫ В РЕЕСТРЕ":"ПРОЕКТЫ В SANDBOX"}</span>
+    <strong id="brc-project-count">{snapshot?reachable+"/"+snapshot.workspaces.length:"—"}</strong>
+    <small>{snapshot?"По данным снимка":"Нет данных"}</small></div>
+  </div>
+  <Deviations presence={p}/>
+ </>;
+}
+function diagnosticText(p){
+ const boundary=" Доступность инструментов и Git не проверены.";
+ if(p.state==="ok")return "Все обязательные профили на связи."+boundary;
+ if(p.state==="incomplete")return "Снимок неполный. Проверить все обязательные подключения не удалось."+boundary;
+ if(p.state==="loss")return "Обязательные профили на связи — "+requiredCount(p)+"."+boundary;
+ if(p.state==="deviation")return "Обязательные профили на связи. Есть отклонения от плана отключений."+boundary;
+ return (p.online<p.total?"По снимку часть устройств недоступна. ":"")+"Состав обязательных профилей не подтверждён."+boundary;
+}
+// A manual check can race with a new publication. Never combine two rosters.
+function matchesObservation(check,view){
+ if(!view||check.schema!==view.snapshot.schema||check.devices.length!==view.primary.total)return false;
+ const {snapshot,presence}=view,report=check.presence;
+ if(check.devices.some(d=>!snapshot.devices.some(row=>row.name===d.name&&row.status===d.status)))return false;
+ if(!report)return true; // Older servers only verify the primary group.
+ const sameNames=(a,b)=>a.length===b.length&&a.every(name=>b.includes(name));
+ return ["plan","state","online","total","required_online","required","planned"].every(k=>report[k]===presence[k])&&
+  sameNames(report.missing,presence.missing)&&sameNames(report.unexpected,presence.unexpected)&&
+  sameNames(report.lost.map(d=>d.name),presence.lost.map(d=>d.name));
+}
+function sourceText(result,view,now){
+ if(typeof result==="string")return result;
+ const check=parseBrcSourceCheck(result,now);
+ if(!check||!view)return "Результат проверки устарел. Обновите снимок.";
+ const {primary,presence:p}=view;
+ const group=primary.scope==="sandbox"?"Изолированные среды":"Устройства реестра";
+ let scope=group+" онлайн "+primary.online+"/"+primary.total+".";
+ if(check.presence){
+  scope+=" Все профили "+p.online+"/"+p.total+".";
+  scope+=p.state==="unknown"?" План не подтверждён.":p.state==="incomplete"?" Неполные данные.":
+   " Обязательные на связи — "+requiredCount(p)+".";
+ }
+ return "Снимок проверен "+formatTime(check.checked_at)+". "+scope+" Relay, OAuth, MCP, Git и права ОС не проверялись.";
+}
 function PersonalActivity({devices,now}){
  return <section className="oc-panel oc-personal-activity" aria-labelledby="brc-personal-title">
   <div className="oc-section-head"><h2 id="brc-personal-title">Операции и настройки</h2></div>
@@ -105,7 +190,7 @@ export default function HermesCommander(){
  const [observation,setObservation]=useState(null);
  const [forkSeen,setForkSeen]=useState(false);
  const [fault,setFault]=useState("not_loaded");
- const [busy,setBusy]=useState(false);
+ const [busy,setBusy]=useState(true);
  const [sourceBusy,setSourceBusy]=useState(false);
  const [sourceResult,setSourceResult]=useState("Проверка источника не выполнялась");
  const [clientStatus,setClientStatus]=useState("Выберите проект для проверки в своём MCP-клиенте.");
@@ -113,8 +198,23 @@ export default function HermesCommander(){
  const [refreshEpoch,setRefreshEpoch]=useState(0);
  const [now,setNow]=useState(Date.now());
  const codeRef=useRef(null);
- const live=observation?parseBrcObservation(observation,now):null;
- const forkView=observation?observation.schema===2:forkSeen;
+ const sourceRequest=useRef(null);
+ const view=useMemo(()=>observation?commanderPresence(observation.snapshot,observation.plan,now):null,[observation,now]);
+ const live=view?.snapshot;
+ const forkView=live?view.primary.scope==="registry":forkSeen;
+ // Expire the rendered claim even if the next network refresh is still pending.
+ useEffect(()=>{
+  if(!view||document.hidden)return;
+  let deadline=now+view.presence.valid_for_ms;
+  if(sourceResult.presence){
+   const expiry=Date.parse(sourceResult.checked_at)+sourceResult.presence.valid_for_ms;
+   if(expiry>=now)deadline=Math.min(deadline,expiry);
+  }
+  const remaining=deadline-Date.now()+1;
+  const delay=view.presence.lost.length?Math.min(1000,remaining):remaining;
+  const timer=setTimeout(()=>setNow(Date.now()),Math.max(1,delay));
+  return()=>clearTimeout(timer);
+ },[view,sourceResult,now]);
  const choices=useMemo(()=>forkView?(live?.workspaces??[]).map(w=>({
    repo:w.name,name:w.name,branch:w.branch,root:w.root,deviceName:w.device_name,
    caption:"Рабочий каталог из реестра"
@@ -138,6 +238,7 @@ export default function HermesCommander(){
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),8000);
   setBusy(true);
+  setSourceBusy(false);
   setSourceResult("Проверка источника не выполнялась");
   (async()=>{
    try{
@@ -149,57 +250,65 @@ export default function HermesCommander(){
     if(!response.ok)throw Error("network");
     let data;
     try{data=await response.json();}catch(_){throw Error("invalid");}
-    const verified=parseBrcObservation(data);
+    const received=Date.now();
+    const verified=parseBrcObservation(data,received);
     if(!verified)throw Error("invalid");
-    if(active){setObservation(verified);setForkSeen(verified.schema===2);setFault("");setNow(Date.now());}
+    if(active){
+     setObservation({snapshot:verified,plan:response.headers.get(planHeader)});
+     setForkSeen(verified.schema===2);setFault("");setNow(received);
+    }
    }catch(error){
     if(active){setObservation(null);
       setFault(Object.hasOwn(errorText,error.message)?error.message:"network");}
    }finally{clearTimeout(timeout);if(active)setBusy(false);}
   })();
-  return()=>{active=false;clearTimeout(timeout);controller.abort();};
+  return()=>{
+   active=false;clearTimeout(timeout);controller.abort();
+   sourceRequest.current?.abort();sourceRequest.current=null;
+  };
  },[refreshEpoch]);
 
  const personal=live?.personal_devices??[];
  const nativeRead=live?.native_devices??[];
- const devices=live?[...live.devices,...personal,...nativeRead]:[];
- const online=devices.filter(d=>d.status==="online").length;
- const state=online&&online===devices.length?"online":online?"partial":"unavailable";
- const reachable=live?.workspaces.filter(w=>w.state==="reachable_not_git_verified").length;
+ const devices=view?.devices??[];
  const deviceState=live?.schema===2?live.devices.find(d=>d.name===current.deviceName)?.status:live?.devices[0]?.status;
  const selectedState=live?deviceState:undefined;
- const diagnostic=!live?"Диагностика: "+(errorText[fault]||errorText.stale):
-    state==="online"?"Снимок свежий, устройства на связи. Доступность инструментов и Git не проверены.":
-    state==="partial"?"Свежий снимок: часть устройств недоступна. Проверьте соединение через Hermes MCP.":
-    "Свежий снимок: устройства недоступны. Проверьте состояние relay и агентов.";
+ const loading=busy&&!observation&&fault==="not_loaded";
+ const diagnostic=loading?"Получаем снимок BRC…":view?diagnosticText(view.presence):errorText[fault]||errorText.stale;
 
  const checkSource=async()=>{
-  if(sourceBusy)return;
+  if(sourceBusy||busy)return;
   setSourceBusy(true);
   setSourceResult("Проверяется сохранённый снимок. Команды на устройства не выполняются.");
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
+  sourceRequest.current=controller;
   try{
    const response=await fetch(SOURCE_URL,{
-    credentials:"same-origin",cache:"no-store",signal:controller.signal
+    credentials:"same-origin",cache:"no-store",signal:controller.signal,headers:{[reportHeader]:"1"}
    });
-   if(response.status===401)throw Error("Требуется авторизация через GitHub.");
-   if(response.status===503)throw Error("Снимок недоступен или устарел.");
-   if(!response.ok)throw Error("Проверка источника не выполнена.");
+   if(response.status===401)throw Error("auth");
+   if(response.status===503)throw Error("stale");
+   if(!response.ok)throw Error("network");
    let value;
-   try{value=await response.json();}catch(_){throw Error("Некорректный ответ источника.");}
-   const checked=parseBrcSourceCheck(value);
-   if(!checked)throw Error("Некорректный ответ источника.");
-   const number=checked.devices.filter(d=>d.status==="online").length;
-   const presence=checked.devices.length?(checked.schema===1?". Sandbox онлайн ":". Основной список онлайн ")+
-     number+"/"+checked.devices.length:"";
-   setSourceResult("Источник: проверенный снимок "+checked.snapshot_age_seconds+
-    " с назад"+presence+". Relay, OAuth, команды и Git не проверялись.");
+   try{value=await response.json();}catch(_){throw Error("invalid");}
+   const received=Date.now(),checked=parseBrcSourceCheck(value,received);
+   if(!checked)throw Error("invalid");
+   if(sourceRequest.current!==controller)return;
+   setNow(received);
+   if(!matchesObservation(checked,view)){
+    setObservation(null);setFault("changed");setSourceResult(errorText.changed);
+   }else setSourceResult(checked);
   }catch(error){
-   const messages=["Требуется авторизация через GitHub.","Снимок недоступен или устарел.",
-    "Некорректный ответ источника."];
-   setSourceResult(messages.includes(error.message)?error.message:
-    "Не удалось проверить снимок. Повторите запрос после восстановления связи.");
-  }finally{clearTimeout(timeout);setSourceBusy(false);}
+   if(sourceRequest.current!==controller)return;
+   const messages={auth:"Требуется авторизация через GitHub.",stale:"Снимок недоступен или устарел.",
+    invalid:"Некорректный ответ источника."};
+   if(Object.hasOwn(messages,error.message)){
+    setObservation(null);setFault(error.message);setSourceResult(messages[error.message]);
+   }else setSourceResult("Не удалось проверить снимок. Повторите запрос после восстановления связи.");
+  }finally{
+   clearTimeout(timeout);
+   if(sourceRequest.current===controller){sourceRequest.current=null;setSourceBusy(false);}
+  }
  };
  const copyPath=async()=>{
   try{
@@ -228,36 +337,24 @@ export default function HermesCommander(){
   <header className="oc-intro">
    <div><span className="orbit-section-code">HERMES COMMANDER / WORKSPACE CONTROL</span>
     <h1 id="brc-title">Рабочие пространства</h1>
-    <p>{forkView?"Выберите проект и проверьте его состояние по снимку. Выполнение команд и доступ к хосту не проверены.":
-      "Выберите проект и проверьте его доступность в изолированной среде. Выполнение команд и доступ к Windows не подразумеваются."}</p>
+    <p>Данные из снимка BRC. Доступность инструментов MCP, Git и права ОС не проверены.</p>
    </div>
    <div className="oc-intro-symbol" aria-hidden="true">
     <img src="/orbit-brand.svg" width="72" height="72" alt=""/>
     <div><strong>HERMES / BRC</strong><span>НАБЛЮДЕНИЕ · ТОЛЬКО ЧТЕНИЕ</span></div>
    </div>
   </header>
-  <div className="oc-summary" aria-label="Сводка Hermes BRC">
-   <div><span>СОСТОЯНИЕ ИСТОЧНИКА</span><strong id="brc-health">
-     {state==="online"?"Hermes BRC · подключён":
-      state==="partial"?"Hermes BRC · частичное подключение":"Hermes BRC · статус недоступен"}</strong>
-     <small id="brc-time">{live?formatTime(live.observed_at):"Нет проверенного снимка"}</small></div>
-   <div><span>УСТРОЙСТВА НА СВЯЗИ</span><strong id="brc-device-count">{live?online+"/"+devices.length:"—"}</strong>
-    <small>Присутствие не подтверждает работу инструментов</small></div>
-   <div><span>{forkView?"ПРОЕКТЫ В РЕЕСТРЕ":"ПРОЕКТЫ В SANDBOX"}</span><strong id="brc-project-count">{live?reachable+"/"+live.workspaces.length:"—"}</strong>
-    <small>Git и полномочия не проверены</small></div>
-   <div><span>РЕЖИМ ДОСТУПА</span><strong className="oc-readonly">READ / ONLY</strong>
-    <small>Запуск команд через браузер недоступен</small></div>
-  </div>
+  <Summary view={view} forkView={forkView} loading={loading}/>
   <div className="oc-actions">
-   <div><span className={"oc-health-led "+(state||"unknown")} aria-hidden="true"/>
-    <span>{live?"Получены проверенные метаданные BRC":"Подтверждённого состояния BRC нет"}</span></div>
+   <div><span id="brc-time">{live?"Снимок BRC · "+formatTime(live.observed_at):
+    loading?"Получаем снимок BRC…":"Нет проверенного снимка"} · Только чтение</span></div>
    <div><button id="brc-refresh" type="button" className="oc-action" onClick={refresh} disabled={busy}>
      <RefreshCw size={15} className={busy?"spin":""} aria-hidden="true"/>{busy?"Обновление…":"Обновить снимок"}</button>
-    <button id="brc-check-source" type="button" className="oc-action" onClick={checkSource} disabled={sourceBusy}>
+    <button id="brc-check-source" type="button" className="oc-action" onClick={checkSource} disabled={sourceBusy||busy}>
      <ShieldCheck size={15} aria-hidden="true"/>{sourceBusy?"Проверка…":"Проверить источник"}</button>
    </div>
   </div>
-  {!live&&<div id="brc-error" className="oc-error" role="alert">
+  {!live&&!loading&&<div id="brc-error" className="oc-error" role="alert">
     <ShieldAlert size={19} aria-hidden="true"/>{errorText[fault]||errorText.stale}
   </div>}
   <div className="oc-workgrid">
@@ -307,7 +404,7 @@ export default function HermesCommander(){
   <div className="oc-bottomgrid">
    <section className="oc-panel" aria-labelledby="oc-device-title">
     <SectionHead number="03 / ПРИСУТСТВИЕ" title="Устройства">
-      <span id="brc-devices-label" className="oc-section-info">{live?online+" ONLINE":"Нет данных"}</span>
+      <span id="brc-devices-label" className="oc-section-info">{view?view.presence.online+"/"+view.presence.total+" на связи":"Нет данных"}</span>
     </SectionHead>
     <ul id="brc-devices" className="oc-devices" aria-label="Статусы устройств">
      {!live?<li className="oc-empty">Свежие данные устройств недоступны</li>:
@@ -315,9 +412,11 @@ export default function HermesCommander(){
       devices.map((d,i)=>{
        const Icon=(live.schema===1&&i===0)||d.name==="H454 Windows personal Commander"||
          (d.configured_access==="read_only"&&d.name.includes("Windows"))?Monitor:Server;
-       const age=d.last_seen_age_seconds+Math.max(0,Math.floor((now-Date.parse(live.observed_at))/1000));
+       const expected=d.expected==="online"?"Обязательный профиль":
+        d.expected==="paused"?"По плану приостановлен":d.expected==="offline"?"По плану отключён":null;
        return <li key={d.name}><span className="oc-device-icon"><Icon size={18} aria-hidden="true"/></span>
-        <div><strong>{d.name}</strong><small>Последний сигнал: ~{age} с назад (по снимку)</small>
+        <div><strong>{d.name}</strong>{expected&&<small>{expected}</small>}
+         <small>{d.signalAge===null?"Время последнего сигнала неизвестно":"Последний сигнал: ~"+d.signalAge+" с назад (по снимку)"}</small>
          {Object.hasOwn(d,"agent_version")&&<small>Версия агента: {d.agent_version??"Нет данных"}</small>}
          {d.configured_access==="read_only"&&<small>Профиль: только чтение · права ОС не проверены</small>}</div>
         <Status status={d.status}/></li>;
@@ -333,7 +432,7 @@ export default function HermesCommander(){
      <div><span><ShieldCheck size={16} aria-hidden="true"/> Новые проекты</span><strong className="oc-unverified">Не допущено</strong></div>
     </div>
     <p id="brc-diagnostic" className="oc-diagnostic" role="status">{diagnostic}</p>
-    <p id="brc-source-result" className="oc-diagnostic" role="status">{sourceResult}</p>
+    <p id="brc-source-result" className="oc-diagnostic" role="status">{sourceText(sourceResult,view,now)}</p>
    </section>
   </div>
   {personal.length>0&&<PersonalActivity devices={personal} now={now}/>}

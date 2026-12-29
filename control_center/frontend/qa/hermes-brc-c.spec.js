@@ -1,4 +1,6 @@
 import {test,expect} from "@playwright/test";
+import {execFileSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
 // #455 approved C visual. Always synthetic API: never use live owner credentials.
 test.use({serviceWorkers:"block"});
 const projects=[
@@ -180,7 +182,9 @@ for(const width of [320,1440]){
 test("concept C reads only sanitized source and switches five projects",async({page})=>{
  await page.setViewportSize({width:1440,height:900});await setup(page);
  await expect(page.getByRole("heading",{name:"Рабочие пространства"})).toBeVisible();
- await expect(page.locator("#brc-health")).toHaveText("Hermes BRC · подключён");
+ await expect(page.locator("#brc-health")).toHaveText("План не подтверждён");
+ await expect(page.locator("#brc-primary-count")).toHaveText("3/3");
+ await expect(page.locator("#brc-required-count")).toHaveText("—");
  await expect(page.locator("#brc-device-count")).toHaveText("3/3");
  await expect(page.locator("#brc-project-count")).toHaveText("5/5");
  await expect(page.locator("#brc-devices li")).toHaveCount(3);
@@ -348,4 +352,148 @@ test("guided check stays non-executing with offline API and clipboard denial",as
   inner:window.innerWidth,scroll:document.documentElement.scrollWidth
  }));
  expect(geometry.scroll).toBeLessThanOrEqual(geometry.inner+1);
+});
+
+// Use the very same synthetic observations and owner reports as the Python and JS contracts.
+const cases=JSON.parse(execFileSync("python3",["-B",
+ fileURLToPath(new URL("../../../tests/commander_cases.py",import.meta.url)),"--reports"
+],{encoding:"utf8"}));
+const lostName="H454 YFC VPS personal Commander";
+const observed=new Date("2026-12-29T13:40:10.000Z");
+const checkedAt=new Date(observed.getTime()+12000);
+async function showCase(page,name,{clock=false}={}){
+ const [,packet,revision,,report]=structuredClone(cases.find(row=>row[0]===name));
+ packet.observed_at=observed.toISOString();
+ report.checked_at=checkedAt.toISOString();
+ if(clock){
+  await page.clock.install({time:new Date(observed)});
+  await page.clock.pauseAt(checkedAt);
+ }else await page.clock.setFixedTime(checkedAt);
+ await page.route("**/api/auth/session",route=>route.fulfill({json:{mode:"proxy",authenticated:true}}));
+ await page.route("**/api/overview",route=>route.fulfill({json:{
+  schema:1,mode:"read_only",generated_at:checkedAt.toISOString(),services:[]
+ }}));
+ await page.route("**/api/providers/hermes-brc",route=>route.fulfill({
+  headers:revision?{"X-Hermes-BRC-Plan":revision}:{},json:packet
+ }));
+ await page.route("**/api/providers/hermes-brc/source-check",route=>route.fulfill({json:report}));
+ await page.goto("/hermes-brc");
+ await expect(page.locator("#brc-time")).toContainText("29.12.2026");
+}
+async function evidence(page,testInfo,width,state){
+ const file="fork-evidence-"+width+"-commander-"+state+".png";
+ const path=testInfo.outputPath(file);
+ await page.screenshot({path,animations:"disabled"});
+ await testInfo.attach(file,{path,contentType:"image/png"});
+}
+test.describe("Commander required profiles",()=>{
+ test.use({timezoneId:"Europe/Moscow",colorScheme:"dark",reducedMotion:"reduce"});
+ for(const width of [320,393,768,1440]){
+  test("lost profile, exact signal age and coverage at "+width,async({page},testInfo)=>{
+   const errors=[];
+   page.on("pageerror",error=>errors.push(error.message));
+   await page.setViewportSize({width,height:width<600?852:900});
+   await showCase(page,"lost");
+   await expect(page.locator("#brc-required-count")).toHaveText("8 из 9");
+   await expect(page.locator("#brc-device-count")).toHaveText("8/11");
+   await expect(page.locator("#brc-primary-count")).toHaveText("3/3");
+   await expect(page.locator("#brc-project-count")).toHaveText("5/5");
+   await expect(page.locator(".oc-summary")).toContainText("2 отключены по плану");
+   const warning=page.locator("#brc-deviations");
+   await expect(warning).toContainText("Нет связи с обязательным профилем");
+   await expect(warning).toContainText(lostName);
+   const accent=await warning.locator("strong").evaluate(node=>getComputedStyle(node).color);
+   await expect(page.locator("#brc-required-count")).toHaveCSS("color",accent);
+   await expect(page.locator("#brc-device-count")).not.toHaveCSS("color",accent);
+   await expect(warning).toContainText("Последний сигнал 2 мин 17 с назад");
+   await expect(page.locator(".oc-intro")).toContainText("MCP, Git и права ОС не проверены");
+   await expect(page.locator("#brc-devices li").filter({hasText:lostName})).toContainText("137 с назад");
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width+1);
+   await evidence(page,testInfo,width,"loss");
+   const action=page.getByRole("button",{name:"Проверить источник"});
+   await page.getByRole("button",{name:"Обновить снимок"}).focus();
+   await page.keyboard.press("Tab");
+   await expect(action).toBeFocused();
+   const sent=page.waitForRequest("**/api/providers/hermes-brc/source-check");
+   await page.keyboard.press("Enter");
+   const req=await sent;
+   expect(req.method()).toBe("GET");
+   expect(await req.headerValue("x-hermes-brc-report")).toBe("1");
+   const result=page.locator("#brc-source-result");
+   await expect(result).toContainText("8 из 9");
+   await expect(result).toContainText("8/11");
+   await expect(result).toContainText("3/3");
+   await expect(result).toContainText("не проверялись");
+   expect(errors).toEqual([]);
+  });
+ }
+ for(const width of [393,1440]){
+  test("planned offline and paused are not losses at "+width,async({page},testInfo)=>{
+   await page.setViewportSize({width,height:width===393?852:900});
+   await showCase(page,"planned");
+   await expect(page.locator("#brc-required-count")).toHaveText("9 из 9");
+   await expect(page.locator("#brc-device-count")).toHaveText("9/11");
+   await expect(page.locator("#brc-deviations")).toHaveCount(0);
+   await expect(page.locator("#brc-diagnostic")).toContainText("Все обязательные профили на связи");
+   await expect(page.locator("#brc-devices li").filter({hasText:"По плану"})).toHaveCount(2);
+   await evidence(page,testInfo,width,"planned");
+  });
+ }
+ test("replacement keeps total but cannot mask a loss",async({page})=>{
+  await showCase(page,"substitution");
+  await expect(page.locator("#brc-device-count")).toHaveText("9/11");
+  await expect(page.locator("#brc-required-count")).toHaveText("8 из 9");
+  await expect(page.locator("#brc-deviations")).toContainText(lostName);
+  await expect(page.locator("#brc-deviations")).toContainText("H454 Windows SCM read-only");
+  await expect(page.locator("#brc-diagnostic")).not.toContainText("Все обязательные профили на связи");
+ });
+ test("incomplete and unconfirmed plans never show success",async({page})=>{
+  for(const name of ["unknown unconfirmed","incomplete","missing required","registry","legacy"]){
+   await showCase(page,name);
+   await expect(page.locator("#brc-required-count")).toHaveText("—");
+   await expect(page.locator("#brc-health")).toHaveText(
+    ["incomplete","missing required"].includes(name)?"Неполные данные":"План не подтверждён");
+   await expect(page.locator("#brc-diagnostic")).not.toContainText("Все обязательные профили на связи");
+   if(name==="missing required")await expect(page.locator("#brc-deviations")).toContainText(lostName);
+   if(name==="registry")await expect(page.locator(".oc-summary")).not.toContainText("ИЗОЛИРОВАННЫЕ СРЕДЫ");
+  }
+ });
+ test("a mismatched source report invalidates the displayed counts",async({page})=>{
+  await showCase(page,"lost");
+  const check=structuredClone(cases.find(row=>row[0]==="planned")[4]);
+  check.checked_at=checkedAt.toISOString();
+  await page.route("**/api/providers/hermes-brc/source-check",route=>route.fulfill({json:check}));
+  await page.getByRole("button",{name:"Проверить источник"}).click();
+  await expect(page.locator("#brc-source-result")).toContainText("Данные изменились");
+  await expect(page.locator("#brc-error")).toContainText("Обновите снимок");
+  await expect(page.locator("#brc-required-count")).toHaveText("—");
+  await expect(page.locator("#brc-devices-label")).toHaveText("Нет данных");
+  await page.getByRole("button",{name:"Обновить снимок"}).click();
+  await expect(page.locator("#brc-required-count")).toHaveText("8 из 9");
+  await expect(page.locator("#brc-deviations")).toContainText(lostName);
+ });
+ test("a 503 on explicit check clears previously healthy data",async({page})=>{
+  await showCase(page,"planned");
+  await expect(page.locator("#brc-required-count")).toHaveText("9 из 9");
+  await page.route("**/api/providers/hermes-brc/source-check",route=>route.fulfill({status:503,json:{}}));
+  await page.getByRole("button",{name:"Проверить источник"}).click();
+  await expect(page.locator("#brc-required-count")).toHaveText("—");
+  await expect(page.locator("#brc-diagnostic")).toContainText("Нет свежего наблюдения");
+  await expect(page.locator("#brc-source-result")).toContainText("устарел");
+ });
+ test("no invented signal time for a missing timestamp",async({page})=>{
+  await showCase(page,"no timestamp");
+  await expect(page.locator("#brc-deviations")).toContainText("Время последнего сигнала неизвестно");
+  await expect(page.locator("#brc-devices li").filter({hasText:lostName})).not.toContainText("86400");
+ });
+ test("an open page expires both the summary and source check before the next refresh",async({page})=>{
+  await showCase(page,"expires personal_devices",{clock:true});
+  await expect(page.locator("#brc-required-count")).toHaveText("9 из 9");
+  await page.getByRole("button",{name:"Проверить источник"}).click();
+  await expect(page.locator("#brc-source-result")).toContainText("9 из 9");
+  await page.clock.runFor(1);
+  await expect(page.locator("#brc-error")).toBeVisible();
+  await expect(page.locator("#brc-required-count")).toHaveText("—");
+  await expect(page.locator("#brc-source-result")).not.toContainText("9 из 9");
+ });
 });
