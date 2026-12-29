@@ -71,7 +71,14 @@ def scope(key, report, number, sha):
         if type(refs) is not list or len(refs) > 24:
             raise ValueError("window")
         matches = [r for r in refs if type(r["number"]) is int and r["number"] == number]
-        window = f"окно из {len(refs)} PR"
+        reasons = report["reasons"]
+        window = ("неполное окно" if "pr_window_incomplete" in reasons else "окно") + f" из {len(refs)} PR"
+        if report["evidence_verified"] is not True:
+            window += " · исходные сведения независимо не проверены"
+        if "stale_evidence" in reasons:
+            window += " · данные устарели"
+        if "future_evidence" in reasons:
+            window += " · время наблюдения из будущего"
         if not number or len(matches) != 1:
             return window + " · нет привязки к запросу"
         row, = matches
@@ -83,7 +90,10 @@ def scope(key, report, number, sha):
                and number in o["prs"] for o in report["overlaps"]):
             notes.append("возможно пересечение файлов, оно не доказывает конфликт")
         if row["mergeability"] == "dirty":
-            notes.append("подтверждён конфликт в отчёте")
+            if "stale_evidence" in reasons or "future_evidence" in reasons:
+                notes.append("значение dirty на входе, текущее состояние неизвестно")
+            else:
+                notes.append("в отчёте указан конфликт (dirty)")
         if row["files_complete"] is not True or row["mergeability"] == "unknown":
             notes.append("неполные сведения")
         return " · ".join(notes)

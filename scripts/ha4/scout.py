@@ -67,12 +67,18 @@ def search(view, args):
     # These four reviewed mappings come from the repository, never a model argument or daily title.
     known = {r["pmid"]: r for r in report_view.curated_reports()}
     paired = {r["doi"].casefold(): key for key, r in known.items()}
-    verified_dois = {}
+    by_doi = {}
     for curated, field, maximum in ((True, "curated_reports", 4), (False, "items", 6)):
         rows = view.get(field)
         if type(rows) is not list or len(rows) > maximum:
             gaps.add("источник недоступен или превышен лимит")
             continue
+        if not curated:
+            # Prefer a checked record and then MED over PMC, independent of topic order.
+            rows = sorted(rows, key=lambda r: (
+                r.get("crossref_doi_status") != "MATCHED_METADATA_ONLY",
+                str(r.get("identifier")).startswith("PMC"),
+            ) if isinstance(r, dict) else (True, True))
         for row in rows:
             try:
                 ident, doi, title, published = publication(row, curated)
@@ -89,17 +95,22 @@ def search(view, args):
             # MED and PMC identifiers are different namespaces. A checked DOI alone
             # cannot reconcile two different PMIDs or disagreeing titles/dates.
             checked = curated or row.get("crossref_doi_status") == "MATCHED_METADATA_ONLY"
-            if doi and checked and ident.startswith("PMC") and doi in verified_dois:
-                ident = verified_dois[doi]
+            if doi in by_doi:
+                prior, confirmed = by_doi[doi]
+                if ident != prior:
+                    if not (checked and confirmed):
+                        found[prior]["hold"] = True
+                        gaps.add("неподтверждённый дубль по DOI, нужна сверка")
+                        continue
+                    if not ident.startswith("PMC") or prior.startswith("PMC"):
+                        found[prior]["conflict"] = True
+                        gaps.add("противоречие идентификаторов, нужна сверка")
+                        continue
+                    ident = prior
             if (doi in paired and paired[doi] != ident
                     or ident in known and doi and known[ident]["doi"].casefold() != doi):
                 gaps.add("противоречие DOI и PMID, нужна сверка")
                 continue
-            if doi and checked:
-                if doi in verified_dois and verified_dois[doi] != ident:
-                    gaps.add("противоречие идентификаторов, нужна сверка")
-                    continue
-                verified_dois[doi] = ident
             if ident in found:
                 previous = found[ident]
                 if (previous["date"] != published or previous["title"].casefold() != title.casefold()
@@ -112,10 +123,12 @@ def search(view, args):
                 previous["hold"] |= row["status"] == "HOLD"
                 if doi and not previous["doi"]:
                     previous["doi"] = doi
-                continue
-            found[ident] = dict(title=title, date=published, first=first, last=last, doi=doi,
-                                origins={"PubMed" if curated else "Europe PMC"}, curated=curated,
-                                conflict=False, hold=row["status"] == "HOLD", ids={ident})
+            else:
+                found[ident] = dict(title=title, date=published, first=first, last=last, doi=doi,
+                                    origins={"PubMed" if curated else "Europe PMC"}, curated=curated,
+                                    conflict=False, hold=row["status"] == "HOLD", ids={ident})
+            if doi:
+                by_doi.setdefault(doi, (ident, checked))
     lines = ["Research Scout · метаданные сохранённой выборки"]
     ids = []
     for ident, record in sorted(found.items(), key=lambda p: (p[1]["first"], p[0]), reverse=True):

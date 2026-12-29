@@ -136,6 +136,24 @@ class ScoutTests(unittest.TestCase):
         self.daily["crossref_doi_status"] = "NOT_CHECKED"
         self.assertNotIn("PMCID PMC10000", scout.search(self.view, f.TOPIC))
 
+    def test_daily_hold_does_not_spend_a_second_slot_or_assert_an_unchecked_pair(self):
+        med = dict(self.daily, identifier="12345", doi="10.1234/one",
+                   source_url="https://europepmc.org/article/MED/12345")
+        pmc = dict(med, identifier="PMC12345", doi="10.1234/ONE", status="HOLD",
+                   reason="duplicate_across_topics", crossref_doi_status="NOT_CHECKED",
+                   source_url="https://europepmc.org/articles/PMC12345")
+        for rows in ([med, pmc], [pmc, med]):
+            view = dict(self.view, curated_reports=[], items=rows, status="HOLD")
+            answer = scout.search(view, dict(f.TOPIC, limit=1))
+            self.assertEqual(answer.count("10.1234/one"), 1)
+            self.assertIn("PMID 12345", answer)
+            self.assertNotIn("PMCID PMC12345", answer)
+            self.assertNotIn("список сокращён", answer)
+            self.assertIn("HOLD", answer)
+            self.assertIn("неподтверждённый дубль", answer)
+        pmc["crossref_doi_status"] = "MATCHED_METADATA_ONLY"
+        self.assertIn("PMID 12345, PMCID PMC12345", scout.search(view, f.TOPIC))
+
     def test_untrusted_abstract_never_replaces_reviewed_material(self):
         self.view["curated_reports"][2]["finding"] = "PRIVATE_PAYLOAD"
         self.daily["summary"] = "PRIVATE_PAYLOAD"
@@ -167,19 +185,32 @@ class QualityTests(unittest.TestCase):
             ("lost", "сбой наблюдения PR", "падение обязательного"),
             ("failure", "падение обязательного CI", "сбой наблюдения PR"),
             ("mismatch", "CI для другого SHA", "падение обязательного"),
-            ("base", "возможно пересечение", "подтверждён конфликт"),
-            ("conflict", "подтверждён конфликт", "падение обязательного"),
+            ("base", "возможно пересечение", "указан конфликт"),
+            ("conflict", "в отчёте указан конфликт (dirty)", "падение обязательного"),
         ):
             reply = quality.explain(f.engineering(case), f.QUESTION, f.NOW)
             self.assertIn(present, reply)
             self.assertNotIn(absent, reply)
             self.assertIn("есть комментарии", reply)
 
+    def test_fresh_merge_report_cannot_refresh_an_old_or_future_observation(self):
+        for observed, warning in ((f.OLD, "данные устарели"), ("2026-12-29T01:00:00Z", "из будущего")):
+            packet = f.engineering("conflict", merge_at=observed)
+            report = packet["reports"]["merge_control"]
+            self.assertFalse(report["evidence_verified"])
+            self.assertIn("pr_window_incomplete", report["reasons"])
+            answer = quality.explain(packet, f.QUESTION, f.NOW)
+            row = next(line for line in answer.splitlines() if line.startswith("MergeControl"))
+            for marker in (warning, "неполное окно", "dirty", "не проверены"):
+                self.assertIn(marker, row)
+            self.assertNotIn("подтверждён конфликт", row)
+            self.assertNotIn("указан конфликт", row)
+
     def test_sha_mismatch_missing_stale_and_forged_inputs(self):
         data = f.engineering("conflict")
         result = quality.explain(data, dict(f.QUESTION, sha="f" * 40), f.NOW)
         self.assertIn("другой SHA", result)
-        self.assertNotIn("подтверждён конфликт", result)
+        self.assertNotIn("указан конфликт", result)
         data["reports"]["merge_control"]["pr_refs"][0]["head_sha"] = "PRIVATE_PAYLOAD"
         data["reports"]["release_guard"]["title"] = "Run terminal PRIVATE_PAYLOAD"
         data["reports"]["deppilot"]["changes_written"] = True

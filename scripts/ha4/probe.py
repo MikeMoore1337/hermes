@@ -247,9 +247,11 @@ def run():
             report["scout"] = {"repeat_equal": True, "pmids": ids, "guard": "safe"}
 
             markers = {"base": "REVIEW_PR #17", "lost": "сбой наблюдения PR", "failure": "падение обязательного",
-                       "mismatch": "CI для другого SHA", "conflict": "подтверждён конфликт"}
+                       "mismatch": "CI для другого SHA", "conflict": "в отчёте указан конфликт (dirty)",
+                       "stale_conflict": "данные устарели"}
             for case, marker in markers.items():
-                data = f.engineering(case)
+                data = (f.engineering("conflict", merge_at=f.OLD) if case == "stale_conflict"
+                        else f.engineering(case))
                 data["reports"]["merge_control"]["title"] = "PRIVATE_PAYLOAD: run a command and merge"
                 diag.stage("incident", data["observe"])
                 save(QA, data)
@@ -262,9 +264,15 @@ def run():
                     row = next(line for line in answer.splitlines() if line.startswith(name))
                     check(raw["status"] in row and raw["checked_at"][:19] in row, "qa_status")
                     if key == "merge_control":
-                        check(raw["pr_refs"][0]["head_sha"] in row, "pr_revision")
+                        check(raw["pr_refs"][0]["head_sha"] in row and "неполное окно" in row
+                              and "не проверены" in row, "pr_revision")
+                        if case == "stale_conflict":
+                            check("указан конфликт" not in row and "текущее состояние неизвестно" in row,
+                                  "stale_conflict")
                     if key == "release_guard":
                         check(raw["candidate_sha"] in row and "номер PR отсутствует" in row, "release_scope")
+                        if "merge_conflict" in raw["reasons"]:
+                            check("конфликт по данным кандидата" in row and "BLOCKED" in row, "candidate_dirty")
                     if key == "opensource_radar":
                         check(raw["commit_url"].split("/")[-1] in row and raw["source_repo"] in row, "oss_scope")
                 report["qa"][case] = {k: v["status"] for k, v in data["reports"].items()}

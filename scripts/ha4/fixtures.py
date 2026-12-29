@@ -51,17 +51,19 @@ def observer(broken):
     ]}, now=NOW)
 
 
-def engineering(case="base"):
+def engineering(case="base", *, merge_at=AT):
     """Build the four actual source results once, using synthetic evidence and no watcher."""
     check = dict(workflow_id=381262090, run_id=12, head_sha=HEAD, status="completed",
                  conclusion="failure" if case == "failure" else "success")
     if case == "mismatch":
         check["head_sha"] = "b" * 40
+    conflict = case == "conflict"
     guard = release_guard.evaluate(dict(
-        schema=release_guard.SCHEMA, repo=REPO, stage="RELEASE", branch="main",
+        schema=release_guard.SCHEMA, repo=REPO, stage="PR" if conflict else "RELEASE", branch="main",
         candidate_sha=HEAD, observed_head_sha=HEAD, observed_at=AT, required_workflows=[381262090],
-        checks=[check], review=dict(state="not_applicable", head_sha=None),
-        mergeability="not_applicable", draft=None), now=NOW)
+        checks=[check], review=(dict(state="approved", head_sha=HEAD) if conflict
+                                else dict(state="not_applicable", head_sha=None)),
+        mergeability="dirty" if conflict else "not_applicable", draft=False if conflict else None), now=NOW)
 
     def pr(n, sha, dirty=False):
         return dict(number=n, head_sha=sha, base_branch="main", base_sha="c" * 40, draft=False,
@@ -69,7 +71,7 @@ def engineering(case="base"):
                     files=[dict(path="tests/example.py", status="modified", previous_path=None)])
 
     merge = merge_control.review(dict(
-        schema=merge_control.SCHEMA, repo=REPO, observed_at=AT, window_complete=False,
+        schema=merge_control.SCHEMA, repo=REPO, observed_at=merge_at, window_complete=False,
         prs=[pr(PR, HEAD, case == "conflict"), pr(18, "d" * 40)]), now=NOW)
     lock = b'version = 1\n[[package]]\nname = "pytest"\nversion = "8.4.0"\n'
     deps = deppilot.plan("uv.lock", lock, dict(
