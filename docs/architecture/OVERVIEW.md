@@ -1,37 +1,61 @@
-# Архитектура Hermes
+# Карта компонентов Hermes
 
-## Сейчас (проверяемые границы репозиториев)
+**Сверено 29.12.2026** по [ревизии 65f951d](https://github.com/MikeMoore1337/hermes/commit/65f951dac4f223392619e03b0b0b0c97050bd0e8), GitHub Actions и записям приёмки. Новых измерений на устройствах для этой карты не проводили. Состояние служб после указанных проверок неизвестно.
 
-- `your-fitness-coach`: работающий специализированный Hermes Discovery и hardened Editorial Worker, версия upstream pinned for provenance; код worker не включает произвольные shell/MCP/browser/plugins.
-- `second-brain`: собственные знания/права/NoteDraft/Safe Write; `second-brain-vault` - отдельное закрытое хранилище.
-- **Этот `hermes`**: пока только независимый репозиторий для будущего общего агентного контура; нет запущенных сервисов, интеграций или секретов.
+[Агент и выпуск](#агент-и-выпуск) · [Наблюдение](#наблюдение-и-панель) · [Commander](#каналы-commander) · [Исследования и проверки](#исследования-и-проверки) · [Инструкции оператора](../operations/DEPLOYMENT.md)
 
-## Цель
+## Что подтверждено
 
-```text
-Owner -> Hermes Agent (separate runtime, dedicated identity)
-                  |
-                  +-- Ops Watch -> authorized read-only health / CI metadata
-                  +-- Research Scout -> allowlisted public sources
-                  +-- QA Advisor -> read-only GitHub evidence
-                  +-- Knowledge bridge -> future authorized Second Brain API
-                  +-- Growth operator -> existing YFC #322 when evidence gate clears
+| Какой вопрос решаем | Свидетельство и его пределы |
+| --- | --- |
+| Что реализовано? | Файлы и тесты ниже относятся к коду. Для исходной ревизии прошли [проверки репозитория](https://github.com/MikeMoore1337/hermes/actions/runs/52351896365) и [интерфейса](https://github.com/MikeMoore1337/hermes/actions/runs/52351896351). |
+| Что доставлено? | [Выпуск 28.12.2026](https://github.com/MikeMoore1337/hermes/actions/runs/52377650355/job/162009728080) подтвердил `PRODUCTION_DEPLOYED=65f951dac4f223392619e03b0b0b0c97050bd0e8`. Текущую версию на узле определяют по [квитанции и активным файлам](../operations/DEPLOYMENT.md#как-проверить-возможность-отката). |
+| Что работало? | За [сутки 27-28 декабря](https://github.com/MikeMoore1337/hermes/issues/33#issuecomment-8151563195) завершились 40 запусков H-01. В 34 случаях не было кандидата, ещё в 6 обработку пропустили из-за нагрузки. Нового разбора моделью не зафиксировано. [#33](https://github.com/MikeMoore1337/hermes/issues/33) открыта. |
+| Что принял владелец? | [#853](https://github.com/MikeMoore1337/hermes/issues/853#issuecomment-8143317676) охватывает чтение через SCM в разовой ручной сессии. [#371](https://github.com/MikeMoore1337/hermes/issues/371#issuecomment-8153396815) подтверждает испытания песочницы. В [первом окне #297](https://github.com/MikeMoore1337/hermes/issues/297#issuecomment-8159318649) прежняя пара работала, кандидаты были созданы. Результат следующего окна и проверок обоих клиентов ищите в [открытой #297](https://github.com/MikeMoore1337/hermes/issues/297). |
 
-EXISTING AND UNCHANGED:
-Hermes Discovery -> Hardened Editorial Worker -> signed YFC intake
-                  -> YFC owner review -> Telegram
-```
+## Агент и выпуск
 
-Каждый агент получает минимальный набор реальных инструментов, собственный журнал, лимит времени/ресурсов/вызовов и явные границы данных. YAML/markdown-описания роли без enforcement не заменяют sandbox, OS identity или сетевые ACL.
+| Компонент и точка входа | Задача и права | Где проверить | Тесты и возврат |
+| --- | --- | --- | --- |
+| [Поставка](../../.github/workflows/production-deploy.yml) | Установить согласованный SHA и обновить панель. Отдельные установки и новые права не входят. | [Запуски](https://github.com/MikeMoore1337/hermes/actions/workflows/production-deploy.yml) и квитанция на узле | [Проверки обработчика](../../tests/test_production_deploy_behavior.py) · [Возврат исходников и панели](../operations/DEPLOYMENT.md#исходники-и-control-center) |
+| [Ограниченный H-01](../../scripts/h01_ops_agent_service.py) | Одноразовый разбор инцидента Ops Watch в изоляции. Без терминала, инструментов, MCP и публикации. | [Расписание, событие и результат](../operations/DEPLOYMENT.md#как-проверить-h-01) | [Обработчик](../../tests/test_h01_ops_agent_service.py) · [Возврат юнитов](../operations/DEPLOYMENT.md#ограниченный-h-01) |
+| [Бюджет моделей](../../agent_budget/policy.py) и [прокси Workers Free](../../scripts/cloudflare_connect_proxy.py) | Проверять допуск и лимиты. Запрещены платное переключение и автоматические повторы H-01. | [Решение владельца](../decisions/ADR-0002-workers-free-and-delivery-first.md), [данные о квоте](../operations/H-10-CLOUDFLARE-FREE-VERIFICATION.md) и сетевая защита | [Лимиты](../../tests/test_h10_budget_enforcement.py) · [Изоляция сети](../../tests/test_cloudflare_proxy_isolation.py) · При расхождении не разрешать новые вызовы до [проверки защиты](../operations/DEPLOYMENT.md#как-проверить-h-01). |
+| [Прежняя песочница](../../deploy/run-agent-sandbox.sh) и [проект нового Gateway](https://github.com/MikeMoore1337/hermes/issues/1141) | Полноценный диалог и инструменты требуют собственного допуска. Запуск прежней службы запрещён. | Состояние `hermes-agent-sandbox.service` сверять напрямую, см. [ограничение панели](https://github.com/MikeMoore1337/hermes/issues/1129). Свежего подтверждения запуска Gateway нет. | [Тесты изоляции старого профиля](../../tests/test_h01_os_sandbox_contract.py) не проверяют Gateway. До [испытаний восстановления](https://github.com/MikeMoore1337/hermes/issues/1160) и [приёмки](https://github.com/MikeMoore1337/hermes/issues/1161) сохранить текущую схему H-01. |
 
-## Не принимаемые решения
+## Наблюдение и панель
 
-- Не писать собственный LLM-framework; использовать версионированный upstream при отдельном решении о runtime.
-- Не размещать новое исполнение внутри ограниченного новостного worker.
-- Не выдавать Hermes Docker socket, YFC DB credentials или файловый доступ к vault.
-- Не делать автоматические релизы, публикации и редактирование чужих пользовательских данных.
-- Не копировать полностью сторонние workflow; исследовать полезные паттерны и лицензии отдельно.
+| Компонент и точка входа | Задача и права | Где проверить | Тесты и возврат |
+| --- | --- | --- | --- |
+| [Ops Watch](../../ops_watch/collector.py) и [отправитель](../../ops_watch/telegram_dispatch.py) | Собирать сигналы, хранить переходы в SQLite, доставлять уведомления разрешённому получателю. | `hermes-ops-watch.timer`, `hermes-ops-alerts.timer`, переход и подтверждение доставки. [#3 закрыта](https://github.com/MikeMoore1337/hermes/issues/3#issuecomment-6372378290). | [Восстановление](../../tests/test_ops_watch_recovery_transitions.py) · Сохранить очередь и подтверждения, сверить [событие восстановления](../../ops_watch/recovery_evidence.py) без повторной отправки. |
+| [QA Advisor](../../qa_advisor/watch_once.py) и [GitHub Observe](../../.github/workflows/github-event-observe.yml) | Читать метаданные GitHub, собирать сигналы CI и PR. Наблюдение не даёт прав слияния. | [Сигнал CI](../operations/H-04-READONLY-WATCH.md) и [события по каналам](https://github.com/MikeMoore1337/hermes/actions/workflows/github-event-observe.yml). [Приёмка #5](https://github.com/MikeMoore1337/hermes/issues/5#issuecomment-6184409925) не покрывает [регрессию наблюдения PR](https://github.com/MikeMoore1337/hermes/issues/1128). | [Сбор](../../tests/test_qa_ci_watch.py) · [Лента](../../tests/test_github_observe_feed.py) · [Возврат наблюдателя](../operations/H-04-READONLY-WATCH.md#запуск-проверка-откат) |
+| [Engineering Control](../../qa_advisor/engineering_auto.py) | ReleaseGuard, MergeControl, DepPilot и OpenSource Radar собирают рекомендации в рамках QA Watch. Без установки и изменения PR. | [Отчёт](../../qa_advisor/engineering_feed.py), свежесть каждого источника и [#809](https://github.com/MikeMoore1337/hermes/issues/809) | [Тесты сбора](../../tests/test_engineering_auto.py) · [Возврат QA Watch](../operations/H809-ENGINEERING-AUTOMATION.md#активация-и-rollback) |
+| [Control Center](../../control_center/server.py) и [Operator Inbox](../../control_center/operator_inbox.py) | Показывать владельцу снимки и доступные действия. Вход в панель не открывает произвольные команды. | `/healthz`, вход владельца, отказ гостю, время [снимка](../../control_center/snapshot.py) и его источников | [Доступ](../../tests/test_control_center_oauth.py) · [Сводка](../../tests/test_control_center_operator_inbox.py) · [Возврат панели](../operations/DEPLOYMENT.md#исходники-и-control-center) |
+| [Инфраструктура](../../control_center/infrastructure.py) и [учёт квот](../../control_center/provider_registry.py) | Сводить разрешённые метрики и лимиты. Нет полномочий менять тариф или управлять удалённым узлом. | [Метрики и время сбора](../operations/infrastructure-monitor.md) · [Состояние поставщиков](../operations/provider-quota-monitor.md) | [Метрики](../../tests/test_infrastructure_monitor.py) · [Квоты](../../tests/test_provider_registry.py) · При потере источника пометить пробел, сверить сборщик и проверить следующий снимок. |
+| [Планировщик Codex](../../control_center/codex_scheduler_worker.py) | Исполнять только разрешённые задания в пределах бюджета. Разовая проверка не включает периодический режим. | [Состояние очереди](../../control_center/codex_scheduler_status.py) и [протокол #271](https://github.com/MikeMoore1337/hermes/issues/271) | [Исполнитель](../../tests/test_codex_scheduler_worker.py) · [Восстановление очереди без повторного запуска](../operations/H-15-CODEX-SCHEDULER.md) |
 
-## Связанные документы
+## Каналы Commander
 
-[Ownership](OWNERSHIP.md) · [Migration](MIGRATION.md) · [Threat model](../security/THREAT_MODEL.md) · [Roadmap](../roadmap/ROADMAP.md).
+[Маршрутизация](../operations/h15-hermes-commander-routing.md) связывает клиента, проект и профиль. До любой операции определите целевой профиль и его границы. Связь с устройством не даёт разрешения на действие. Для команд и записи в исходные каталоги Windows действует [отдельное правило](../operations/h15-native-windows-approval.md).
+
+| Канал и точка входа | Задача и права | Где проверить | Тесты и возврат |
+| --- | --- | --- | --- |
+| [Собственный BRC](../../deploy/h15/Dockerfile.brc-relay) и [наблюдение](../../deploy/h15/hermes-brc-observer.template.ts) | Передавать запросы MCP через relay и защищённый транспорт WSS. Панель читает обезличенную сводку. | [Рабочая пара, оба клиента и панель](../operations/DEPLOYMENT.md#как-проверить-пару-commander) | [Окно переключения](../../tests/test_h297_staged_window.py) · [Мост](../../tests/test_brc_snapshot_bridge.py) · [Возврат пары](../operations/DEPLOYMENT.md#пара-brcwss) |
+| [Песочница](../../deploy/h15/hermes-workspaces.template.ts) | Работать в разрешённой копии проекта. Она отделена от исходного каталога на устройстве. | [Каталог рабочих сред](../operations/h15-brc-workspaces-mcp.md) и [испытание #371](https://github.com/MikeMoore1337/hermes/issues/371#issuecomment-8153396815) | [Изоляция](../../tests/test_h371_offline_isolation.py) · [Восстановление соединения](../operations/h454-pinned-wss-recovery.md) |
+| [Нативный Linux](../../device_fabric/linux_native_read_dispatch.py) и [Windows SCM](../../deploy/h454/native-windows-service/Program.cs) | Ограниченное чтение в допущенных корнях под отдельной учётной записью. Для других операций применяется [собственный допуск](../../device_fabric/native_effect_admission.py). | [Linux](../operations/h454-native-linux-active-service.md) · [Границы Windows](https://github.com/MikeMoore1337/hermes/issues/853#issuecomment-8143317676) | [Чтение Linux](../../tests/test_h454_linux_native_read_dispatch.py) · [SCM](../../tests/test_h454_native_windows_service.py) · [Отзыв доступа](../operations/h15-brc-owner-native-revoke.md) |
+| Персональные сеансы [Windows](../../device_fabric/windows_personal_session.py) и [Linux](../../device_fabric/linux_personal_runtime.py) | Доступ в пределах разрешений пользователя, выбранного проекта и действия. | [Профиль и маршрут](../operations/h15-hermes-commander-routing.md), свежий ответ целевого узла | [Сеанс](../../tests/test_h454_windows_personal_session.py) · [Повтор операций](../../tests/test_h454_personal_replay.py) · При обрыве сверить прежний запрос и его результат до любых новых действий. |
+| [Пилот присутствия](../../device_fabric/presence.py) и [облачный Desktop Commander](../../control_center/desktop_commander.py) | Отдельные каналы наблюдения за связью и квотой. Их показатели не доказывают работу собственного BRC. | [История пилота](https://github.com/MikeMoore1337/hermes/issues/276) и [облачного канала](https://github.com/MikeMoore1337/hermes/issues/275). Статус каждого проверять отдельно. | [Пилот](../../tests/test_device_fabric_pilot_contract.py) · [Облако](../../tests/test_desktop_commander.py) · [Восстановление присутствия](../operations/H-15-DEVICE-FABRIC-PERSISTENT-PRESENCE.md). Сохранять прежний маршрут до решения по [#297](https://github.com/MikeMoore1337/hermes/issues/297). |
+
+## Исследования и проверки
+
+| Компонент и точка входа | Задача и права | Где проверить | Тесты и возврат |
+| --- | --- | --- | --- |
+| [Research Scout](../../research_scout/daily_digest.py) | Собирать открытую библиографию, проверять метаданные DOI. Научные выводы требуют экспертизы. | Дата и результат [ежедневного отчёта](../operations/H-03-DAILY-RESEARCH.md). [#4 закрыта](https://github.com/MikeMoore1337/hermes/issues/4#issuecomment-6248277237) в объёме чтения. | [Целостность](../../tests/test_research_daily_integrity.py) · Сохранить последний проверенный отчёт с его датой, сверить таймер и следующий цикл. |
+| [Поиск и SEO](../../marketing/seo_research.py), [Statejnik](../../statejnik_integration/network_boundary.py), [редактура](../../editorial_review/public_draft.py) | Готовить материалы из разрешённых источников. Публикацией и новостным расписанием распоряжается YFC. | [Происхождение данных](../operations/H-12-SEO-CONTENT-HANDOFF.md) и [оценка черновика](../operations/H-13-PUBLIC-EDITORIAL-RISK-REVIEW.md) | [Сеть](../../tests/test_h12_statejnik_network_boundary.py) · [Черновик](../../tests/test_h13_public_draft.py) · При расхождении отложить передачу и вернуться к проверенным входным материалам. |
+| [Контракты интеграций](../../integrations/REGISTRY.md), [знания](../../knowledge_quality/offline_audit.py) и [адаптер Second Brain](../../second_brain_readonly/offline_adapter.py) | Проверять формат и актуальность разрешённых данных без прямого доступа к хранилищу. | [Условия доступа #6](https://github.com/MikeMoore1337/hermes/issues/6) и [проверки #63](https://github.com/MikeMoore1337/hermes/issues/63) | [Адаптер](../../tests/test_h05_second_brain_readonly.py) · [Качество](../../tests/test_h11_offline_knowledge_quality.py) · При отсутствии допуска оставить только локальные проверки без обмена. |
+| [Возможности](../../agent_capabilities/registry.py), [правила](../../policies/INDEX.md) и [оценки](../../hermes_benchmark/__main__.py) | Сравнивать поведение на контрольных примерах. Тесты не выдают прав ОС. | [Отчёты CI по SHA](https://github.com/MikeMoore1337/hermes/actions/workflows/quality.yml) и [методика](../operations/HERMES-BENCHMARK.md) | [Реестр](../../tests/test_agent_capabilities.py) · [Оценки](../../tests/test_hermes_benchmark.py) · Повторить на прежних эталонах, ошибочное изменение отменить через PR. |
+
+## Владение и история
+
+[Владельцы и контракты](OWNERSHIP.md) · [Решение по новостному конвейеру YFC](../decisions/H-07-news-runtime-ownership-2026-10-19.md) · [Модель угроз](../security/THREAT_MODEL.md) · [План миграции](MIGRATION.md) · [Дорожная карта](../roadmap/ROADMAP.md)
+
+[Обзор от 11.10.2026](https://github.com/MikeMoore1337/hermes/blob/65f951dac4f223392619e03b0b0b0c97050bd0e8/docs/architecture/OVERVIEW.md) описывал начальный этап до ввода вспомогательных служб. [Срез от 15.10.2026](../status/HERMES-CURRENT-2026-10-15.md) относится к последующему этапу. Для проверки сегодня используйте [инструкцию оператора](../operations/DEPLOYMENT.md).
