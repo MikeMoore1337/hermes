@@ -1,7 +1,7 @@
 """Hermes #468 owner-only operator inbox: bounded read-only projection.
 
 Existing systemd and scheduler status are read from their already-approved
-snapshots. No new collector, BRC call, incident log, shell, model or action.
+snapshots. Optional owner diagnostics use only reduced local snapshots.
 Missing evidence becomes NOT_AVAILABLE, never a fabricated green status.
 """
 from __future__ import annotations
@@ -10,7 +10,10 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from control_center.snapshot import PROBE_REASONS, UNITS
+from control_center import diagnostics
+from control_center.snapshot import PROBE_REASONS, UNITS, DEFAULT_OUTPUT
+from control_center.brc_snapshot import DEFAULT_OUTPUT as BRC_OUTPUT
+from control_center.infrastructure import ROOT as INFRA_ROOT
 from control_center.github_observe_view import (
     FeedRefused, validate as validate_github_feed, fresh as github_feed_fresh,
 )
@@ -42,7 +45,7 @@ def _utc(value):
         if parsed.tzinfo is None:
             raise ValueError("timezone_required")
         return parsed.astimezone(dt.timezone.utc)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise InboxUnavailable("invalid_timestamp") from exc
 
 
@@ -55,7 +58,7 @@ def load_overview(path: Path) -> dict:
         if not raw or len(raw) > MAX_SNAPSHOT_BYTES:
             raise InboxUnavailable("overview_unavailable")
         value = json.loads(raw)
-    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError) as exc:
         raise InboxUnavailable("overview_unavailable") from exc
     if not isinstance(value, dict) or value.get("schema") != SCHEMA or value.get("mode") != "read_only":
         raise InboxUnavailable("overview_invalid")
@@ -116,7 +119,7 @@ def _add_github_observations(overview, now, coverage, events):
             "title": "Наблюдения GitHub устарели",
             "detail": "Старый снимок не доказывает наличие новых или отсутствие ошибок.",
         })
-        return
+        return value
     coverage[source]["status"] = "PARTIAL"
     coverage[source]["details"] = (
         "Только последние 12 запусков GitHub Actions; не полный журнал"
@@ -159,6 +162,7 @@ def _add_github_observations(overview, now, coverage, events):
                        "Это рекомендация оператору, не разрешение на выполнение."),
         })
 
+    return value
 
 
 _PUBLIC_SOURCES = {
@@ -302,7 +306,21 @@ def _add_engineering_reports(overview, now, coverage, events):
         })
 
 
-def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime | None = None) -> dict:
+def read_owner_inbox(*, snapshot_path=DEFAULT_OUTPUT, brc_snapshot_path=BRC_OUTPUT,
+                     infrastructure_dir=INFRA_ROOT, scheduler=None, now=None):
+    """Call only after owner authentication. All paths are server configuration."""
+    clock = now or dt.datetime.now(dt.timezone.utc)
+    try:
+        overview = load_overview(snapshot_path)
+    except InboxUnavailable:
+        overview = None
+    facts = diagnostics.inputs(snapshot_path.with_name("diagnostics.json"),
+                               brc_snapshot_path, infrastructure_dir, clock) if diagnostics.enabled() else None
+    return assemble(overview, scheduler, now=clock, diagnostic_sources=facts)
+
+
+def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime | None = None,
+             diagnostic_sources=None) -> dict:
     """Only fixed labels and counts are copied. Never expose raw job IDs or error strings."""
     clock = now or dt.datetime.now(dt.timezone.utc)
     clock = clock.astimezone(dt.timezone.utc)
@@ -409,7 +427,11 @@ def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime 
                     })
         else:
             coverage["scheduler"]["details"] = "Данные отсутствуют или недостаточны"
-    _add_github_observations(overview, clock, coverage, events)
+    github = _add_github_observations(overview, clock, coverage, events)
+    report = None
+    if diagnostic_sources is not None:
+        report = diagnostics.summarize(clock, diagnostic_sources, overview, github, coverage, events)
+        diagnostics.extend_inbox(report, coverage, events)
     _add_public_projects(overview, clock, coverage, events)
     _add_engineering_reports(overview, clock, coverage, events)
     seen = set()
@@ -428,6 +450,7 @@ def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime 
         return ({"critical": 0, "warning": 1, "info": 2}[ev["severity"]], not diagnostic, key)
 
     unique.sort(key=priority)
+    truncated = len(unique) > MAX_EVENTS
     unique = unique[:MAX_EVENTS]
     summary = {
         "total": len(unique),
@@ -439,5 +462,6 @@ def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime 
     }
     return {"schema": SCHEMA, "mode": "read_only", "generated_at": clock.isoformat().replace("+00:00", "Z"),
             "events": unique, "sources": coverage, "summary": summary,
+            **({"diagnostics": report, "truncated": truncated} if report is not None else {}),
             "actions_enabled": False, "completeness": "PARTIAL",
             "note": "Отсутствие событий не доказывает отсутствие неисправностей."}

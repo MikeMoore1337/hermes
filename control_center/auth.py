@@ -250,12 +250,12 @@ class OAuthService:
             GitHubProvider() if config.client_secret else LocalBrokerProvider())
         self.clock = clock if clock is not None else time.time
         self._pending: dict[str, tuple[str, float]] = {}
-        self._sessions: dict[str, float] = {}
+        self._sessions: dict[str, tuple[int, float]] = {}
         self._lock = Lock()
 
     def _prune(self, now: float) -> None:
         self._pending = {k: v for k, v in self._pending.items() if v[1] > now}
-        self._sessions = {k: v for k, v in self._sessions.items() if v > now}
+        self._sessions = {k: v for k, v in self._sessions.items() if v[1] > now}
 
     def begin(self) -> tuple[str, str]:
         state = secrets.token_urlsafe(32)
@@ -319,7 +319,7 @@ class OAuthService:
             self._prune(now)
             if len(self._sessions) >= MAX_SESSIONS:
                 raise AuthError("Session capacity reached")
-            self._sessions[_digest(token)] = now + SESSION_TTL
+            self._sessions[_digest(token)] = (user_id, now + SESSION_TTL)
         return token + "." + signature
 
     def authenticated(self, cookie: str | None) -> bool:
@@ -337,7 +337,9 @@ class OAuthService:
         with self._lock:
             now = self.clock()
             self._prune(now)
-            return self._sessions.get(_digest(token), 0) > now
+            saved = self._sessions.get(_digest(token))
+            return (saved is not None and type(self.config.owner_id) is int
+                    and self.config.owner_id > 0 and saved[0] == self.config.owner_id and saved[1] > now)
 
     def revoke(self, cookie: str | None) -> None:
         if not self.authenticated(cookie):

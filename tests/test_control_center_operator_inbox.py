@@ -38,6 +38,36 @@ def scheduler(counts=None, *, queue_state="available"):
 
 
 class InboxTests(unittest.TestCase):
+    def test_source_failures_do_not_hide_critical_items_or_repeat_disk_warning(self):
+        from control_center.operator_inbox import read_owner_inbox
+        from tests.diagnostics_cases import NOW as clock, write_case, evidence, stamp
+        from control_center.diagnostic_history import TITLES
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_case(root, "low_space")
+            data = evidence()
+            data["journal"] = {"runs": "PRIVATE", "observed_at": stamp()}
+            codes = ["infra_hermes_disk_high", *list(TITLES)[:24]]
+            data["ops"].update(active=codes, events=[
+                dict(code=code, id=i+1, phase="new", at=stamp(120), ack=None)
+                for i, code in enumerate(codes)])
+            (root / "diagnostics.json").write_text(json.dumps(data))
+            (root / "brc.json").write_text("PRIVATE")
+            result = read_owner_inbox(snapshot_path=root / "overview.json", infrastructure_dir=root,
+                                      brc_snapshot_path=root / "brc.json", now=clock)
+            report = result["diagnostics"]
+            self.assertEqual(report["sources"]["h01"]["freshness"], "missing")
+            self.assertEqual(report["sources"]["commander"]["status"], "unknown")
+            self.assertEqual(report["sources"]["release"]["status"], "ok")
+            self.assertEqual(sum(it["key"] == "disk:reserve" for it in report["issues"]), 1)
+            self.assertEqual(sum(e["event_id"] == "disk:reserve" for e in result["events"]), 1)
+            self.assertTrue(report["truncated"])
+            self.assertTrue(report["sources"]["ops"]["episodes_truncated"])
+            self.assertEqual(len(report["issues"]), 12)
+            self.assertGreater(report["total"], len(report["issues"]))
+            self.assertEqual(report["issues"][0]["severity"], "critical")
+            self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_restricted_unit_keeps_technical_state_and_launch_denial(self):
         for source in ("read_github_observe_feed", "read_public_projects_feed",
                        "read_engineering_feed", "read_owner_view"):

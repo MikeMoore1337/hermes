@@ -45,3 +45,35 @@ def disk(case="healthy"):
                              disk_total_bytes=10 << 30,
                              disk_used_bytes=(6 if case == "low_space" else 4) << 30,
                              disk_used_percent=60 if case == "low_space" else 40))
+
+
+def overview(case="healthy"):
+    from control_center.github_observe_view import SCHEMA, WORKFLOW_ID
+    from control_center.snapshot import UNITS
+    comment = dict(event="issue_comment", action="created", subject_number=10,
+                   run_id=11, occurred_at=stamp(120), candidate="REVIEW_FOLLOWUP", outcome="none")
+    pr = dict(event="pull_request", action="opened", subject_number=12,
+              run_id=13, occurred_at=stamp(60), candidate="REVIEW_PR", outcome="none")
+    failure = case == "pr_failed"
+    feed = dict(schema=SCHEMA, repo="MikeMoore1337/hermes", workflow_id=WORKFLOW_ID,
+                observed_at=stamp(30), scope="GITHUB_ACTIONS_METADATA_ONLY", inspected_count=2,
+                events=[comment] if failure else [pr, comment], owner_approval="NOT_GRANTED",
+                execution_authorized=False, observer_failures={"pull_request": {"startup_failure": 1}}
+                if failure else {})
+    services = [dict(id=key, unit=unit, state="inactive" if key == "agent" and case != "unexpected_agent"
+                     else "active") for key, _, unit, _ in UNITS]
+    return dict(schema=1, mode="read_only", generated_at=stamp(10), services=services, github_observe_feed=feed)
+
+
+def evidence(case="healthy"):
+    return dict(schema="hermes-evidence-v1", journal=dict(observed_at=stamp(), runs=ticks(), incomplete=False),
+                ops=dict(observed_at=stamp(60), active=[], events=[], more=False), release=release(case))
+
+
+def write_case(root, case):
+    import json
+    for name, doc in (("overview", overview(case)), ("diagnostics", evidence(case)),
+                      ("brc", commander(case)), ("hermes", disk(case))):
+        path = root / (name + ".json")
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        path.chmod(0o600)
