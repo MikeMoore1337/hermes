@@ -20,6 +20,7 @@ if _RELEASE_ROOT not in sys.path:
 
 from research_scout.report_view import read_owner_view
 from control_center.diagnostic_history import collect_history, history
+from control_center.diagnostic_release import collect_release
 from control_center.infrastructure import collect as collect_host_metrics
 from control_center.infrastructure import save as save_host_metrics
 from control_center.github_observe_view import load as read_github_observe_feed, FeedRefused
@@ -167,7 +168,7 @@ def main() -> None:
         # Keep the private, reduced evidence off /api/overview. Only the
         # existing collector sees the outbox and the service's JSON records.
         now = dt.datetime.now(dt.timezone.utc)
-        evidence = {"schema": "hermes-evidence-v1", **collect_history(now)}
+        evidence = {"schema": "hermes-evidence-v1", **collect_history(now), "release": collect_release(now)}
         last = history(evidence, now)["h01"]["last_useful_cycle"]
         save_snapshot(evidence, args.output.with_name("diagnostics.json"))
         if last:
