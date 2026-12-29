@@ -38,6 +38,80 @@ def scheduler(counts=None, *, queue_state="available"):
 
 
 class InboxTests(unittest.TestCase):
+    def test_source_failures_do_not_hide_critical_items_or_repeat_disk_warning(self):
+        from control_center.operator_inbox import read_owner_inbox
+        from tests.diagnostics_cases import NOW as clock, write_case, evidence, stamp
+        from control_center.diagnostic_history import TITLES
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_case(root, "low_space")
+            data = evidence()
+            data["journal"] = {"runs": "PRIVATE", "observed_at": stamp()}
+            codes = ["infra_hermes_disk_high", *list(TITLES)[:24]]
+            data["ops"].update(active=codes, events=[
+                dict(code=code, id=i+1, phase="new", at=stamp(120), ack=None)
+                for i, code in enumerate(codes)])
+            (root / "diagnostics.json").write_text(json.dumps(data))
+            (root / "brc.json").write_text("PRIVATE")
+            result = read_owner_inbox(snapshot_path=root / "overview.json", infrastructure_dir=root,
+                                      brc_snapshot_path=root / "brc.json", now=clock)
+            report = result["diagnostics"]
+            self.assertEqual(report["sources"]["h01"]["freshness"], "missing")
+            self.assertEqual(report["sources"]["commander"]["status"], "unknown")
+            self.assertEqual(report["sources"]["release"]["status"], "ok")
+            self.assertEqual(sum(it["key"] == "disk:reserve" for it in report["issues"]), 1)
+            self.assertEqual(sum(e["event_id"] == "disk:reserve" for e in result["events"]), 1)
+            self.assertTrue(report["truncated"])
+            self.assertTrue(report["sources"]["ops"]["episodes_truncated"])
+            self.assertEqual(len(report["issues"]), 12)
+            self.assertGreater(report["total"], len(report["issues"]))
+            self.assertEqual(report["issues"][0]["severity"], "critical")
+            self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_prepared_transition_is_fresh_even_if_other_release_receipts_expired(self):
+        from tests.diagnostics_cases import NOW as clock, evidence, stamp, write_case
+        from control_center.operator_inbox import read_owner_inbox
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_case(root, "healthy")
+            data = evidence("switch_pending")
+            data["release"]["observed_at"] = stamp(400)
+            data["release"]["pair"].update(observed_at=stamp(400), progress_at=stamp(15))
+            (root / "diagnostics.json").write_text(json.dumps(data))
+            result = read_owner_inbox(snapshot_path=root / "overview.json", infrastructure_dir=root,
+                                      brc_snapshot_path=root / "brc.json", now=clock)["diagnostics"]
+            issue = next(row for row in result["issues"] if row["key"] == "release:incomplete")
+            self.assertEqual(issue["freshness"], "fresh")
+            self.assertTrue(issue["confirmed"])
+            self.assertEqual(issue["observed_at"], stamp(15))
+            self.assertEqual(issue["expires_at"], stamp(-165))
+            self.assertIsNone(result["sources"]["release"]["source_sha"])
+            self.assertIsNone(result["sources"]["release"]["brc"])
+
+    def test_fresh_pr_cannot_mask_ci_or_refresh_old_comments(self):
+        from tests.diagnostics_cases import NOW as clock, overview, write_case, stamp
+        from control_center.operator_inbox import read_owner_inbox
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_case(root, "healthy")
+            data = overview()
+            feed = data["github_observe_feed"]
+            feed["inspected_count"] += 1
+            feed["events"].append(dict(event="workflow_run", action="completed", subject_number=3,
+                                       run_id=42, occurred_at=stamp(120), candidate="REVIEW_CI_FAILURE",
+                                       outcome="failure"))
+            comment = next(row for row in feed["events"] if row["event"] == "issue_comment")
+            comment["occurred_at"] = stamp(80000)
+            data["generated_at"] = "9999-12-31T23:59:55Z"
+            (root / "overview.json").write_text(json.dumps(data))
+            result = read_owner_inbox(snapshot_path=root / "overview.json", infrastructure_dir=root,
+                                      brc_snapshot_path=root / "brc.json", now=clock)["diagnostics"]
+            self.assertEqual(result["issues"][0]["key"], "ci:3")
+            self.assertEqual(result["issues"][0]["severity"], "critical")
+            self.assertFalse(result["sources"]["github"]["comments"])
+            self.assertEqual(result["sources"]["systemd"]["freshness"], "future")
+            self.assertEqual(result["sources"]["commander"]["status"], "ok")
+
     def test_restricted_unit_keeps_technical_state_and_launch_denial(self):
         for source in ("read_github_observe_feed", "read_public_projects_feed",
                        "read_engineering_feed", "read_owner_view"):

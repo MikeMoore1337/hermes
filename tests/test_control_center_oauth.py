@@ -87,6 +87,13 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(query["redirect_uri"], [ORIGIN + "/auth/github/callback"])
         return self.auth.finish(code="code-token-12345", state=state, cookie_state=state)
 
+    def test_owner_change_with_the_same_signing_key_invalidates_the_session(self):
+        from dataclasses import replace
+        cookie = self.login()
+        self.assertTrue(self.auth.authenticated(cookie))
+        self.auth.config = replace(CONFIG, owner_id=CONFIG.owner_id + 1)
+        self.assertFalse(self.auth.authenticated(cookie))
+
     def test_session_signed_revoked_and_expires(self):
         cookie = self.login()
         self.assertTrue(self.auth.authenticated(cookie))
