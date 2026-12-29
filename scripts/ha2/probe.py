@@ -117,6 +117,10 @@ def run(case, nonce):
         elif case == "failures":
             result["rejections"] = failures()
             check(server.posts == 0, "unexpected_fallback")
+        elif case in ("profile", "neighbor"):
+            from scripts.ha2.profiles import exercise
+
+            result.update(exercise(server, nonce, HOME))
         else:
             raise ValueError("unknown_case")
     check(not [p for p in Path("/proc").glob("[0-9]*") if int(p.name) not in (1, os.getpid())],

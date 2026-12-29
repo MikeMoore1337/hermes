@@ -1,5 +1,6 @@
 """Run opt-in HA-2 receipts using HA-1's verified, offline container."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import secrets
@@ -9,8 +10,8 @@ import time
 from scripts import ha1_lab as lab
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("budget", "peer", "probe")
-CASES = ("dialogue", "failures")
+MODULES = ("budget", "peer", "probe", "profiles", "snapshot")
+CASES = ("dialogue", "failures", "profile", "neighbor")
 
 
 def payload(case, nonce):
@@ -37,17 +38,36 @@ print(json.dumps(run({case!r}, {nonce!r})), file=out, flush=True)
 """.encode()
 
 
+def collect(case):
+    receipt = lab.exercise(True, probe=payload(case, secrets.token_hex(12)))
+    lab.pin.require(receipt["probe"]["case"] == case, "wrong case")
+    return receipt
+
+
+def paired_profiles():
+    # Same absolute paths, different markers and kernel namespaces, overlapping lifetimes.
+    with ThreadPoolExecutor(2) as pool:
+        primary = pool.submit(collect, "profile")
+        neighbor = collect("neighbor")
+        owner = primary.result()
+    a, b = owner["probe"], neighbor["probe"]
+    lab.pin.require(all(a[k] != b[k] for k in ("pid_ns", "mount_ns")) and
+                    max(a["opened"], b["opened"]) < min(a["checked"], b["checked"]),
+                    "profile separation not witnessed")
+    return {"profile": owner, "neighbor": neighbor}
+
+
 def main():
     before = lab.checkout()
     lab.pin.require(not before[1], "commit the lab before collecting evidence")
     lab.local_engine()
     started = time.monotonic()
-    nonce = secrets.token_hex(12)
     cases = {}
     for case in CASES:
-        receipt = lab.exercise(True, probe=payload(case, nonce))
-        lab.pin.require(receipt["probe"]["case"] == case, "wrong case")
-        cases[case] = receipt
+        if case == "profile":
+            cases.update(paired_profiles())
+        elif case != "neighbor":
+            cases[case] = collect(case)
     lab.pin.require(lab.checkout() == before, "checkout changed")
     print(json.dumps({"project_sha": before[0], "cases": cases,
                       "elapsed_s": round(time.monotonic() - started, 3)}, indent=2, sort_keys=True))
