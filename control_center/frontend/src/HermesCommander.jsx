@@ -3,7 +3,7 @@ import {Activity,ArrowUpRight,Check,CircleAlert,Clipboard,ExternalLink,FolderGit
   GitBranch,HardDrive,LockKeyhole,Monitor,RefreshCw,Search,Server,ShieldCheck,
   ShieldAlert,Workflow} from "lucide-react";
 import {commanderPresence,commanderProjects,operationLabels,parseBrcObservation,
-  parseBrcSourceCheck,personalSettingLabels,planHeader,projectSandboxRoot,reportHeader} from "./commander-model.js";
+  parseBrcSourceCheck,personalSettingLabels,planHeader,projectSandboxRoot,reportHeader,snapshotHeader} from "./commander-model.js";
 import "./commander.css";
 
 // This is an Orbit 3.0 module, not a second standalone application.
@@ -130,15 +130,21 @@ function diagnosticText(p){
  return (p.online<p.total?"По снимку часть устройств недоступна. ":"")+"Состав обязательных профилей не подтверждён."+boundary;
 }
 // A manual check can race with a new publication. Never combine two rosters.
-function matchesObservation(check,view){
+function matchesObservation(check,view,tag){
  if(!view||check.schema!==view.snapshot.schema||check.devices.length!==view.primary.total)return false;
  const {snapshot,presence}=view,report=check.presence;
  if(check.devices.some(d=>!snapshot.devices.some(row=>row.name===d.name&&row.status===d.status)))return false;
- if(!report)return true; // Older servers only verify the primary group.
+ if(!report)return !tag; // Older servers only verify the primary group.
+ if(check.snapshot_tag!==tag)return false;
+ // Compare at the server's check time, not the browser's receipt time.
+ // Date.parse truncates sub-millisecond timestamps, Python rounds elapsed time up.
+ const atCheck=commanderPresence(snapshot,presence.plan,Date.parse(check.checked_at))?.presence;
+ if(!atCheck||Math.abs(atCheck.valid_for_ms-report.valid_for_ms)>1)return false;
  const sameNames=(a,b)=>a.length===b.length&&a.every(name=>b.includes(name));
  return ["plan","state","online","total","required_online","required","planned"].every(k=>report[k]===presence[k])&&
   sameNames(report.missing,presence.missing)&&sameNames(report.unexpected,presence.unexpected)&&
-  sameNames(report.lost.map(d=>d.name),presence.lost.map(d=>d.name));
+  report.lost.length===atCheck.lost.length&&report.lost.every(loss=>atCheck.lost.some(expected=>
+   expected.name===loss.name&&expected.last_seen_age_seconds===loss.last_seen_age_seconds));
 }
 function sourceText(result,view,now){
  if(typeof result==="string")return result;
@@ -215,10 +221,14 @@ export default function HermesCommander(){
   const timer=setTimeout(()=>setNow(Date.now()),Math.max(1,delay));
   return()=>clearTimeout(timer);
  },[view,sourceResult,now]);
- const choices=useMemo(()=>forkView?(live?.workspaces??[]).map(w=>({
+ const choices=useMemo(()=>{
+  if(forkView)return (live?.workspaces??[]).map(w=>({
    repo:w.name,name:w.name,branch:w.branch,root:w.root,deviceName:w.device_name,
    caption:"Рабочий каталог из реестра"
-  })):projects,[live,forkView]);
+  }));
+  // A legacy v1 producer only observed the projects in its own catalog.
+  return live?projects.filter(p=>live.workspaces.some(w=>w.name===p.repo)):projects;
+ },[live,forkView]);
  const current=choices.find(p=>p.repo===selected)||choices[0]||
    {repo:"",name:"Нет доступных проектов",branch:"—",caption:"Нет данных о рабочих каталогах"};
  const shown=useMemo(()=>choices.filter(p=>
@@ -254,7 +264,8 @@ export default function HermesCommander(){
     const verified=parseBrcObservation(data,received);
     if(!verified)throw Error("invalid");
     if(active){
-     setObservation({snapshot:verified,plan:response.headers.get(planHeader)});
+     setObservation({snapshot:verified,plan:response.headers.get(planHeader),
+      tag:response.headers.get(snapshotHeader)});
      setForkSeen(verified.schema===2);setFault("");setNow(received);
     }
    }catch(error){
@@ -295,7 +306,7 @@ export default function HermesCommander(){
    if(!checked)throw Error("invalid");
    if(sourceRequest.current!==controller)return;
    setNow(received);
-   if(!matchesObservation(checked,view)){
+   if(!matchesObservation(checked,view,observation?.tag)){
     setObservation(null);setFault("changed");setSourceResult(errorText.changed);
    }else setSourceResult(checked);
   }catch(error){

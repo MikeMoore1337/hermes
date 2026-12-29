@@ -210,6 +210,16 @@ for(const [name,snapshot,revision,state,check] of reports){
   assert.equal(parseBrcSourceCheck(check,now+289000),null);
  });
 }
+test("only extended reports carry a well-formed snapshot tag",()=>{
+ const check=reports[0][4],now=Date.parse(check.checked_at);
+ assert.match(check.snapshot_tag,/^[0-9a-f]{64}$/);
+ for(const tag of [undefined,null,check.snapshot_tag.slice(1),"z".repeat(64)]){
+  assert.equal(parseBrcSourceCheck({...check,snapshot_tag:tag},now),null);
+ }
+ const {presence,snapshot_tag,...legacy}=check;
+ assert.deepEqual(parseBrcSourceCheck(legacy,now),legacy);
+ assert.equal(parseBrcSourceCheck({...legacy,snapshot_tag},now),null);
+});
 test("a forged plan, unsupported report field or contradictory success is rejected",()=>{
  const [,packet,revision,,summary]=reports.find(([name])=>name==="substitution");
  for(const mutation of [

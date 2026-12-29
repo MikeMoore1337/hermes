@@ -41,7 +41,8 @@ from control_center.desktop_commander_history import read as read_desktop_histor
 from control_center.brc_snapshot import (DEFAULT_OUTPUT as BRC_OUTPUT,
     read_snapshot as read_brc_snapshot, SnapshotRejected as BrcSnapshotRejected)
 from control_center.brc_source_check import (
-    CONFIRMED_PLAN, PLAN_HEADER, REPORT_HEADER, plan_for, source_check as check_brc_source,
+    CONFIRMED_PLAN, PLAN_HEADER, REPORT_HEADER, SNAPSHOT_HEADER, plan_for, snapshot_tag,
+    source_check as check_brc_source,
 )
 from control_center.credentials import load_runtime_credentials
 from control_center.yfc_editorial import (
@@ -449,7 +450,9 @@ def make_handler(snapshot_path: Path = DEFAULT_OUTPUT, *,
                                         b'{"error":"hermes_brc_snapshot_unavailable"}')
                 # Keep the strict v1/v2 snapshot bodies unchanged for existing clients.
                 plan = plan_for(data, CONFIRMED_PLAN)
-                headers = [(PLAN_HEADER, plan)] if plan else []
+                headers = [(SNAPSHOT_HEADER, snapshot_tag(data))]
+                if plan:
+                    headers.append((PLAN_HEADER, plan))
                 return self.respond(200, "application/json; charset=utf-8",
                                     json.dumps(data, separators=(",", ":")).encode(), headers)
             if path in ("/api/providers/desktop-commander",

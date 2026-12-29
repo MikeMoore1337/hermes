@@ -359,12 +359,10 @@ const cases=JSON.parse(execFileSync("python3",["-B",
  fileURLToPath(new URL("../../../tests/commander_cases.py",import.meta.url)),"--reports"
 ],{encoding:"utf8"}));
 const lostName="H454 YFC VPS personal Commander";
-const observed=new Date("2026-12-29T13:40:10.000Z");
-const checkedAt=new Date(observed.getTime()+12000);
+const observed=new Date(cases[0][1].observed_at);
+const checkedAt=new Date(cases[0][4].checked_at);
 async function showCase(page,name,{clock=false}={}){
  const [,packet,revision,,report]=structuredClone(cases.find(row=>row[0]===name));
- packet.observed_at=observed.toISOString();
- report.checked_at=checkedAt.toISOString();
  if(clock){
   await page.clock.install({time:new Date(observed)});
   await page.clock.pauseAt(checkedAt);
@@ -374,11 +372,11 @@ async function showCase(page,name,{clock=false}={}){
   schema:1,mode:"read_only",generated_at:checkedAt.toISOString(),services:[]
  }}));
  await page.route("**/api/providers/hermes-brc",route=>route.fulfill({
-  headers:revision?{"X-Hermes-BRC-Plan":revision}:{},json:packet
+  headers:{"X-Hermes-BRC-Snapshot":report.snapshot_tag,...(revision?{"X-Hermes-BRC-Plan":revision}:{})},json:packet
  }));
  await page.route("**/api/providers/hermes-brc/source-check",route=>route.fulfill({json:report}));
  await page.goto("/hermes-brc");
- await expect(page.locator("#brc-time")).toContainText("29.12.2026");
+ await expect(page.locator("#brc-time")).toContainText(observed.toLocaleDateString("ru-RU",{timeZone:"Europe/Moscow"}));
 }
 async function evidence(page,testInfo,width,state){
  const file="fork-evidence-"+width+"-commander-"+state+".png";
@@ -457,6 +455,53 @@ test.describe("Commander required profiles",()=>{
    if(name==="missing required")await expect(page.locator("#brc-deviations")).toContainText(lostName);
    if(name==="registry")await expect(page.locator(".oc-summary")).not.toContainText("ИЗОЛИРОВАННЫЕ СРЕДЫ");
   }
+ });
+ test("legacy snapshots only offer the four observed projects",async({page})=>{
+  await showCase(page,"legacy");
+  await expect(page.locator("#brc-projects button")).toHaveCount(4);
+  await expect(page.locator('button[data-project="financial-horizon"]')).toHaveCount(0);
+  await expect(page.locator("#brc-project-count")).toHaveText("4/4");
+ });
+ for(const [before,after] of [["lost","no timestamp"],["lost","stale heartbeat"],["planned","expires personal_devices"]]){
+  test("a newer observation with the same counts cannot confirm "+after,async({page})=>{
+   await showCase(page,before);
+   const report=structuredClone(cases.find(row=>row[0]===after)[4]);
+   report.checked_at=checkedAt.toISOString();
+   await page.route("**/api/providers/hermes-brc/source-check",route=>route.fulfill({json:report}));
+   await page.getByRole("button",{name:"Проверить источник"}).click();
+   await expect(page.locator("#brc-source-result")).toContainText("Данные изменились");
+   await expect(page.locator("#brc-required-count")).toHaveText("—");
+   await expect(page.locator("#brc-deviations")).toHaveCount(0);
+  });
+ }
+ test("matching counts cannot replace a snapshot tag or a lost signal time",async({page})=>{
+  for(const change of [
+   report=>report.snapshot_tag="0".repeat(64),
+   report=>report.presence.lost[0].last_seen_age_seconds=null,
+   report=>report.presence.valid_for_ms=0
+  ]){
+   await showCase(page,"lost");
+   const report=structuredClone(cases.find(row=>row[0]==="lost")[4]);
+   change(report);
+   await page.route("**/api/providers/hermes-brc/source-check",route=>route.fulfill({json:report}));
+   await page.getByRole("button",{name:"Проверить источник"}).click();
+   await expect(page.locator("#brc-source-result")).toContainText("Данные изменились");
+   await expect(page.locator("#brc-required-count")).toHaveText("—");
+  }
+ });
+ test("time spent before the check does not invalidate the same observation",async({page})=>{
+  await showCase(page,"lost",{clock:true});
+  await page.clock.runFor(2500);
+  const check=structuredClone(cases.find(row=>row[0]==="lost")[4]);
+  check.checked_at=new Date(checkedAt.getTime()+2500).toISOString();
+  check.snapshot_age_seconds+=2;
+  check.devices.forEach(row=>row.last_seen_age_seconds+=2);
+  check.presence.lost[0].last_seen_age_seconds+=2;
+  check.presence.valid_for_ms-=2500;
+  await page.route("**/api/providers/hermes-brc/source-check",route=>route.fulfill({json:check}));
+  await page.getByRole("button",{name:"Проверить источник"}).click();
+  await expect(page.locator("#brc-source-result")).toContainText("Снимок проверен");
+  await expect(page.locator("#brc-deviations")).toContainText("2 мин 19 с назад");
  });
  test("a mismatched source report invalidates the displayed counts",async({page})=>{
   await showCase(page,"lost");

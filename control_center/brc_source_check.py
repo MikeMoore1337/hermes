@@ -6,6 +6,8 @@ This is NOT a direct MCP ping, tool invocation, permission grant or device audit
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 from pathlib import Path
 
 from control_center.brc_snapshot import CATALOG, SCHEMA, STALE_AFTER_MS, read_snapshot
@@ -15,6 +17,13 @@ from control_center.brc_snapshot import CATALOG, SCHEMA, STALE_AFTER_MS, read_sn
 CONFIRMED_PLAN = "h297-2026-12-28"
 PLAN_HEADER = "X-Hermes-BRC-Plan"
 REPORT_HEADER = "X-Hermes-BRC-Report"
+SNAPSHOT_HEADER = "X-Hermes-BRC-Snapshot"
+
+
+def snapshot_tag(snapshot: dict) -> str:
+    """Correlate two owner reads of the same sanitized data, never grant access."""
+    payload = json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def plan_for(snapshot: dict, revision: str | None) -> str | None:
@@ -82,7 +91,8 @@ def source_check(path: Path, *, now: dt.datetime | None = None, include_presence
     elapsed = max(dt.timedelta(), checked - observed)
     age = elapsed // dt.timedelta(seconds=1)
     return {
-        **({"presence": _presence(snapshot, elapsed, revision)} if include_presence else {}),
+        **({"presence": _presence(snapshot, elapsed, revision),
+            "snapshot_tag": snapshot_tag(snapshot)} if include_presence else {}),
         "schema": snapshot["schema"],
         "source": "hermes_brc_validated_snapshot",
         "check": "snapshot_validity_only",

@@ -148,17 +148,29 @@ class BrcSourceChecks(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertNotIn(b"SCM", check)
             self.assertNotIn("presence", json.loads(check))
+            self.assertNotIn("snapshot_tag", json.loads(check))
+            tag = headers["X-Hermes-BRC-Snapshot"]
+            self.assertRegex(tag, r"^[0-9a-f]{64}$")
             self.assertEqual(headers["X-Hermes-BRC-Plan"], "h297-2026-12-28")
             for endpoint in (path, path + "/source-check"):
                 code, guest_headers, _ = self.get(endpoint, report=True)
                 self.assertEqual(code, 401)
                 self.assertNotIn("X-Hermes-BRC-Plan", guest_headers)
+                self.assertNotIn("X-Hermes-BRC-Snapshot", guest_headers)
             code, headers, raw = self.get(path + "/source-check", owner=True, report=True)
             self.assertEqual(code, 200)
             self.assertEqual(headers["Cache-Control"], "no-store")
             self.assertEqual(json.loads(raw)["presence"]["state"], "ok")
+            self.assertEqual(json.loads(raw)["snapshot_tag"], tag)
             for private in (b"deviceId", b"grant", b"settings", b"token", b"operations"):
                 self.assertNotIn(private, raw)
+        # Same clock, counts and labels. Only one personal heartbeat changed.
+        data["personal_devices"][-1]["last_seen_age_seconds"] += 1
+        self.path.write_text(json.dumps(data))
+        code, _, raw = self.get(route + "/source-check", owner=True, report=True)
+        self.assertEqual(code, 200)
+        self.assertNotEqual(json.loads(raw)["snapshot_tag"], tag)
+        self.assertEqual(json.loads(raw)["presence"]["state"], "ok")
         data["native_devices"][-1]["configured_access"] = "read_write"
         self.path.write_text(json.dumps(data))
         self.assertEqual(self.get(route, owner=True)[0], 503)

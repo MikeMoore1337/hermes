@@ -170,6 +170,7 @@ export function parseBrcObservation(value,now=Date.now()){
 
 export const planHeader="X-Hermes-BRC-Plan";
 export const reportHeader="X-Hermes-BRC-Report";
+export const snapshotHeader="X-Hermes-BRC-Snapshot";
 const expectations=new Map(Object.values(catalog.profiles).flat().map(p=>[p.name,p.expected]));
 const required=[...expectations.values()].filter(state=>state==="online").length;
 
@@ -249,7 +250,9 @@ function validPresence(p,check,transit){
 export function parseBrcSourceCheck(value,now=Date.now()){
  const report=value!=null&&Object.hasOwn(value,"presence");
  if(!Number.isFinite(now)||!exact(value,["schema","source","check","checked_at","snapshot_age_seconds",
-     "status","devices","verification",...(report?["presence"]:[])])||![fixed.version,registry.version].includes(value.schema)||
+     "status","devices","verification",...(report?["presence","snapshot_tag"]:[])])||
+    (report&&(typeof value.snapshot_tag!=="string"||!/^[a-f0-9]{64}$/.test(value.snapshot_tag)))||
+    ![fixed.version,registry.version].includes(value.schema)||
     value.source!=="hermes_brc_validated_snapshot"||
     value.check!=="snapshot_validity_only"||
     !["online","partial","unavailable"].includes(value.status)||
