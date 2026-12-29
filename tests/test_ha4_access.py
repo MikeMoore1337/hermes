@@ -115,6 +115,4 @@ class OwnerTests(TestCase):
             self.assertEqual(json.loads(output.getvalue())["github_observe_feed"], "STORED")
 
     def test_opt_in_payload_is_standalone(self):
-        # CI needs no Git history or unmerged PR files. Their bytes run only in the opt-in lab.
-        with patch("scripts.ha4_lab.dependency", return_value={}):
-            compile(payload(), "<ha4>", "exec")
+        compile(payload(), "<ha4>", "exec")

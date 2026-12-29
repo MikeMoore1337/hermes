@@ -1,13 +1,45 @@
 """Independent expectations against the existing source projections."""
 
 from datetime import timedelta
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+from control_center import diagnostic_mcp as mcp
 
 from research_scout import report_view
-from scripts.ha4 import fixtures as f, inbox, quality, scout
+from scripts.ha4 import diagnostics as diag, fixtures as f, inbox, quality, scout
+from scripts.ha3.access import Caller
+from scripts.ha4.access import OPS, Reader
 
 
 class InboxTests(unittest.TestCase):
+    def test_six_snapshots_through_real_inbox_and_owner_mcp(self):
+        session = mcp.VerifiedSession(8, "codex", mcp.SCOPE, f.NOW + timedelta(seconds=1))
+        request = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call",
+                                  params=dict(name=mcp.NAME, arguments={}))).encode()
+        with TemporaryDirectory() as tmp, patch.object(diag, "ROOT", Path(tmp)):
+            adapter = mcp.OwnerDiagnostics(current_owner=lambda: 8, verify_session=lambda: session,
+                                           client=session.client, read=diag.panel, clock=lambda: f.NOW)
+            owner = Caller("synthetic", "profile", "session")
+            reader = Reader(owner, lambda: (owner, frozenset([OPS])),
+                            lambda _: diag.panel(now=f.NOW)["diagnostics"], f.NOW)
+            for case, expected in diag.CASES.items():
+                with self.subTest(case=case):
+                    diag.stage(case)
+                    panel = diag.panel(now=f.NOW)["diagnostics"]
+                    self.assertEqual(diag.facts(panel), expected)
+                    result = adapter.handle(request)["result"]
+                    self.assertEqual(panel, result["structuredContent"])
+                    self.assertEqual(panel, json.loads(result["content"][0]["text"]))
+                    diag.compare_text(panel, reader.read(owner, OPS, {}))
+            with patch.dict("os.environ", HERMES_CC_DIAGNOSTICS="0"):
+                self.assertEqual(reader.read(owner, OPS, {}), inbox.UNAVAILABLE)
+                self.assertIn("error", adapter.handle(request))
+                self.assertIn("events", diag.panel(now=f.NOW))
+
     def test_partial_projection_never_upgrades_missing_data(self):
         # Reduced #1134 owner projection. Complete producer comparison runs in ha4_lab.
         report = dict(schema="hermes-diagnostics-v1", checked_at=f.NOW.isoformat(),
