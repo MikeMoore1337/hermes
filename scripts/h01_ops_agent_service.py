@@ -16,12 +16,10 @@ import stat
 import subprocess
 import sys
 import tempfile
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from ops_watch.advisor_adapter import AdvisorAdapterError, read_events
-from ops_watch.core import InputError
-from ops_watch.state_store import read_current
+from ops_watch.advisor_adapter import ADVISOR_CODES, AdvisorAdapterError, read_episode_window
 from ops_watch.incident_advisor import (
     AdvisorInputError, AdvisorOutputError, build_prompt, evaluate_result,
     prepare_context, validate_result,
@@ -210,9 +208,11 @@ def model_once(image: str, context: dict[str, object]) -> dict[str, object]:
 
 
 def _read_state(path: Path) -> dict[str, object]:
+    if path.is_symlink():
+        raise H01Denied("invalid_prior_state")
     if not path.exists():
         return {"utc_date": "", "calls": 0, "last_event_id": 0, "last_status": "NEW"}
-    if path.is_symlink() or path.stat().st_size > 8192:
+    if not path.is_file() or path.stat().st_size > 8192:
         raise H01Denied("invalid_prior_state")
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -224,6 +224,14 @@ def _read_state(path: Path) -> dict[str, object]:
             not 0 <= doc["calls"] <= MAX_CALLS_PER_UTC_DAY or
             type(doc["last_event_id"]) is not int or doc["last_event_id"] < 0 or
             type(doc["last_status"]) is not str or len(doc["last_status"]) > 80):
+        raise H01Denied("invalid_prior_state")
+    if doc == {"utc_date": "", "calls": 0, "last_event_id": 0, "last_status": "NEW"}:
+        return doc
+    try:
+        day = date.fromisoformat(doc["utc_date"])
+    except ValueError:
+        raise H01Denied("invalid_prior_state") from None
+    if day.isoformat() != doc["utc_date"] or doc["calls"] != 1 or not doc["last_event_id"]:
         raise H01Denied("invalid_prior_state")
     return doc
 
@@ -250,6 +258,47 @@ def _write_state(path: Path, data: dict[str, object]) -> None:
             os.unlink(name)
 
 
+EPISODE_STATUSES = {
+    "EVENT_ALREADY_HANDLED", "EVENT_RESERVED_UNCONFIRMED", "EVENT_FAILED_NO_RETRY",
+    "EVENT_SKIPPED_NEWER", "EVENT_HISTORY_INSUFFICIENT",
+}
+
+
+def _older_outcomes(last_id: int) -> dict[str, str]:
+    """Optional evidence for overlapping openings, never authority to retry.
+
+    The four-field state.json remains the sole quota and no-replay fence.
+    Ignore a stale sidecar after an interrupted write or a rollback.
+    """
+    path = STATE / "episodes.json"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+    if (type(data) is not dict or type(data.get("reservation")) is not int
+            or data["reservation"] != last_id or type(data.get("older")) is not dict
+            or len(data["older"]) >= len(ADVISOR_CODES)):
+        return {}
+    return {key: value for key, value in data["older"].items()
+            if type(value) is str and value in EPISODE_STATUSES}
+
+
+def _outcome(event_id: int, previous: dict, older: dict[str, str]) -> str:
+    if event_id < previous["last_event_id"]:
+        return older.get(str(event_id), "EVENT_HISTORY_INSUFFICIENT")
+    if event_id > previous["last_event_id"]:
+        # Called only for a competing opening at the point of reservation.
+        return "EVENT_SKIPPED_NEWER"
+    status = previous["last_status"]
+    if status == "PASS":
+        return "EVENT_ALREADY_HANDLED"
+    if status in {"agent_process_nonzero", "agent_result_unverified"}:
+        return "EVENT_FAILED_NO_RETRY"
+    return "EVENT_RESERVED_UNCONFIRMED"
+
+
 def run() -> dict[str, object]:
     verify_host()
     verify_credentials()
@@ -264,51 +313,62 @@ def run() -> dict[str, object]:
         path = STATE / "state.json"
         previous = _read_state(path)
         day = datetime.now(UTC).date().isoformat()
+        if previous["utc_date"] > day:
+            raise H01Denied("invalid_prior_state")
         if previous["utc_date"] != day:
             previous["utc_date"], previous["calls"] = day, 0
-        rows = read_events(OPS_DATA, provenance="readonly_snapshot")
-        # Zero eligible transitions must not read additional production state:
-        # isolated non-root deploy tests cannot access the real Ops Watch DB.
-        # More importantly, a rule-only tick needs no second DB read.
+        rows, active_codes = read_episode_window(OPS_DATA)
         candidates = [
             row for row in rows
             if row["analysis"]["decision"] == "ADVISOR_CANDIDATE"
             and row["phase"] == "new"
         ]
-        if not candidates:
-            return {"status": "NO_ADVISOR_CANDIDATE", "calls_today": previous["calls"]}
-        # Transition history is not the same as current active incidents.
-        # Never consume a provider call for an already recovered episode.
-        try:
-            active_codes = {item["code"] for item in read_current(OPS_DATA)}
-        except (InputError, OSError, AttributeError):
-            raise AdvisorAdapterError("source_unavailable") from None
-        candidates = [
-            row for row in candidates
-            if any(
-                code in active_codes
-                for code in row["event"]["technical_metadata"]["active_codes"]
-            )
-        ]
-        if not candidates:
-            return {"status": "NO_ADVISOR_CANDIDATE", "calls_today": previous["calls"]}
-        item = max(candidates, key=lambda row: row["event_id"])
+        openings = {}
+        for row in sorted(candidates, key=lambda row: row["event_id"], reverse=True):
+            for code in row["event"]["technical_metadata"]["active_codes"]:
+                if code in active_codes:
+                    openings.setdefault(code, row)
+        details = {"calls_today": previous["calls"]}
+        missing = active_codes - openings.keys()
+        if missing:
+            details["history_missing"] = sorted(missing)
+        if not openings:
+            if missing:
+                return {"status": "EVENT_HISTORY_INSUFFICIENT", **details}
+            if candidates:
+                details.update(reason="EVENT_CLOSED", event_id=max(r["event_id"] for r in candidates))
+            return {"status": "NO_ADVISOR_CANDIDATE", **details}
+        item = max(openings.values(), key=lambda row: row["event_id"])
         event_id = item["event_id"]
+        details["event_id"] = event_id
+        older = _older_outcomes(previous["last_event_id"])
         if event_id <= previous["last_event_id"]:
-            return {"status": "EVENT_ALREADY_HANDLED", "event_id": event_id}
+            return {"status": _outcome(event_id, previous, older), **details}
         if previous["calls"] >= MAX_CALLS_PER_UTC_DAY:
-            return {"status": "DAILY_CALL_LIMIT_REACHED", "event_id": event_id}
+            return {"status": "DAILY_CALL_LIMIT_REACHED", **details}
         context = prepare_context(item["event"])
+        if len(openings) > 1:
+            # Write evidence first. It is valid only once state.json names
+            # this reservation, even if dispatch never returns.
+            _write_state(STATE / "episodes.json", {
+                "reservation": event_id,
+                "older": {str(row["event_id"]): _outcome(row["event_id"], previous, older)
+                          for row in openings.values() if row["event_id"] != event_id},
+            })
         # Write-ahead reservation: never retry a failed, interrupted or 429 turn.
         previous["calls"] += 1
         previous["last_event_id"] = event_id
         previous["last_status"] = "RESERVED_NO_RETRY"
         _write_state(path, previous)
+        # Do not dispatch on a different UTC day than the durable reservation.
+        # Leave the fence intact even when fsync crossed midnight.
+        if datetime.now(UTC).date().isoformat() != day:
+            return {"status": "EVENT_RESERVED_UNCONFIRMED", "event_id": event_id}
         try:
             result = model_once(image, context)
             previous["last_status"] = result["status"]
             return {
-                "status": result["status"], "event_id": event_id,
+                **details, "status": result["status"],
                 "calls_today": previous["calls"],
                 "quality": result["quality"],
                 "result": result["result"],
@@ -323,7 +383,9 @@ def run() -> dict[str, object]:
 def main() -> int:
     try:
         record = run()
-        passed = record["status"] in {"PASS", "NO_ADVISOR_CANDIDATE", "EVENT_ALREADY_HANDLED", "DAILY_CALL_LIMIT_REACHED"}
+        passed = record["status"] in EPISODE_STATUSES | {
+            "PASS", "NO_ADVISOR_CANDIDATE", "DAILY_CALL_LIMIT_REACHED",
+        }
     except (H01Denied, AdvisorAdapterError, AdvisorInputError, OSError, BlockingIOError) as exc:
         reason = str(exc) if isinstance(exc, H01Denied) else "source_or_lock_unavailable"
         transient = reason in {"load_above_operating_limit", "news_job_active", "insufficient_memory_headroom", "insufficient_disk_headroom", "required_service_unavailable", "network_guard_unverified"}

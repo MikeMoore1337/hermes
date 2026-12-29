@@ -14,10 +14,11 @@ from typing import Any
 from .core import INCIDENT_CODES, InputError
 from .incident_advisor import INPUT_SCHEMA, prepare_context
 from .incident_preview import ACTIONS, CRITICAL, TITLES, resolved_action, resolved_title
-from .state_store import inspect
+from .state_store import inspect, inspect_with_current
 
 ADAPTER_SCHEMA = "hermes-ops-watch-advisor-event-v1"
 MAX_EVENTS = 50
+ADVISOR_CODES = frozenset({"outbox_backlog", "outbox_oldest", "drain_failures", "worker_unhealthy"})
 PROVENANCES = frozenset({"synthetic", "anonymized_copy", "readonly_snapshot"})
 
 # The historical event journal stores the reviewed action text immutably.
@@ -151,7 +152,7 @@ def _analysis_decision(code: str, phase: str, repeat_count: int) -> dict[str, st
     # observation counter, never from this transition-only journal.
     if repeat_count > 1:
         return {"decision": "ADVISOR_CANDIDATE", "reason": "verified_repeat_needs_context"}
-    if code in {"outbox_backlog", "outbox_oldest", "drain_failures", "worker_unhealthy"}:
+    if code in ADVISOR_CODES:
         return {"decision": "ADVISOR_CANDIDATE", "reason": "operator_context_may_help"}
     return {"decision": "RULES_ONLY", "reason": "deterministic_code_and_action"}
 
@@ -188,6 +189,18 @@ def _adapt(row: dict[str, Any], *, repeat_count: int, provenance: str) -> dict[s
     }
 
 
+def read_episode_window(directory: Path) -> tuple[list[dict[str, Any]], set[str]]:
+    """Include current codes even when migration or the window lost an opening."""
+    if not isinstance(directory, Path) or directory.is_symlink():
+        raise AdvisorAdapterError("source_directory_invalid")
+    try:
+        rows, current = inspect_with_current(directory, max_items=MAX_EVENTS)
+    except (InputError, OSError, AttributeError):
+        raise AdvisorAdapterError("source_unavailable") from None
+    return (_project(rows, provenance="readonly_snapshot"),
+            {item["code"] for item in current} & ADVISOR_CODES)
+
+
 def read_events(
     directory: Path, *, provenance: str, max_items: int = MAX_EVENTS,
     event_id: int | None = None,
@@ -205,6 +218,10 @@ def read_events(
         rows = inspect(directory, max_items=max_items)
     except (InputError, OSError, AttributeError):
         raise AdvisorAdapterError("source_unavailable") from None
+    return _project(rows, provenance=provenance, event_id=event_id)
+
+
+def _project(rows, *, provenance: str, event_id: int | None = None) -> list[dict[str, Any]]:
     parsed = [_row(item) for item in rows]
     if event_id is not None:
         parsed = [item for item in parsed if item["id"] == event_id]
