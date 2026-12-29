@@ -8,7 +8,7 @@
 
 Hermes объединяет специализированные возможности вокруг проверяемых данных, явных разрешений и воспроизводимой доставки. Это **не форк** [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) и **не замена** действующим системам YFC или Second Brain.
 
-[**Возможности**](#возможности) · [**Архитектура**](#архитектура-и-границы) · [**Быстрый старт**](#быстрая-проверка) · [**Документация**](#документация) · [**Задачи**](https://github.com/MikeMoore1337/hermes/issues)
+[**Возможности**](#возможности) · [**Карта компонентов**](docs/architecture/OVERVIEW.md) · [**Проверка состояния**](#проверка-состояния) · [**Быстрый старт**](#быстрая-проверка) · [**Документация**](#документация) · [**Задачи**](https://github.com/MikeMoore1337/hermes/issues)
 
 [![Hermes repository checks](https://github.com/MikeMoore1337/hermes/actions/workflows/quality.yml/badge.svg?branch=main)](https://github.com/MikeMoore1337/hermes/actions/workflows/quality.yml)
 
@@ -18,9 +18,16 @@ Hermes объединяет специализированные возможн�
 
 ## Что такое Hermes
 
-**Hermes Agent** - отдельный приватный репозиторий для инфраструктуры и собственных возможностей агентной системы: подсистем наблюдения, исследовательских инструментов, оценки качества, операторской панели, политик и ограниченного исполнения. Исходники upstream-движка не копируются в этот репозиторий.
+**Hermes** - публичный репозиторий проекта. Здесь находятся интеграции, панель владельца, правила, проверки и средства поставки. Доступность исходников не даёт прав на рабочие системы. Границы проекта и точки входа собраны в [карте компонентов](docs/architecture/OVERVIEW.md).
 
-Идея проста: **собирать сигналы, проверять факты, предлагать действия и выполнять только то, что явно разрешено**. Наличие кода в `main` не означает, что соответствующий сервис запущен или имеет доступ к внешним системам.
+## Проверка состояния
+
+| Вопрос | Где проверить |
+| --- | --- |
+| Отработал ли H-01 и получен ли ответ модели? | [Таймер, результат запуска и событие](docs/operations/DEPLOYMENT.md#как-проверить-h-01) · [Приёмка #33](https://github.com/MikeMoore1337/hermes/issues/33) |
+| Какая пара Commander обслуживает запросы? | [Журнал переключения, WSS, оба клиента и панель](docs/operations/DEPLOYMENT.md#как-проверить-пару-commander) · [Приёмка #297](https://github.com/MikeMoore1337/hermes/issues/297) |
+| Есть ли путь возврата? | [Квитанция, резерв и условия отката](docs/operations/DEPLOYMENT.md#как-проверить-возможность-отката) |
+| Что можно выпустить? | [Условия выпуска исходников](docs/operations/DEPLOYMENT.md#условия-выпуска) · [История запусков](https://github.com/MikeMoore1337/hermes/actions/workflows/production-deploy.yml) |
 
 ## Возможности
 
@@ -30,10 +37,11 @@ Hermes объединяет специализированные возможн�
 | **🔬 Research Scout** | Поиск научных публикаций, проверка метаданных, происхождения и достоверности источников; выводы проходят ручную экспертизу | [`research_scout/`](research_scout/) |
 | **🧪 QA Advisor** | Анализ GitHub Actions и CI-сигналов, проверяемые свидетельства без права изменять чужие репозитории | [`qa_advisor/`](qa_advisor/) |
 | **🖥️ Control Center** | Операторский интерфейс для наблюдения за компонентами, квотами, состоянием и доступными действиями | [`control_center/`](control_center/) |
-| **⚡ H-01 runtime** | Ограниченный агентный контур с отдельными правилами доступа и лимитами; эксплуатационная приёмка ведётся отдельно | [`deploy/`](deploy/) · [#33](https://github.com/MikeMoore1337/hermes/issues/33) |
+| **⚡ H-01** | Разбор подходящего инцидента Ops Watch по расписанию без доступа к Commander | [Ограниченный обработчик](scripts/h01_ops_agent_service.py) |
+| **Hermes Commander** | Связь ChatGPT и Codex с разрешёнными рабочими средами через MCP | [Маршруты и права](docs/architecture/OVERVIEW.md#каналы-commander) |
 | **🛡️ Evaluation & Policy** | Offline-проверки ограничений, регрессий и нежелательных действий, тестовые сценарии и эталонные оценки | [`evals/`](evals/) · [`hermes_benchmark/`](hermes_benchmark/) · [`policies/`](policies/) |
 
-> **Актуальность:** это карта компонентов в исходном коде, а не таблица работающих на VPS служб. Состояние конкретного развёртывания устанавливается по [операционным проверкам](docs/operations/DEPLOYMENT.md), [фактическому статусу от 15.10.2026](docs/status/HERMES-CURRENT-2026-10-15.md) и незакрытым условиям [H-01 #33](https://github.com/MikeMoore1337/hermes/issues/33).
+> Здесь перечислены возможности кода. Запуск полного агента и Gateway требует отдельного решения в рамках [перехода на Hermes Agent](https://github.com/MikeMoore1337/hermes/issues/1141).
 
 ## Архитектура и границы
 
@@ -86,7 +94,7 @@ python3 -m unittest discover -s tests -v
 
 | Начать с | Где читать |
 | :--- | :--- |
-| **Текущий операционный контекст** | [Эксплуатация и точная доставка](docs/operations/DEPLOYMENT.md) · [зафиксированное состояние](docs/status/HERMES-CURRENT-2026-10-15.md) |
+| **Эксплуатация** | [Поставка и восстановление](docs/operations/DEPLOYMENT.md) · [Карта компонентов и свидетельства](docs/architecture/OVERVIEW.md) |
 | **Правила работы в репозитории** | [AGENTS.md](AGENTS.md) · [принятые решения](docs/decisions/ADR-0002-workers-free-and-delivery-first.md) |
 | **Система и границы** | [Архитектура](docs/architecture/OVERVIEW.md) · [Ownership](docs/architecture/OWNERSHIP.md) · [Security](docs/security/THREAT_MODEL.md) |
 | **Разработка и поставка** | [Deployment](docs/operations/DEPLOYMENT.md) · [Дорожная карта](docs/roadmap/ROADMAP.md) |
@@ -97,11 +105,3 @@ python3 -m unittest discover -s tests -v
 **Issue → отдельная ветка → PR → проверки → разрешённое объединение → подтверждённая доставка.**
 
 Изменения проходят проверки именно той ревизии, которую предполагается поставлять. Production-доставка запускается вручную после отдельного разрешения владельца на конкретный cumulative SHA; работающий сервис проверяется отдельно. См. [правила для агентов](AGENTS.md) и [политику эксплуатации](docs/operations/DEPLOYMENT.md).
-
----
-
-<div align="center">
-
-<sub>Hermes Agent · Private, owner-operated project · Powered by verifiable evidence, not assumptions.</sub>
-
-</div>
