@@ -9,6 +9,13 @@ from scripts import ha1_lab as lab
 
 
 class LauncherTest(unittest.TestCase):
+    @patch.object(lab, "local_engine")
+    @patch.object(lab, "exercise", return_value={})
+    @patch.object(lab, "checkout", side_effect=[("a" * 40, False), ("b" * 40, False)])
+    def test_revision_change_cannot_relabel_a_run(self, *_):
+        with patch("sys.argv", ["ha1_lab", "run"]), self.assertRaisesRegex(ValueError, "checkout changed"):
+            lab.main()
+
     def setUp(self):
         self.cid = "a" * 64
         self.image = {"Id": lab.pin.IMAGE.split("@")[1], "RepoDigests": [lab.pin.IMAGE],

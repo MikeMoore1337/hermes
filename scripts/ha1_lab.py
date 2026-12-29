@@ -105,10 +105,18 @@ def exercise(start):
     return report
 
 
+def checkout():
+    root = Path(__file__).resolve().parents[1]
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, timeout=10)
+    changes = subprocess.check_output(["git", "status", "--porcelain"], cwd=root, timeout=10)
+    return revision.strip(), bool(changes)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "verify", "run"])
     action = parser.parse_args().action
+    revision, dirty = checkout()
     started = time.monotonic()
     local_engine()
     if action == "prepare":
@@ -118,12 +126,9 @@ def main():
         pin.verify_tag(refs)
         docker("pull", "--platform", "linux/amd64", pin.IMAGE, timeout=1200)
     report = exercise(action == "run")
-    root = Path(__file__).resolve().parents[1]
-    report["project_sha"] = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root, text=True, timeout=10).strip()
-    report["dirty"] = bool(subprocess.check_output(
-        ["git", "status", "--porcelain"], cwd=root, timeout=10))
-    report.update(action=action, elapsed_s=round(time.monotonic() - started, 3))
+    pin.require(checkout() == (revision, dirty), "checkout changed during lab")
+    report.update(action=action, project_sha=revision, dirty=dirty,
+                  elapsed_s=round(time.monotonic() - started, 3))
     print(json.dumps(report, indent=2, sort_keys=True))
 
 
