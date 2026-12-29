@@ -10,8 +10,10 @@ import time
 from scripts import ha1_lab as lab
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("budget", "peer", "probe", "profiles", "snapshot", "tools", "delegation")
-CASES = ("dialogue", "failures", "profile", "neighbor", "tools", "pair", "partial", "cancel", "stall")
+MODULES = ("budget", "peer", "probe", "profiles", "snapshot", "tools", "delegation",
+           "schedule", "cron_probe")
+CASES = ("dialogue", "failures", "profile", "neighbor", "tools", "pair", "partial", "cancel",
+         "stall", "schedule")
 
 
 def payload(case, nonce):

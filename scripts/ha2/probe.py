@@ -112,7 +112,7 @@ def failures():
 
 def run(case, nonce):
     result = sandbox(pids=320 if case == "tools" else 160)
-    with account(limit={"pair": 5, "stall": 1}.get(case, 16)) as server:
+    with account(limit={"pair": 5, "stall": 1, "schedule": 12}.get(case, 16)) as server:
         configure(server.url, local_page=case == "tools")
         if case == "dialogue":
             result.update(dialogue(server, nonce))
@@ -131,6 +131,10 @@ def run(case, nonce):
             from scripts.ha2.delegation import exercise
 
             result.update(exercise(server, case))
+        elif case == "schedule":
+            from scripts.ha2.cron_probe import exercise
+
+            result.update(exercise(server))
         else:
             raise ValueError("unknown_case")
     check(not [p for p in Path("/proc").glob("[0-9]*") if int(p.name) not in (1, os.getpid())],

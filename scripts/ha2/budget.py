@@ -68,7 +68,7 @@ class Budget:
         with self.transaction() as db:
             db.execute("UPDATE policy SET enabled=0")
 
-    def reserve(self, source, model, grant, now):
+    def _admit(self, source, model, grant, now, *, charge):
         if source not in SOURCES or model != MODEL or not isinstance(grant, Snapshot):
             raise Denied("unapproved_route")
         with self.transaction() as db:
@@ -84,8 +84,17 @@ class Budget:
             limit = grant.limit(now)
             if count >= limit or (ceiling is not None and count >= ceiling):
                 raise Denied("exhausted")
+            if not charge:
+                return
             return db.execute("INSERT INTO attempts VALUES(?,?,'unknown',NULL,?)",
                               (day, source, limit)).lastrowid
+
+    def preflight(self, source, model, grant, now):
+        # Skip a scheduled wakeup entirely. The transport must still reserve atomically.
+        self._admit(source, model, grant, now, charge=False)
+
+    def reserve(self, source, model, grant, now):
+        return self._admit(source, model, grant, now, charge=True)
 
     def finish(self, ticket, outcome, ms):
         if outcome not in OUTCOMES or type(ms) is not int or ms < 0:
