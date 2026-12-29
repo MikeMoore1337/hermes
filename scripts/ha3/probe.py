@@ -31,14 +31,23 @@ def bridge():
         def relay(name, args):
             if proc.poll() is not None:
                 raise ConnectionError
-            proc.stdin.write(json.dumps({"name": name, "args": args}) + "\n")
+            request_id = secrets.token_hex(8)
+            proc.stdin.write(json.dumps({"id": request_id, "name": name, "args": args}) + "\n")
             proc.stdin.flush()
             if not select.select([proc.stdout], [], [], 6)[0]:
                 raise TimeoutError
             line = proc.stdout.readline(65536)
             if not line.endswith("\n"):
                 raise OSError
-            return json.loads(line)
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                raise ConnectionError from None
+            # A late reply after a pipe timeout must never satisfy the next request.
+            if (not isinstance(reply, dict) or reply.get("id") != request_id
+                    or not isinstance(reply.get("result"), dict)):
+                raise ConnectionError
+            return reply["result"]
 
         try:
             yield relay
@@ -132,17 +141,25 @@ def denied(reason, action, *args):
         raise ValueError("unexpected_allow")
 
 
-def read_probe(who, reader, model, http, bot):
-    args = {"project": "hermes-sandbox"}
-    devices, workspaces, binding = chat(model, [("list_devices", {}), ("list_workspaces", {}),
-                                               ("resolve_workspace", args)], bot,
-                                       "List devices, workspaces and the binding of hermes-sandbox.")
+def check_source(reader, args, devices, workspaces, binding):
+    catalog = reader.relay("list_workspaces", {})
+    expected = [{"name": r["name"], "scope": r["scope"], "device_status": r["device_status"]}
+                for r in catalog["workspaces"]]
     source = reader.relay("resolve_workspace", args)
     check(devices == reader.relay("list_devices", {})
+          and workspaces == {"workspaces": expected}
           and any(row["scope"] == "native-personal" for row in workspaces["workspaces"])
           and any(row["device_status"] == "offline" for row in workspaces["workspaces"])
           and binding == {k: source[k] for k in ("workspace", "deviceId", "scope", "branch", "device_status")},
           "source_parity")
+
+
+def read_probe(who, reader, model, http, bot):
+    args = {"project": "hermes-sandbox"}
+    replies = chat(model, [("list_devices", {}), ("list_workspaces", {}),
+                           ("resolve_workspace", args)], bot,
+                   "List devices, workspaces and the binding of hermes-sandbox.")
+    check_source(reader, args, *replies)
     before = reader.counts.copy()
     for name in ("write_file", "start_process", "unlisted"):
         denied("read_only", reader.read, who, name, {})

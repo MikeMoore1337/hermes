@@ -136,6 +136,41 @@ class ActionTests(unittest.TestCase):
             self.actions.invoke(self.who, *call)
         self.assertEqual(self.sent, [(CANCEL, {"operationId": p.operation_id})])
 
+    def test_catalog_expires_while_awaiting_the_last_revision(self):
+        self.now += 299
+        call = self.actions.decide(self.who, self.reserve(), "approve")
+
+        def delayed(name, args):
+            if name == "_revision":
+                self.now += 1
+            return self.relay(name, args)
+
+        self.reader.relay = delayed
+        with self.assertRaisesRegex(Refused, "stale_catalog"):
+            self.actions.invoke(self.who, *call)
+        with self.assertRaisesRegex(Refused, "confirmation_required"):
+            self.actions.invoke(self.who, *call)
+        self.assertEqual(self.sent, [])
+
+    def test_disconnect_at_final_revision_check_consumes_permission_and_invalidates_catalog(self):
+        call = self.actions.decide(self.who, self.reserve(), "approve")
+
+        def disconnected(name, args):
+            if name == "_revision":
+                raise TimeoutError
+            return self.relay(name, args)
+
+        self.reader.relay = disconnected
+        with self.assertRaisesRegex(Refused, "disconnected"):
+            self.actions.invoke(self.who, *call)
+        self.assertEqual(self.actions.audit[-1]["outcome"], "not_confirmed_do_not_retry")
+        self.reader.relay = self.relay
+        with self.assertRaisesRegex(Refused, "confirmation_required"):
+            self.actions.invoke(self.who, *call)
+        with self.assertRaisesRegex(Refused, "refresh_required"):
+            self.actions.propose(self.who, "hermes-sandbox", "edit")
+        self.assertEqual(self.sent, [])
+
     def test_concurrent_redemption_once(self):
         gate = Barrier(2, timeout=4)
         call = self.actions.decide(self.who, self.reserve(), "approve")

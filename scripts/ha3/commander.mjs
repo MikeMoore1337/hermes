@@ -27,6 +27,6 @@ function request(name, args) {
 }
 
 for await (const line of createInterface({input: process.stdin})) {
-  const {name, args} = JSON.parse(line);
-  console.log(JSON.stringify(await request(name, args)));
+  const {id, name, args} = JSON.parse(line);
+  console.log(JSON.stringify({id, result: await request(name, args)}));
 }

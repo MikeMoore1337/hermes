@@ -62,6 +62,20 @@ class ReadTests(unittest.TestCase):
                 self.resolve()
         self.assertNotIn("resolve_workspace", self.sent)
 
+    def test_missing_online_sandbox_in_chat_fails_source_comparison(self):
+        from scripts.ha3.probe import check_source
+
+        self.rows.extend([dict(self.row, name="personal", scope="native-personal", aliases=[]),
+                          dict(self.row, name="paused", device_status="offline", aliases=[])])
+        catalog = self.reader.read(self.who, "list_workspaces", {})
+        devices = self.reader.read(self.who, "list_devices", {})
+        args = {"project": "lab-sandbox"}
+        binding = self.resolve()
+        check_source(self.reader, args, devices, catalog, binding)
+        catalog["workspaces"].pop(0)
+        with self.assertRaisesRegex(ValueError, "source_parity"):
+            check_source(self.reader, args, devices, catalog, binding)
+
     def test_expired_catalog_and_backwards_time_require_refresh(self):
         self.refresh()
         for self.now in (310, 9):

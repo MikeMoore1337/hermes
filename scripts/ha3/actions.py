@@ -161,8 +161,9 @@ class Actions:
             if name == START:
                 binding = self.reader.binding(who, p.project)
                 require(canonical(binding) == p.binding, "binding_changed")
-                current = self.reader.relay("_revision", {"deviceId": p.device})
-                require(current["version"] == p.version, "version_changed")
+                current = self.reader.send("_revision", {"deviceId": p.device})
+                require(current.get("version") == p.version, "version_changed")
+                self.reader.fresh()
                 forwarded.update(tool=p.operation, arguments=json.loads(p.arguments))
             self.reader.authorize(who)
             require(0 < p.expires - self.clock() <= 30, "expired")
