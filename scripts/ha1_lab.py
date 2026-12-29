@@ -91,9 +91,10 @@ def exercise(start):
         if start:
             probe = Path(__file__).with_name("ha1_probe.py").read_bytes()
             report["probe"] = json.loads(docker("start", "-ai", cid, data=probe, timeout=240))
-            state, = json.loads(docker("inspect", cid))
+            state, = json.loads(docker("inspect", "--size", cid))
             pin.require(state["State"]["Status"] == "exited" and state["State"]["ExitCode"] == 0
                         and not state["State"]["OOMKilled"], "abnormal exit")
+            report["writable_layer_bytes"] = state["SizeRw"]
     finally:
         # Also find a create whose stdout was interrupted. Never address a shared name.
         for found in owned(run_id):
@@ -117,6 +118,11 @@ def main():
         pin.verify_tag(refs)
         docker("pull", "--platform", "linux/amd64", pin.IMAGE, timeout=1200)
     report = exercise(action == "run")
+    root = Path(__file__).resolve().parents[1]
+    report["project_sha"] = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True, timeout=10).strip()
+    report["dirty"] = bool(subprocess.check_output(
+        ["git", "status", "--porcelain"], cwd=root, timeout=10))
     report.update(action=action, elapsed_s=round(time.monotonic() - started, 3))
     print(json.dumps(report, indent=2, sort_keys=True))
 
