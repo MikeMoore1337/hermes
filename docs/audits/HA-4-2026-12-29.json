@@ -1,6 +1,6 @@
 {
   "containers_remaining": 0,
-  "elapsed_s": 165.951,
+  "elapsed_s": 152.6,
   "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
   "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
   "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
@@ -18,14 +18,14 @@
     },
     "dispatched": {
       "ha4_inbox": 12,
-      "ha4_qa": 8,
+      "ha4_qa": 9,
       "ha4_scout": 4
     },
-    "gateway_questions": 19,
+    "gateway_questions": 20,
     "gateways": [
       {
         "exit": 0,
-        "ready_ms": 9700
+        "ready_ms": 9274
       }
     ],
     "inbox": {
@@ -137,7 +137,7 @@
         "ha4_scout": 2
       }
     },
-    "posts": 41,
+    "posts": 43,
     "qa": {
       "base": {
         "deppilot": "REVIEW_REQUIRED",
@@ -149,7 +149,7 @@
         "deppilot": "REVIEW_REQUIRED",
         "merge_control": "REVIEW_REQUIRED",
         "opensource_radar": "PILOT_REVIEW",
-        "release_guard": "READY_FOR_OWNER_REVIEW"
+        "release_guard": "BLOCKED"
       },
       "failure": {
         "deppilot": "REVIEW_REQUIRED",
@@ -168,6 +168,12 @@
         "merge_control": "REVIEW_REQUIRED",
         "opensource_radar": "PILOT_REVIEW",
         "release_guard": "INCONCLUSIVE"
+      },
+      "stale_conflict": {
+        "deppilot": "REVIEW_REQUIRED",
+        "merge_control": "REVIEW_REQUIRED",
+        "opensource_radar": "PILOT_REVIEW",
+        "release_guard": "BLOCKED"
       }
     },
     "qa_repeat_equal": true,
@@ -182,8 +188,8 @@
       "webapp_js_entries": 1
     },
     "saved_reads": {
-      "ha4_inbox": 12,
-      "ha4_qa": 6,
+      "ha4_inbox": 13,
+      "ha4_qa": 7,
       "ha4_scout": 2
     },
     "scout": {
@@ -196,7 +202,7 @@
     },
     "unified_1134": "hermes-diagnostics-v1"
   },
-  "project_sha": "9d77237669ca4167556743921bd4c58ee075bc19",
+  "project_sha": "d47b35c869849b69f1ea8e8961c5a8962d922cd2",
   "verified": true,
   "version": "v1.1.2",
   "writable_layer_bytes": 16384
