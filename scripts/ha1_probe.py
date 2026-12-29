@@ -1,5 +1,7 @@
 """HA-1 worker supplied over stdin to the verified offline container only."""
 
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import http.server
 import json
@@ -14,7 +16,6 @@ import subprocess
 import sys
 import threading
 import time
-from collections import Counter
 
 ROOT = Path("/opt/hermes")
 CLI = str(ROOT / ".venv/bin/hermes")
@@ -60,7 +61,6 @@ def profile(name, url):
     user = home / "user"
     user.mkdir(mode=0o700)
     config = {
-        "gateway": {"multiplex_profiles": False},
         "model": {"provider": "custom", "default": MODEL, "base_url": url, "context_length": 128000},
         "providers": {"custom": {"request_timeout_seconds": 2}},
         "platform_toolsets": {"cli": []},
@@ -110,25 +110,30 @@ def wait_ready(proc, env, seconds):
 
 
 @contextmanager
-def gateway(env, ready):
+def gateway(env, runs):
     start = time.monotonic()
     with (Path(env["HERMES_HOME"]) / "lab.log").open("w") as log:
         proc = subprocess.Popen([sys.executable, "-m", "gateway.run"], env=env, cwd=ROOT,
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         try:
             instance = wait_ready(proc, env, 35)
-            ready.append(milliseconds(start))
+            receipt = {"ready_ms": milliseconds(start)}
+            runs.append(receipt)
             yield instance
             check(identify(env)["instance_id"] == instance and proc.poll() is None, "gateway_replaced")
         finally:
             if proc.poll() is None:
-                proc.terminate()
+                # v1.1.2 treats bare SIGTERM as an unplanned shutdown (exit 1).
+                proc.send_signal(signal.SIGINT)
                 try:
                     proc.wait(timeout=12)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=3)
                     raise
+        # A readable database after a crash is not a successful shutdown.
+        check(proc.returncode == 0, "gateway_shutdown")
+        receipt["exit"] = proc.returncode
 
 
 def client(env, *args):
@@ -296,16 +301,16 @@ def verify_storage(env, sid, expected):
     return len(rows)
 
 
-def dialogue(server, ready):
+def dialogue(server, runs):
     url = f"http://127.0.0.1:{server.server_port}/v1"
     main, other = profile("ha1", url), profile("other", url)
     seed = server.seed
-    with gateway(other, ready) as neighbor:
+    with gateway(other, runs) as neighbor:
         result = lifecycle(main, (other, neighbor))
-        with gateway(main, ready) as first:
+        with gateway(main, runs) as first:
             sid = turn(server, main, first, "seed", "store-" + seed, "stored-" + seed)
             turn(server, main, first, "recall", "recall", "seen-" + seed, sid)
-        with gateway(main, ready) as second:
+        with gateway(main, runs) as second:
             check(second != first, "same_instance")
             turn(server, main, second, "restart", "continue", "continued-" + seed, sid)
             before_refusal = len(server.calls)
@@ -329,40 +334,42 @@ def used_bytes():
                for fs in map(os.statvfs, ["/tmp", "/opt/data", "/dev/shm"]))
 
 
+def sample_storage(stop):
+    peak = used_bytes()
+    samples = 0
+    while not stop.wait(.1):
+        peak = max(peak, used_bytes())
+        samples += 1
+    check(samples > 0, "missing_samples")
+    return peak, samples
+
+
 def run():
     signal.alarm(220)
     result = sandbox()
-    ready = []
-    peak = used_bytes()
+    runs = []
     stop = threading.Event()
-
-    def sample():
-        nonlocal peak
-        while not stop.wait(.1):
-            peak = max(peak, used_bytes())
-
-    sampler = threading.Thread(target=sample, daemon=True)
-    sampler.start()
-    with Model(("127.0.0.1", 0), Peer) as server:
+    with Model(("127.0.0.1", 0), Peer) as server, ThreadPoolExecutor(max_workers=1) as pool:
         server.seed = secrets.token_hex(8)
         server.calls = []
         server.catalog = []
         server.turns = {}
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
+        sampler = pool.submit(sample_storage, stop)
         try:
-            result.update(dialogue(server, ready))
+            result.update(dialogue(server, runs))
         finally:
             server.shutdown()
             thread.join(2)
             stop.set()
-            sampler.join(2)
+        peak, samples = sampler.result(timeout=2)
     check(not server.invalid and len(server.calls) == sum(t["http_attempts"] for t in server.turns.values()),
           "unaccounted_call")
-    check(not thread.is_alive() and not sampler.is_alive(), "thread_leak")
+    check(not thread.is_alive(), "thread_leak")
     check(not [p for p in Path("/proc").glob("[0-9]*") if int(p.name) not in (1, os.getpid())], "process_leak")
     cpu = dict(line.split() for line in (CGROUP / "cpu.stat").read_text().splitlines())
-    result.update(ready_ms=ready, turns=server.turns, model_requests=len(server.calls),
+    result.update(gateways=runs, storage_samples=samples, turns=server.turns, model_requests=len(server.calls),
                   catalog_gets=Counter(server.catalog),
                   client_queries=len(server.turns) + 1, children_remaining=0,
                   request_bytes=sum(size for _, size in server.calls),

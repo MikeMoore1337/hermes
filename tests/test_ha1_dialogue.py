@@ -1,8 +1,10 @@
 """The offline oracle must reject a plausible reply without wire evidence."""
 
+import signal
+import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts import ha1_probe as probe
 
@@ -53,3 +55,33 @@ class DialogueTest(unittest.TestCase):
             client.side_effect = reply
             with self.subTest(count=count), self.assertRaises(ValueError):
                 probe.turn(server, {}, "original", "rate", "rate", sid="test")
+
+
+class ObservationTest(unittest.TestCase):
+    @patch.object(probe, "wait_ready", return_value="instance")
+    @patch.object(probe, "identify", return_value={"instance_id": "instance"})
+    @patch.object(probe.subprocess, "Popen")
+    def test_gateway_crash_at_stop_is_not_a_pass(self, spawn, *_):
+        proc = spawn.return_value
+        proc.poll.return_value = None
+        proc.returncode = 1
+        with tempfile.TemporaryDirectory() as home:
+            with self.assertRaisesRegex(ValueError, "gateway_shutdown"):
+                with probe.gateway({"HERMES_HOME": home}, []):
+                    pass
+        proc.send_signal.assert_called_once_with(signal.SIGINT)
+        proc.wait.assert_called_once_with(timeout=12)
+
+    def test_sampler_must_collect_a_series_and_propagate_errors(self):
+        stop = Mock()
+        stop.wait.return_value = True
+        with patch.object(probe, "used_bytes", return_value=1):
+            with self.assertRaisesRegex(ValueError, "missing_samples"):
+                probe.sample_storage(stop)
+        stop.wait.side_effect = [False, True]
+        with patch.object(probe, "used_bytes", side_effect=[1, OSError("unavailable")]):
+            with self.assertRaises(OSError):
+                probe.sample_storage(stop)
+        stop.wait.side_effect = [False, False, True]
+        with patch.object(probe, "used_bytes", side_effect=[1, 4, 2]):
+            self.assertEqual(probe.sample_storage(stop), (4, 2))
