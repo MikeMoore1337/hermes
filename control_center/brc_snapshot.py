@@ -223,7 +223,7 @@ def normalize(devices: object, catalog: object, *, now_ms: int) -> dict:
                   "offline" if not row["online"] else
                   "stale" if age > STALE_AFTER_MS else "online")
         output.append({"name": name, "status": status,
-                       "last_seen_age_seconds": age // 1000,
+                       "last_seen_age_seconds": min(86400, age // 1000),
                        "command_execution": "not_verified"})
     if len(output) != len(DEVICES):
         _reject("invalid_device_count")

@@ -7,6 +7,7 @@ set -eu
 source_dir=$(realpath "$1")
 [ -f "$source_dir/control_center/server.py" ] || { echo "Missing server" >&2; exit 2; }
 [ -f "$source_dir/control_center/snapshot.py" ] || { echo "Missing collector" >&2; exit 2; }
+[ -f "$source_dir/control_center/commander_catalog.json" ] || { echo "Missing Commander catalog" >&2; exit 2; }
 [ -f "$source_dir/control_center/web/app.js" ] || { echo "Missing UI" >&2; exit 2; }
 # Explicitly prohibit using a writable worktree as the installation source.
 [ ! -d "$source_dir/.git" ] || { echo "Refuse working git checkout as release" >&2; exit 2; }
@@ -17,6 +18,7 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 release="/opt/hermes-control-center/releases/$stamp"
 install -d -o root -g root -m 0755 "$release/control_center/web"
 install -m 0644 "$source_dir/control_center/"*.py "$release/control_center/"
+install -m 0644 "$source_dir/control_center/commander_catalog.json" "$release/control_center/"
 # The snapshot collector imports the strictly offline Research Scout report view.
 cp -a "$source_dir/research_scout" "$release/research_scout"
 find "$release/research_scout" -type f -name '*.py' -exec chmod 0644 {} +

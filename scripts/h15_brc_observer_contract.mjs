@@ -183,6 +183,21 @@ for (const count of [10,11]) {
   assert.deepEqual(fork.workspaces,sample(2,count).workspaces);
 }
 rows=enrolled;
+// Raw heartbeat precision must survive the transition to integer wire ages.
+// The same check applies to all three live profile classes.
+for (const ms of [299000,300000,300001,300999,301000]) {
+  const snapshot=sanitizedLiveObservation(profileHub,fullStore,'owner',now+ms);
+  const expected=ms<=300000?'online':'stale';
+  for (const row of [...snapshot.devices,...snapshot.personal_devices,...snapshot.native_devices.slice(1,4)]) {
+    assert.equal(row.status,expected,row.name+' at '+ms+' ms');
+    assert.equal(row.last_seen_age_seconds,Math.floor(ms/1000));
+  }
+  if (expected==='stale') for (const row of snapshot.personal_devices) {
+    assert.equal(row.agent_version,null);
+    assert.deepEqual(row.settings,[]);
+    assert.equal(row.worker_settings_observed_at_ms,null);
+  }
+}
 const nativeConnections=connected;
 const hello={deviceId:scm.device_id,name:scm.name,platform:scm.platform,lastSeen:now-1000};
 connected=[...nativeConnections,hello];

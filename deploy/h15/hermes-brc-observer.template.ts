@@ -36,10 +36,15 @@ const DEVICE_ID = /^[A-Za-z0-9_-]{8,128}$/;
 
 // The wire format caps an old or unknown signal at a day. Never turn
 // a missing/invalid live heartbeat into a fresh connection.
-function signalAge(last:number, now:number) {
+function signal(last:number, now:number, paused:boolean, connected:boolean) {
   if (!Number.isSafeInteger(last) || last < 0 || last > now + CLOCK_SKEW_SECONDS * 1000)
     throw Error('invalid_last_seen');
-  return Math.min(86400, Math.max(0, Math.floor((now-last)/1000)));
+  const elapsed = Math.max(0, now - last);
+  // Only the display age is rounded. A 300001 ms heartbeat is already stale.
+  return {
+    status: paused ? 'paused' : !connected ? 'offline' : elapsed > FRESH_SECONDS * 1000 ? 'stale' : 'online',
+    last_seen_age_seconds: Math.min(86400, Math.floor(elapsed / 1000)),
+  };
 }
 
 /** Read the owner-scoped journal and already observed settings without contacting a worker. */
@@ -49,8 +54,7 @@ function personalDeviceObservation(id:string, hub:DeviceHub, store:SqliteStore, 
       grant.name!==profile.name || grant.platform!==profile.platform || ![0,1].includes(grant.paused)) return null;
   const target=configTarget(id,hub,store,owner);
   const seen=target ? target.dev.lastSeen : grant.last_seen ?? 0;
-  const age=signalAge(seen,now);
-  const status=grant.paused ? 'paused' : !target ? 'offline' : age>FRESH_SECONDS ? 'stale' : 'online';
+  const presence=signal(seen,now,grant.paused===1,!!target);
   let operations=null;
   try {
     const journal=grant.paused ? null : recentOperationMetadata(store,owner,id,10);
@@ -63,9 +67,11 @@ function personalDeviceObservation(id:string, hub:DeviceHub, store:SqliteStore, 
         .map(row=>({tool:row.tool,state:row.state,updated_at_ms:row.updated_at_ms}));
     }
   } catch { /* The journal is independently unavailable. */ }
-  return {name:profile.name,status,last_seen_age_seconds:age,
-    agent_version:status==='online' ? agentVersion(target?.dev.info.agentVersion) : null,
-    ...observedPersonalSettings(id,hub,store,owner,now),operations};
+  const settings=presence.status==='online' ? observedPersonalSettings(id,hub,store,owner,now)
+    : {worker_settings_observed_at_ms:null,settings:[]};
+  return {name:profile.name,...presence,
+    agent_version:presence.status==='online' ? agentVersion(target?.dev.info.agentVersion) : null,
+    ...settings,operations};
 }
 
 function strictParent(directory: string): void {
@@ -122,9 +128,8 @@ export function sanitizedLiveObservation(
         if (connected && (connected.name!==readOnly.name || connected.platform!==readOnly.platform))
           throw Error('forged_native_hello');
         const last=connected ? connected.lastSeen : row.last_seen ?? 0;
-        const age=signalAge(last,now);
-        const status=row.paused ? 'paused' : !connected ? 'offline' : age>FRESH_SECONDS ? 'stale' : 'online';
-        nativeDevices.push({name:readOnly.name,status,last_seen_age_seconds:age,configured_access:'read_only'});
+        nativeDevices.push({name:readOnly.name,...signal(last,now,row.paused===1,!!connected),
+          configured_access:'read_only'});
       } else if (!SANDBOXES.includes(row.name as typeof SANDBOXES[number]) || row.platform !== 'linux/docker') {
         throw Error('unapproved_device');
       }
@@ -145,10 +150,7 @@ export function sanitizedLiveObservation(
     if (connected && (connected.name !== name || connected.platform !== 'linux'))
       throw Error('forged_hello');
     const last = connected ? connected.lastSeen : row.last_seen ?? 0;
-    const age = signalAge(last, now);
-    const state = row.paused ? 'paused' : !connected ? 'offline' :
-      age > FRESH_SECONDS ? 'stale' : 'online';
-    return { name, status: state, last_seen_age_seconds: age,
+    return { name, ...signal(last, now, row.paused === 1, !!connected),
       command_execution: 'not_verified' };
   });
   const healthy = devices.filter(d => d.status === 'online').length;

@@ -5,10 +5,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from control_center.brc_snapshot import CATALOG, SnapshotRejected, read_snapshot
+from control_center.brc_snapshot import CATALOG, SnapshotRejected, normalize, read_snapshot
 from control_center.brc_source_check import source_check
 from scripts.h15_commander_catalog import OBSERVER, render
 from tests.commander_cases import diagnostics, examples
+from tests.test_brc_snapshot import NOW, fixtures
 
 
 class CommanderCatalogTests(unittest.TestCase):
@@ -34,6 +35,33 @@ class CommanderCatalogTests(unittest.TestCase):
         for key in ("repo", "id"):
             self.assertEqual(len({p[key] for p in projects}), len(projects))
         self.assertNotRegex(json.dumps(CATALOG).lower(), r"device_id|deviceid|token|key|grant|h454-|h15-|secret")
+
+    def test_standalone_install_ships_the_catalog_before_switching_current(self):
+        root = Path(__file__).resolve().parents[1]
+        installer = (root / "deploy/install-control-center.sh").read_text(encoding="utf-8")
+        check = '[ -f "$source_dir/control_center/commander_catalog.json" ]'
+        copy = 'install -m 0644 "$source_dir/control_center/commander_catalog.json" "$release/control_center/"'
+        self.assertIn(check, installer)
+        self.assertIn(copy, installer)
+        self.assertLess(installer.index(check), installer.index("useradd "))
+        self.assertLess(installer.index(copy), installer.index('ln -s "$release"'))
+
+    def test_normalized_signals_round_trip_at_cutoff_and_day_cap(self):
+        now = dt.datetime.fromtimestamp(NOW / 1000, tz=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "snapshot.json"
+            for age_ms, status, seconds in (
+                (300000, "online", 300), (300001, "stale", 300), (300999, "stale", 300),
+                (301000, "stale", 301), (86401000, "offline", 86400), (NOW, "offline", 86400),
+            ):
+                with self.subTest(age_ms=age_ms):
+                    devices, catalog = fixtures()
+                    devices["devices"][1].update(lastSeen=NOW - age_ms, online=status != "offline")
+                    packet = normalize(devices, catalog, now_ms=NOW)
+                    row = packet["devices"][1]
+                    self.assertEqual((row["status"], row["last_seen_age_seconds"]), (status, seconds))
+                    path.write_text(json.dumps(packet), encoding="utf-8")
+                    self.assertEqual(read_snapshot(path, now=now), packet)
 
     def test_shared_wire_examples(self):
         with tempfile.TemporaryDirectory() as directory:
