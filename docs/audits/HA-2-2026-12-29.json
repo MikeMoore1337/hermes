@@ -1,0 +1,718 @@
+{
+  "cases": {
+    "cancel": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 1,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "cancelled",
+              "source": "child"
+            }
+          ]
+        },
+        "case": "cancel",
+        "children": [
+          {
+            "calls": 1,
+            "id": "sa-0-170f82fd",
+            "status": "interrupted"
+          }
+        ],
+        "children_remaining": 0,
+        "elapsed_ms": 924,
+        "interfaces": [
+          "lo"
+        ],
+        "parent": "deleg_1635938d",
+        "posts": 1,
+        "python": "3.14.9",
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "dialogue": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 3,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            }
+          ]
+        },
+        "case": "dialogue",
+        "children_remaining": 0,
+        "interfaces": [
+          "lo"
+        ],
+        "model": "@cf/openai/gpt-oss-20b",
+        "posts": 3,
+        "provider": "workers-ai",
+        "python": "3.14.9",
+        "tool_calls": 1,
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "failures": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 0,
+          "provider_neurons": null,
+          "receipts": []
+        },
+        "case": "failures",
+        "children_remaining": 0,
+        "interfaces": [
+          "lo"
+        ],
+        "posts": 0,
+        "python": "3.14.9",
+        "rejections": {
+          "401": {
+            "cost": "NOT_MEASURED",
+            "local_attempts": 1,
+            "provider_neurons": null,
+            "receipts": [
+              {
+                "day": "2026-12-29",
+                "elapsed_ms": 1,
+                "outcome": "auth",
+                "source": "chat"
+              }
+            ]
+          },
+          "403": {
+            "cost": "NOT_MEASURED",
+            "local_attempts": 1,
+            "provider_neurons": null,
+            "receipts": [
+              {
+                "day": "2026-12-29",
+                "elapsed_ms": 0,
+                "outcome": "auth",
+                "source": "chat"
+              }
+            ]
+          },
+          "429": {
+            "cost": "NOT_MEASURED",
+            "local_attempts": 1,
+            "provider_neurons": null,
+            "receipts": [
+              {
+                "day": "2026-12-29",
+                "elapsed_ms": 0,
+                "outcome": "quota",
+                "source": "chat"
+              }
+            ]
+          },
+          "503": {
+            "cost": "NOT_MEASURED",
+            "local_attempts": 1,
+            "provider_neurons": null,
+            "receipts": [
+              {
+                "day": "2026-12-29",
+                "elapsed_ms": 0,
+                "outcome": "provider",
+                "source": "chat"
+              }
+            ]
+          }
+        },
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "forbidden": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 2,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "child"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "child"
+            }
+          ]
+        },
+        "case": "forbidden",
+        "children": [
+          {
+            "calls": 2,
+            "id": "sa-0-23968a4e",
+            "status": "completed"
+          }
+        ],
+        "children_remaining": 0,
+        "forbidden_executions": 0,
+        "interfaces": [
+          "lo"
+        ],
+        "parent": "deleg_664fc204",
+        "posts": 2,
+        "python": "3.14.9",
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "neighbor": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 2,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            }
+          ]
+        },
+        "case": "neighbor",
+        "checked": 99348.387634859,
+        "children_remaining": 0,
+        "files_restored": 4,
+        "interfaces": [
+          "lo"
+        ],
+        "memory_after_delete": 0,
+        "mount_ns": 4026533426,
+        "opened": 99331.773969291,
+        "pid_ns": 4026533429,
+        "posts": 2,
+        "process_starts": 6,
+        "python": "3.14.9",
+        "rejected_backups": 2,
+        "skill_versions": [
+          1,
+          2,
+          1,
+          "disabled"
+        ],
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "pair": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 5,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 3,
+              "outcome": "ok",
+              "source": "child"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 2,
+              "outcome": "ok",
+              "source": "child"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "child"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 9,
+              "outcome": "ok",
+              "source": "child"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "chat"
+            }
+          ]
+        },
+        "case": "pair",
+        "children": [
+          {
+            "calls": 2,
+            "id": "sa-0-4dfea699",
+            "status": "completed"
+          },
+          {
+            "calls": 2,
+            "id": "sa-1-8c51c2cf",
+            "status": "completed"
+          }
+        ],
+        "children_remaining": 0,
+        "depth_denials": 2,
+        "interfaces": [
+          "lo"
+        ],
+        "parallel_limit": 2,
+        "parent": "deleg_08c4128d",
+        "posts": 6,
+        "python": "3.14.9",
+        "quota_denials": 1,
+        "tool_calls": 2,
+        "uid": 10000,
+        "verified_sum": 30,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "partial": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 2,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 2,
+              "outcome": "auth",
+              "source": "child"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 2,
+              "outcome": "ok",
+              "source": "child"
+            }
+          ]
+        },
+        "case": "partial",
+        "children": [
+          {
+            "calls": 1,
+            "id": "sa-0-03d5f308",
+            "status": "completed"
+          },
+          {
+            "calls": 1,
+            "id": "sa-1-e9119890",
+            "status": "failed"
+          }
+        ],
+        "children_remaining": 0,
+        "interfaces": [
+          "lo"
+        ],
+        "parent": "deleg_54adac82",
+        "posts": 2,
+        "python": "3.14.9",
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "profile": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 2,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            }
+          ]
+        },
+        "case": "profile",
+        "checked": 99348.472396111,
+        "children_remaining": 0,
+        "files_restored": 4,
+        "interfaces": [
+          "lo"
+        ],
+        "memory_after_delete": 0,
+        "mount_ns": 4026533503,
+        "opened": 99331.809358722,
+        "pid_ns": 4026533506,
+        "posts": 2,
+        "process_starts": 6,
+        "python": "3.14.9",
+        "rejected_backups": 2,
+        "skill_versions": [
+          1,
+          2,
+          1,
+          "disabled"
+        ],
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "schedule": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "acknowledged": 1,
+        "active_schedules": 0,
+        "background_posts": 2,
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 18,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 0,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1604,
+              "outcome": "ok",
+              "source": "schedule"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 3,
+              "outcome": "ok",
+              "source": "schedule"
+            }
+          ]
+        },
+        "case": "schedule",
+        "chat_posts": 16,
+        "children_remaining": 0,
+        "gateways": [
+          {
+            "exit": 0,
+            "ready_ms": 6362
+          },
+          {
+            "exit": 0,
+            "ready_ms": 6256
+          }
+        ],
+        "interfaces": [
+          "lo"
+        ],
+        "local_deliveries": 2,
+        "posts": 18,
+        "process_starts": 4,
+        "python": "3.14.9",
+        "uid": 10000,
+        "unknown_paused": 1,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "stall": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 1,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 6001,
+              "outcome": "timeout",
+              "source": "child"
+            }
+          ]
+        },
+        "case": "stall",
+        "children": [
+          {
+            "calls": 1,
+            "id": "sa-0-29f6116d",
+            "status": "failed"
+          }
+        ],
+        "children_remaining": 0,
+        "elapsed_ms": 7961,
+        "interfaces": [
+          "lo"
+        ],
+        "parent": "deleg_8d16dbd6",
+        "posts": 2,
+        "python": "3.14.9",
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    },
+    "tools": {
+      "containers_remaining": 0,
+      "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+      "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+      "image_bytes": 5940213649,
+      "platform": "linux/amd64",
+      "probe": {
+        "budget": {
+          "cost": "NOT_MEASURED",
+          "local_attempts": 2,
+          "provider_neurons": null,
+          "receipts": [
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "chat"
+            },
+            {
+              "day": "2026-12-29",
+              "elapsed_ms": 1,
+              "outcome": "ok",
+              "source": "chat"
+            }
+          ]
+        },
+        "case": "tools",
+        "children_remaining": 0,
+        "command": 1,
+        "interfaces": [
+          "lo"
+        ],
+        "pages": 1,
+        "pids_peak": 180,
+        "posts": 2,
+        "python": "3.14.9",
+        "read": 1,
+        "refused": 6,
+        "reverted_edit": 1,
+        "uid": 10000,
+        "version": "1.1.2",
+        "webapp_js_entries": 1
+      },
+      "verified": true,
+      "writable_layer_bytes": 16384
+    }
+  },
+  "elapsed_s": 141.313,
+  "project_sha": "9a1ae20a212d86176f61940fb375c424a915db9d"
+}
