@@ -1,0 +1,719 @@
+{
+  "containers_remaining": 0,
+  "elapsed_s": 30.807,
+  "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+  "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+  "image": "mirror.gcr.io/nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+  "image_bytes": 5940189073,
+  "platform": "linux/amd64",
+  "probe": {
+    "actions": {
+      "audit": [
+        {
+          "initiator": "chat",
+          "link": "7984a479-e9f0-4008-9236-0a25301f1c21",
+          "operation": "start_search",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "7984a479-e9f0-4008-9236-0a25301f1c21",
+          "operation": "start_search",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "7984a479-e9f0-4008-9236-0a25301f1c21",
+          "operation": "start_search",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "7984a479-e9f0-4008-9236-0a25301f1c21",
+          "operation": "start_search",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "483b6a86-6dec-4648-9ff9-69d3579431d6",
+          "operation": "read_file",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "483b6a86-6dec-4648-9ff9-69d3579431d6",
+          "operation": "read_file",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "483b6a86-6dec-4648-9ff9-69d3579431d6",
+          "operation": "read_file",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "483b6a86-6dec-4648-9ff9-69d3579431d6",
+          "operation": "read_file",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "a2937696-dacf-4927-a240-2e3af9fe0e0a",
+          "operation": "edit_block",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "a2937696-dacf-4927-a240-2e3af9fe0e0a",
+          "operation": "edit_block",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "a2937696-dacf-4927-a240-2e3af9fe0e0a",
+          "operation": "edit_block",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "a2937696-dacf-4927-a240-2e3af9fe0e0a",
+          "operation": "edit_block",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "9c755f14-23a3-4d48-9f50-dd502ebea412",
+          "operation": "edit_block",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "9c755f14-23a3-4d48-9f50-dd502ebea412",
+          "operation": "edit_block",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "9c755f14-23a3-4d48-9f50-dd502ebea412",
+          "operation": "edit_block",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "9c755f14-23a3-4d48-9f50-dd502ebea412",
+          "operation": "edit_block",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "d8cfdf86-e1cc-4dc6-97b9-bb1598b33748",
+          "operation": "start_process",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "d8cfdf86-e1cc-4dc6-97b9-bb1598b33748",
+          "operation": "start_process",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "d8cfdf86-e1cc-4dc6-97b9-bb1598b33748",
+          "operation": "start_process",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "d8cfdf86-e1cc-4dc6-97b9-bb1598b33748",
+          "operation": "start_process",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "9dde8aa3-f47d-4c68-8863-ec5ab136e946",
+          "operation": "start_process",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "9dde8aa3-f47d-4c68-8863-ec5ab136e946",
+          "operation": "start_process",
+          "outcome": "cancel",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "9dde8aa3-f47d-4c68-8863-ec5ab136e946",
+          "operation": "start_process",
+          "outcome": "cancelled",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "9dde8aa3-f47d-4c68-8863-ec5ab136e946",
+          "operation": "start_process",
+          "outcome": "cancelled",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "abba9f25-226d-45b4-8e63-f248e3227fde",
+          "operation": "start_search",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "abba9f25-226d-45b4-8e63-f248e3227fde",
+          "operation": "start_search",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "abba9f25-226d-45b4-8e63-f248e3227fde",
+          "operation": "start_search",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "abba9f25-226d-45b4-8e63-f248e3227fde",
+          "operation": "start_search",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "2ba67bbf-67e1-41c1-9ed0-e1fde1f6498e",
+          "operation": "read_file",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "2ba67bbf-67e1-41c1-9ed0-e1fde1f6498e",
+          "operation": "read_file",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "2ba67bbf-67e1-41c1-9ed0-e1fde1f6498e",
+          "operation": "read_file",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "2ba67bbf-67e1-41c1-9ed0-e1fde1f6498e",
+          "operation": "read_file",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "199d064b-6070-4de8-be17-47e943f2dcf3",
+          "operation": "edit_block",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "199d064b-6070-4de8-be17-47e943f2dcf3",
+          "operation": "edit_block",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "199d064b-6070-4de8-be17-47e943f2dcf3",
+          "operation": "edit_block",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "199d064b-6070-4de8-be17-47e943f2dcf3",
+          "operation": "edit_block",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "48db42cb-c9c4-4a66-b5a2-26fa13e3f84a",
+          "operation": "edit_block",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "48db42cb-c9c4-4a66-b5a2-26fa13e3f84a",
+          "operation": "edit_block",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "48db42cb-c9c4-4a66-b5a2-26fa13e3f84a",
+          "operation": "edit_block",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "48db42cb-c9c4-4a66-b5a2-26fa13e3f84a",
+          "operation": "edit_block",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "57f66a11-c630-44b4-9a85-e6854004906c",
+          "operation": "start_process",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "57f66a11-c630-44b4-9a85-e6854004906c",
+          "operation": "start_process",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "57f66a11-c630-44b4-9a85-e6854004906c",
+          "operation": "start_process",
+          "outcome": "running",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "57f66a11-c630-44b4-9a85-e6854004906c",
+          "operation": "start_process",
+          "outcome": "success",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "b90aec6d-6acd-4e20-9f8a-f04e335ae732",
+          "operation": "start_process",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "b90aec6d-6acd-4e20-9f8a-f04e335ae732",
+          "operation": "start_process",
+          "outcome": "cancel",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "b90aec6d-6acd-4e20-9f8a-f04e335ae732",
+          "operation": "start_process",
+          "outcome": "cancelled",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "b90aec6d-6acd-4e20-9f8a-f04e335ae732",
+          "operation": "start_process",
+          "outcome": "cancelled",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "0ac03e41-21dc-4abc-a2b8-27490f736dea",
+          "operation": "edit_block",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "0ac03e41-21dc-4abc-a2b8-27490f736dea",
+          "operation": "edit_block",
+          "outcome": "deny",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "0208b4b4-41a7-4a56-b17a-d25b1b582436",
+          "operation": "start_process",
+          "outcome": "preview",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "0208b4b4-41a7-4a56-b17a-d25b1b582436",
+          "operation": "start_process",
+          "outcome": "approve",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        },
+        {
+          "initiator": "chat",
+          "link": "0208b4b4-41a7-4a56-b17a-d25b1b582436",
+          "operation": "start_process",
+          "outcome": "revoked",
+          "session": "d318d308ad4d523724e55df79eee61c1"
+        }
+      ],
+      "child_call": "refused",
+      "profiles": {
+        "hermes-sandbox": {
+          "edit_lost_ack": {
+            "after_replay": {
+              "edits": 1,
+              "reads": 1,
+              "reaped": 0,
+              "restored": false,
+              "searches": 1,
+              "started": 0
+            },
+            "before_replay": {
+              "edits": 1,
+              "reads": 1,
+              "reaped": 0,
+              "restored": false,
+              "searches": 1,
+              "started": 0
+            }
+          },
+          "final": {
+            "edits": 2,
+            "reads": 1,
+            "reaped": 1,
+            "restored": true,
+            "searches": 1,
+            "started": 1
+          },
+          "initial": {
+            "edits": 0,
+            "reads": 0,
+            "reaped": 0,
+            "restored": true,
+            "searches": 0,
+            "started": 0
+          },
+          "process_lost_ack": {
+            "after_replay": {
+              "edits": 2,
+              "reads": 1,
+              "reaped": 1,
+              "restored": true,
+              "searches": 1,
+              "started": 1
+            },
+            "before_replay": {
+              "edits": 2,
+              "reads": 1,
+              "reaped": 1,
+              "restored": true,
+              "searches": 1,
+              "started": 1
+            }
+          }
+        },
+        "hermes-vps-dev": {
+          "edit_lost_ack": {
+            "after_replay": {
+              "edits": 1,
+              "reads": 1,
+              "reaped": 0,
+              "restored": false,
+              "searches": 1,
+              "started": 0
+            },
+            "before_replay": {
+              "edits": 1,
+              "reads": 1,
+              "reaped": 0,
+              "restored": false,
+              "searches": 1,
+              "started": 0
+            }
+          },
+          "final": {
+            "edits": 2,
+            "reads": 1,
+            "reaped": 1,
+            "restored": true,
+            "searches": 1,
+            "started": 1
+          },
+          "initial": {
+            "edits": 0,
+            "reads": 0,
+            "reaped": 0,
+            "restored": true,
+            "searches": 0,
+            "started": 0
+          },
+          "process_lost_ack": {
+            "after_replay": {
+              "edits": 2,
+              "reads": 1,
+              "reaped": 1,
+              "restored": true,
+              "searches": 1,
+              "started": 1
+            },
+            "before_replay": {
+              "edits": 2,
+              "reads": 1,
+              "reaped": 1,
+              "restored": true,
+              "searches": 1,
+              "started": 1
+            }
+          }
+        }
+      },
+      "readonly_preserved": true,
+      "schedule_context": "refused"
+    },
+    "children_remaining": 0,
+    "forwarded": {
+      "list_devices": 1,
+      "list_workspaces": 1,
+      "resolve_workspace": 1
+    },
+    "matched_commander": true,
+    "mcp_sdk": "2.3.0",
+    "model_posts": 58,
+    "oauth": {
+      "issuer_metadata": 4,
+      "pkce": 1,
+      "refresh": 1,
+      "registration": 1,
+      "resource_metadata": 4,
+      "revoked": 1,
+      "unauthorized": 4
+    },
+    "recovery": [
+      "stale_catalog",
+      "unverified_binding",
+      "disconnected",
+      "refresh_required",
+      "recovered"
+    ],
+    "refused_before_dispatch": 8,
+    "sandbox": {
+      "interfaces": [
+        "lo"
+      ],
+      "python": "3.14.9",
+      "uid": 10000,
+      "version": "1.1.2",
+      "webapp_js_entries": 1
+    },
+    "trace": [
+      {
+        "method": "list_devices",
+        "outcome": "ok"
+      },
+      {
+        "method": "list_workspaces",
+        "outcome": "ok"
+      },
+      {
+        "method": "resolve_workspace",
+        "outcome": "ok"
+      },
+      {
+        "method": "list_workspaces",
+        "outcome": "ok"
+      },
+      {
+        "method": "resolve_workspace",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "reply_lost"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "reply_lost"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "cancel_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "reply_lost"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "reply_lost"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "cancel_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "get_tool_result",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "prepare_remote_tool_call",
+        "outcome": "ok"
+      },
+      {
+        "method": "start_remote_tool_call",
+        "outcome": "refused"
+      },
+      {
+        "method": "list_workspaces",
+        "outcome": "ok"
+      }
+    ]
+  },
+  "project_sha": "e38b7a4e489696178929d623394f0d5a71b0f6ee",
+  "verified": true,
+  "writable_layer_bytes": 16384
+}
