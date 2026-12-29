@@ -159,6 +159,11 @@ class Handler(BaseHTTPRequestHandler):
                 reply, error = {"status": "refused", "reason": str(exc)}, True
             self.server.trace.append({"method": name if name in self.server.names else "other",
                                       "outcome": "refused" if error else "ok"})
+            if not error and self.server.drop_reply == name:
+                self.server.drop_reply = None
+                self.server.trace[-1]["outcome"] = "reply_lost"
+                self.close_connection = True
+                return
             result = {"content": [{"type": "text", "text": json.dumps(reply)}], "isError": error}
         elif method == "ping":
             result = {}
@@ -181,6 +186,7 @@ def serve(who, invoke, tools):
         http.tools = tools
         http.names = {t["name"] for t in tools}
         http.invoke, http.trace = invoke, []
+        http.drop_reply = None
         thread = Thread(target=http.serve_forever)
         thread.start()
         try:

@@ -16,6 +16,7 @@ from scripts.ha1_probe import check, sandbox
 from scripts.ha2.peer import account, tool
 from scripts.ha2.probe import HOME, agent, configure
 from scripts.ha3.access import Caller, READS, Reader, Refused
+from scripts.ha3.actions import Actions, PREPARE, GET, START, CANCEL
 from scripts.ha3.loopback import fields, schema, serve
 
 HERE = Path(__file__).parent
@@ -96,9 +97,7 @@ def client(http):
           and not grant.authenticate("Bearer " + old), "refresh")
 
 
-def chat(model, calls, expected, prompt="Check the fixture in Commander."):
-    bot = agent(model.url, ["mcp-" + SERVER])
-    check(set(bot.valid_tool_names) == {PREFIX + n for n in expected}, "tool_surface")
+def chat(model, calls, bot, prompt):
     position = 0
     results = []
 
@@ -133,10 +132,10 @@ def denied(reason, action, *args):
         raise ValueError("unexpected_allow")
 
 
-def read_probe(who, reader, model, http):
+def read_probe(who, reader, model, http, bot):
     args = {"project": "hermes-sandbox"}
     devices, workspaces, binding = chat(model, [("list_devices", {}), ("list_workspaces", {}),
-                                               ("resolve_workspace", args)], READS,
+                                               ("resolve_workspace", args)], bot,
                                        "List devices, workspaces and the binding of hermes-sandbox.")
     source = reader.relay("resolve_workspace", args)
     check(devices == reader.relay("list_devices", {})
@@ -184,6 +183,9 @@ def recovery(who, reader):
 def revoke(reader, http):
     from tools.registry import registry
 
+    other = Reader(replace(reader.caller, client="independent"), reader.relay,
+                   json.loads((HERE / "catalog.json").read_text()))
+    other_devices = other.read(other.caller, "list_devices", {})
     before = reader.counts.copy()
     initial = http.grant.events["unauthorized"]
     http.grant.revoke()
@@ -192,28 +194,38 @@ def revoke(reader, http):
           and before == reader.counts, "revocation")
     reader.disable()
     denied("access_denied", reader.read, http.grant.who, "list_devices", {})
-    other = Reader(replace(reader.caller, client="independent"), reader.relay,
-                   json.loads((HERE / "catalog.json").read_text()))
-    check(other.read(other.caller, "list_devices", {})["devices"], "other_client")
+    check(other_devices["devices"] and other.read(other.caller, "list_devices", {}) == other_devices,
+          "other_client")
 
 
 def run():
+    from scripts.ha3.action_probe import exercise
+
     result = {"sandbox": sandbox(), "mcp_sdk": version("mcp")}
     check(result["mcp_sdk"] == "2.3.0", "sdk")
     who = Caller("fixture", secrets.token_hex(16), secrets.token_hex(16))
-    tools = [schema("list_devices"), schema("list_workspaces"), schema("resolve_workspace", project="string")]
-    with account(limit=50) as model, bridge() as relay:
+    tools = [schema("list_devices"), schema("list_workspaces"), schema("resolve_workspace", project="string"),
+             schema(PREPARE, deviceId="string"), schema(GET, operationId="string"),
+             schema(START, operationId="string", tool="string", arguments="object"),
+             schema(CANCEL, operationId="string")]
+    with account(limit=75) as model, bridge() as relay:
         configure(model.url)
         from tools.mcp import shutdown_mcp_servers
 
         reader = Reader(who, relay, json.loads((HERE / "catalog.json").read_text()))
-        with serve(who, reader.read, tools) as http:
+        actions = Actions(reader)
+        with serve(who, actions.invoke, tools) as http:
             try:
                 client(http)
-                result.update(read_probe(who, reader, model, http))
+                bot = agent(model.url, ["mcp-" + SERVER], session_id=who.session)
+                check(bot.session_id == who.session and
+                      set(bot.valid_tool_names) == {PREFIX + n for n in http.names}, "tool_surface")
+                result.update(read_probe(who, reader, model, http, bot))
                 result["recovery"] = recovery(who, reader)
+                result["actions"] = exercise(who, actions, http, model, bot)
                 revoke(reader, http)
                 result.update(oauth=dict(http.grant.events), model_posts=model.posts, trace=http.trace)
+                check(model.budget.report()["local_attempts"] == model.posts, "model_budget")
             finally:
                 shutdown_mcp_servers()
     check(not [p for p in Path("/proc").glob("[0-9]*") if int(p.name) not in (1, os.getpid())],

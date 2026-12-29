@@ -67,7 +67,8 @@ class Reader:
         if name == "resolve_workspace":
             require(set(args) == {"project"} and type(args["project"]) is str
                     and 0 < len(args["project"]) <= 100, "invalid_arguments")
-            return self.resolve(args["project"])
+            data = self.binding(who, args["project"])
+            return {k: data[k] for k in ("workspace", "deviceId", "scope", "branch", "device_status")}
         require(not args, "invalid_arguments")
         if name == "list_devices":
             return self.send(name, {})
@@ -85,7 +86,8 @@ class Reader:
         self.snapshot = (at, rows)
         return {"workspaces": [{k: row[k] for k in ("name", "scope", "device_status")} for row in rows]}
 
-    def resolve(self, project):
+    def binding(self, who, project):
+        self.authorize(who)
         rows = self.fresh()
         key = project.strip().casefold()
         matches = [r for r in rows if key in [a.casefold() for a in [r["name"], *r["aliases"]]]]
@@ -112,4 +114,5 @@ class Reader:
         except Refused:
             self.invalidate()
             raise
-        return {k: data[k] for k in ("workspace", "deviceId", "scope", "branch", "device_status")}
+        return {k: data[k] for k in ("workspace", "deviceId", "scope", "branch", "device_status",
+                                     "root", "origin")}

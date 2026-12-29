@@ -7,10 +7,11 @@ import signal
 import time
 
 from scripts import ha1_lab as lab
+from scripts.h15_brc_harden_gateway import POLICY_SOURCE
 from scripts.h15_workspace_router import load_registry
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("access", "loopback", "probe")
+MODULES = ("access", "loopback", "probe", "actions", "action_probe")
 
 
 def workspaces():
@@ -37,6 +38,12 @@ def payload():
              "plugins/cloudflare-workers-ai-free/plugin.yaml"]
     data = {name: (ROOT / name).read_text(encoding="utf-8") for name in files}
     data["scripts/ha3/workspaces.mts"] = workspaces()
+    operations = (ROOT / "deploy/h15/hermes-operations.template.ts").read_text(encoding="utf-8")
+    dependency = "from './hermes-policy.js'"
+    lab.pin.require(operations.count(dependency) == 1, "operations template changed")
+    data["scripts/ha3/operations.mts"] = operations.replace(dependency, "from './policy.mts'")
+    data["scripts/ha3/policy.mts"] = POLICY_SOURCE
+    data["scripts/ha3/executor.mjs"] = (ROOT / "scripts/ha3/executor.mjs").read_text(encoding="utf-8")
     data["scripts/ha3/catalog.json"] = (ROOT / "control_center/commander_catalog.json").read_text()
     return f"""
 import json, os, sys, signal, logging

@@ -2,6 +2,7 @@
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
 import { listApprovedWorkspaces, resolveApprovedWorkspace } from './workspaces.mts';
+import { executor } from './executor.mjs';
 
 const catalog = JSON.parse(readFileSync(new URL('./catalog.json', import.meta.url)));
 const fixture = (deviceId, name, platform, online = true) =>
@@ -14,12 +15,14 @@ const devices = [
   fixture('h454-win-personal-' + '0'.repeat(32), catalog.profiles.personal[0].name, 'win32'),
 ];
 
+const perform = executor(devices);
+
 function request(name, args) {
   switch (name) {
     case 'list_devices': return {devices};
     case 'list_workspaces': return listApprovedWorkspaces(devices);
     case 'resolve_workspace': return resolveApprovedWorkspace(args, devices);
-    default: throw Error('unsupported');
+    default: return perform(name, args);
   }
 }
 
