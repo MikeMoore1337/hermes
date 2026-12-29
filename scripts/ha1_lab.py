@@ -34,7 +34,7 @@ def local_engine():
         pin.require(url.startswith(("unix:///", "npipe:////./pipe/")), "local Docker required")
 
 
-def create_args(run_id, *, pids=160):
+def create_args(run_id, *, pids=160, mirror=False):
     pin.require(pids in (160, 320), "unsupported task limit")
     return [
         "create", "-i", "--init", "--label", f"{LABEL}={run_id}",
@@ -45,14 +45,14 @@ def create_args(run_id, *, pids=160):
         "--tmpfs", "/opt/data:rw,noexec,nosuid,nodev,size=16m,uid=10000,gid=10000",
         "--env", "HOME=/tmp/user", "--env", "HERMES_HOME=/tmp/ha1",
         "--env", "HERMES_WRITE_SAFE_ROOT=/tmp", "--entrypoint", PYTHON,
-        pin.IMAGE, "-I", "-B", "-",
+        pin.image_ref(mirror), "-I", "-B", "-",
     ]
 
 
-def check_created(container, image_id, run_id, *, pids=160):
+def check_created(container, image_id, run_id, *, pids=160, mirror=False):
     config, host = container["Config"], container["HostConfig"]
     pin.require(container["State"]["Status"] == "created" and container["Image"] == image_id
-                and config["Image"] == pin.IMAGE and config["Labels"][LABEL] == run_id,
+                and config["Image"] == pin.image_ref(mirror) and config["Labels"][LABEL] == run_id,
                 "unexpected container")
     pin.require(config["User"] == "10000:10000" and config["Entrypoint"] == [PYTHON]
                 and config["Cmd"] == ["-I", "-B", "-"] and not host["Privileged"]
@@ -75,18 +75,19 @@ def owned(run_id):
     return rows
 
 
-def exercise(start, *, probe=None, pids=160):
-    image, = json.loads(docker("image", "inspect", pin.IMAGE))
-    pin.verify_image(image)
-    report = {"image": pin.IMAGE, "id": image["Id"], "image_bytes": image["Size"],
+def exercise(start, *, probe=None, pids=160, mirror=False):
+    ref = pin.image_ref(mirror)
+    image, = json.loads(docker("image", "inspect", ref))
+    pin.verify_image(image, mirror=mirror)
+    report = {"image": ref, "id": image["Id"], "image_bytes": image["Size"],
               "engine": pin.COMMIT, "platform": "linux/amd64"}
     run_id = secrets.token_hex(16)
     cid = None
     try:
-        cid = docker(*create_args(run_id, pids=pids)).decode().strip()
+        cid = docker(*create_args(run_id, pids=pids, mirror=mirror)).decode().strip()
         pin.require(re.fullmatch("[0-9a-f]{64}", cid), "invalid container id")
         container, = json.loads(docker("inspect", cid))
-        check_created(container, image["Id"], run_id, pids=pids)
+        check_created(container, image["Id"], run_id, pids=pids, mirror=mirror)
         pin.verify_files(lambda path: pin.read_file(docker("cp", cid + ":" + path, "-"), path))
         report["verified"] = True
         if start:
