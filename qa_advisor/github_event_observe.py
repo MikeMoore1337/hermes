@@ -19,12 +19,14 @@ from qa_advisor.signal_store import REPO, WORKFLOW
 SCHEMA = "hermes-github-event-observe-v1"
 MAX_EVENT_BYTES = 1_048_576
 CI_WORKFLOW_ID = int(WORKFLOW.removeprefix("workflow-"))
+PR_SIGNAL_PATH = ".github/workflows/github-pr-metadata.yml"
+PR_ACTIONS = frozenset({"opened", "reopened", "synchronize", "ready_for_review"})
 MAX_ID = 10**18
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 EVENT_ACTIONS = {
     "issues": frozenset({"opened", "reopened"}),
     "issue_comment": frozenset({"created"}),
-    "pull_request_target": frozenset({"opened", "reopened", "synchronize", "ready_for_review"}),
+    "pull_request_target": PR_ACTIONS,  # legacy observations
     "workflow_run": frozenset({"completed"}),
 }
 CI_CONCLUSIONS = frozenset({
@@ -81,6 +83,44 @@ def load_event(path: Path) -> dict:
     return _object(data, "event_shape_invalid")
 
 
+def _pr_signal(body: dict, run: dict) -> tuple[str, int, int, str]:
+    """Bind the untrusted action hint to one GitHub-linked, same-repo PR.
+
+    The workflow ID is assigned when the signal first lands on main. Bind
+    it to GitHub's workflow object and fixed path, never a PR-supplied ID.
+    """
+    workflow = _object(body.get("workflow"), "pr_workflow_invalid")
+    repo_id = _id(body["repository"].get("id"), "pr_repository_invalid")
+    workflow_id = _id(workflow.get("id"), "pr_workflow_invalid")
+    if (workflow.get("path") != PR_SIGNAL_PATH or workflow.get("name") != "Hermes PR metadata"
+            or run.get("path") != PR_SIGNAL_PATH
+            or _id(run.get("workflow_id"), "pr_workflow_invalid") != workflow_id
+            or run.get("event") != "pull_request" or run.get("status") != "completed"
+            or run.get("conclusion") != "success"):
+        raise ObserveRefused("pr_signal_denied")
+    for key in ("repository", "head_repository"):
+        repo = _object(run.get(key), "pr_repository_invalid")
+        if repo.get("full_name") != REPO or _id(repo.get("id"), "pr_repository_invalid") != repo_id:
+            raise ObserveRefused("pr_repository_invalid")
+    links = run.get("pull_requests")
+    if type(links) is not list or len(links) != 1:
+        raise ObserveRefused("pr_link_invalid")
+    pr = _object(links[0], "pr_link_invalid")
+    base = _object(pr.get("base"), "pr_base_invalid")
+    head = _object(pr.get("head"), "pr_head_invalid")
+    for side in (base, head):
+        repo = _object(side.get("repo"), "pr_repository_invalid")
+        if _id(repo.get("id"), "pr_repository_invalid") != repo_id:
+            raise ObserveRefused("pr_repository_invalid")
+    sha = _sha(run.get("head_sha"))
+    if base.get("ref") != "main" or _sha(head.get("sha")) != sha:
+        raise ObserveRefused("pr_link_invalid")
+    action = run.get("display_title")
+    if type(action) is not str or action not in PR_ACTIONS:
+        raise ObserveRefused("pr_action_invalid")
+    return action, _id(pr.get("number"), "pr_number_invalid"), _id(run.get("id"), "pr_run_invalid"), sha
+
+
 def observe(event_type: str, payload: object, *, delivery_run_id: int) -> dict:
     """Classify an event as a suggestion, never as executable authority.
 
@@ -122,6 +162,10 @@ def observe(event_type: str, payload: object, *, delivery_run_id: int) -> dict:
             raise ObserveRefused("pr_base_denied")
         head = _object(item.get("head"), "pr_head_invalid")
         version = _sha(head.get("sha"))
+        subject_type = "pull_request"
+        candidate, reason = "REVIEW_PR", "PR_STATE_CHANGED"
+    elif _object(body.get("workflow_run"), "workflow_run_missing").get("path") == PR_SIGNAL_PATH:
+        action, number, source_id, version = _pr_signal(body, body["workflow_run"])
         subject_type = "pull_request"
         candidate, reason = "REVIEW_PR", "PR_STATE_CHANGED"
     else:

@@ -191,6 +191,10 @@ def read_current(directory: Path) -> list[dict[str, str]]:
             row = db.execute("SELECT findings_json FROM state WHERE id=1").fetchone()
     except sqlite3.Error as exc:
         raise InputError("corrupt_outbox_state") from exc
+    return _decode_current(row)
+
+
+def _decode_current(row) -> list[dict[str, str]]:
     if row is None or type(row[0]) is not str or len(row[0]) > MAX_STATE_BYTES:
         raise InputError("corrupt_outbox_state")
     try:
@@ -201,6 +205,15 @@ def read_current(directory: Path) -> list[dict[str, str]]:
 
 def inspect(directory: Path, *, max_items: int = 50) -> list[dict[str, Any]]:
     """Read a bounded durable local queue. No acknowledgment or delivery."""
+    return _inspect(directory, max_items=max_items, with_current=False)[0]
+
+
+def inspect_with_current(directory: Path, *, max_items: int) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Read openings and canonical findings in one read-only SQLite snapshot."""
+    return _inspect(directory, max_items=max_items, with_current=True)
+
+
+def _inspect(directory: Path, *, max_items: int, with_current: bool):
     if type(max_items) is not int or not 1 <= max_items <= 50:
         raise InputError("outbox_inspection_limit")
     db_path = directory / DATABASE
@@ -211,12 +224,16 @@ def inspect(directory: Path, *, max_items: int = 50) -> list[dict[str, Any]]:
             or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
         raise InputError("unsafe_outbox_db")
     try:
-        with sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro",
-                             uri=True, timeout=2) as db:
+        with closing(sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro",
+                                     uri=True, timeout=2)) as db:
+            db.execute("BEGIN")
             rows = db.execute(
                 "SELECT id,fingerprint,phase,severity,title,action,created_at "
                 "FROM events ORDER BY id DESC LIMIT ?", (max_items,)
             ).fetchall()
+            current = _decode_current(
+                db.execute("SELECT findings_json FROM state WHERE id=1").fetchone()
+            ) if with_current else []
     except sqlite3.Error as exc:
         raise InputError("outbox_unavailable") from exc
     return [
@@ -226,4 +243,4 @@ def inspect(directory: Path, *, max_items: int = 50) -> list[dict[str, Any]]:
             "created_at": created_at,
         }
         for id_, fingerprint, phase, severity, title, action, created_at in rows
-    ]
+    ], current

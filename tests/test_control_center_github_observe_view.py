@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from control_center import github_observe_view as ui
+from control_center.operator_inbox import assemble
 from qa_advisor import github_observe_feed as qa
 
 NOW = datetime(2026, 11, 1, 21, 0, tzinfo=UTC)
@@ -30,6 +31,73 @@ def sample():
 
 
 class GitHubControlCenterBoundaryTests(unittest.TestCase):
+    def test_mixed_window_to_inbox_stale_recovery_and_legacy(self):
+        def observer(ident, event, action, number, outcome, conclusion):
+            name = f"observe:{event}:{action}:{number}:{outcome}:{ident}"
+            return {"id": ident, "workflow_id": ui.WORKFLOW_ID, "repository": {"full_name": ui.REPO},
+                    "status": "completed", "conclusion": conclusion, "event": event,
+                    "name": name, "display_title": name, "created_at": NOW.isoformat()}
+
+        def inbox(value, clock=NOW):
+            data = {"schema": 1, "mode": "read_only", "generated_at": clock.isoformat(),
+                    "services": [], "github_observe_feed": value}
+            result = assemble(data, None, now=clock)
+            return (result["sources"]["github_observe"],
+                    [e for e in result["events"] if e["source"] == "github_observe"])
+
+        runs = [observer(10+i, "issue_comment", "created", n, "none", "success")
+                for i, n in enumerate((41, 41, 42, 43, 44))]
+        runs += [observer(20+i, "workflow_run", "completed", 600+i, "success", "success")
+                 for i in range(3)]
+        runs += [dict(observer(30+i, "pull_request_target", "opened", 51, "none", "startup_failure"),
+                      name="SAMPLE_SECRET", display_title="SAMPLE_SECRET") for i in range(4)]
+        current = qa.from_runs({"workflow_runs": runs}, now=NOW)
+        coverage, events = inbox(current)
+        self.assertEqual(coverage["status"], "PARTIAL")
+        self.assertEqual(len(events), 5)
+        self.assertEqual(sum("issue_comment:" in e["event_id"] for e in events), 4)
+        warning, = [e for e in events if e["event_id"] == "github_observe:observer:pull_request_target"]
+        self.assertIn("startup_failure × 4", warning["detail"])
+        self.assertIn("PR", warning["title"])
+        self.assertFalse(any(e["category"] == "failure" for e in events))
+        self.assertNotIn("SAMPLE_SECRET", json.dumps(events))
+        self.assertEqual(inbox(current)[1], events)
+        stale, expired = inbox(current, NOW + timedelta(minutes=46))
+        self.assertEqual(stale["status"], "STALE")
+        self.assertEqual([e["event_id"] for e in expired], ["github_observe:stale"])
+        empty, events = inbox(qa.from_runs({"workflow_runs": []}, now=NOW))
+        self.assertEqual((empty["status"], events), ("PARTIAL", []))
+        self.assertIn("пусто", empty["details"])
+
+        ok = dict(observer(40, "workflow_run", "completed", 51, "none", "success"),
+                  name="observe:pr:synchronize:51:none:40", display_title="observe:pr:synchronize:51:none:40",
+                  path=qa.OBSERVE_PATH, head_branch="main", head_repository={"full_name": ui.REPO})
+        restored = qa.from_runs({"workflow_runs": [ok]}, now=NOW)
+        self.assertEqual([e["event_id"] for e in inbox(restored)[1]], ["github_observe:pull_request:51"])
+        legacy = {**sample(), "schema": qa.LEGACY_SCHEMA}
+        del legacy["observer_failures"]
+        self.assertEqual(qa._validate(legacy), ui.validate(legacy))
+        label, old = inbox(legacy)
+        self.assertIn("нет данных", label["details"])
+        self.assertEqual(len(old), 1)
+
+    def test_both_release_boundaries_refuse_unknown_or_impossible_counts(self):
+        self.assertEqual((ui.CHANNELS, ui.FAILURES), (qa.CHANNELS, qa.FAILURES))
+        for counts in ({"pull_request": {"failure": True}}, {"pull_request": {"failure": 0}},
+                       {"pull_request": {"failure": 13}}, {"issues": {"failure": 1}},
+                       {"unknown": {"failure": 1}}, {"issues": {"SAMPLE_SECRET": 1}}, []):
+            data = {**sample(), "observer_failures": counts}
+            with self.subTest(counts=counts):
+                with self.assertRaises(qa.FeedRefused):
+                    qa._validate(data)
+                with self.assertRaises(ui.FeedRefused):
+                    ui.validate(data)
+        for data in ({**sample(), "schema": "unknown"}, {**sample(), "schema": qa.LEGACY_SCHEMA}):
+            with self.assertRaises(qa.FeedRefused):
+                qa._validate(data)
+            with self.assertRaises(ui.FeedRefused):
+                ui.validate(data)
+
     def test_ui_accepts_qa_safe_schema_without_any_raw_git_data(self):
         report = sample()
         self.assertEqual(ui.validate(report), report)

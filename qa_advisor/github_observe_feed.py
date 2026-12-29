@@ -14,12 +14,17 @@ import re
 import stat
 import tempfile
 
-from qa_advisor.github_event_observe import EVENT_ACTIONS, CI_CONCLUSIONS
+from qa_advisor.github_event_observe import EVENT_ACTIONS, CI_CONCLUSIONS, PR_ACTIONS
 from qa_advisor.github_public import get_json, _private_token, TOKEN_FILE
 from qa_advisor.signal_store import DIR, REPO, _dir
 
-SCHEMA = "hermes-gh-observe-inbox-v1"
+LEGACY_SCHEMA = "hermes-gh-observe-inbox-v1"
+SCHEMA = "hermes-gh-observe-inbox-v2"
+CHANNELS = frozenset((*EVENT_ACTIONS, "pull_request"))
+FAILURES = frozenset({"failure", "startup_failure", "timed_out", "cancelled",
+                      "action_required", "skipped", "other", "unrecognized"})
 OBSERVE_WORKFLOW_ID = 403765637  # Verified original Actions workflow, not quality.yml.
+OBSERVE_PATH = ".github/workflows/github-event-observe.yml"
 OBSERVE_WORKFLOW = "Hermes GitHub event observe (no executor)"
 FILE = "github-observe-inbox.json"
 MAX_RUNS = 12
@@ -34,6 +39,11 @@ TITLE = re.compile(
     r"(opened|reopened|created|synchronize|ready_for_review|completed):"
     r"([1-9][0-9]{0,17}):(none|success|failure|cancelled|timed_out|startup_failure|neutral|skipped|action_required):"
     r"([1-9][0-9]{0,17})\Z"
+)
+# Separate from TITLE, also consumed by the unrelated public project reader.
+PR_TITLE = re.compile(
+    r"observe:pr:(opened|reopened|synchronize|ready_for_review):"
+    r"([1-9][0-9]{0,17}):none:([1-9][0-9]{0,17})\Z"
 )
 API_PATH = (
     f"/repos/{REPO}/actions/workflows/{OBSERVE_WORKFLOW_ID}/runs?"
@@ -64,6 +74,8 @@ def _ident(number: object) -> int:
 
 
 def _candidate(kind: str, action: str, outcome: str) -> str:
+    if kind == "pull_request" and action in PR_ACTIONS and outcome == "none":
+        return "REVIEW_PR"
     if kind not in EVENT_ACTIONS or action not in EVENT_ACTIONS[kind]:
         raise FeedRefused("event_scope_invalid")
     if kind == "workflow_run":
@@ -83,13 +95,32 @@ def _candidate(kind: str, action: str, outcome: str) -> str:
     return "REVIEW_PR"
 
 
+def _failure_count(failures: object) -> int:
+    if type(failures) is not dict or not failures.keys() <= CHANNELS:
+        raise FeedRefused("feed_failures_invalid")
+    total = 0
+    for counts in failures.values():
+        if type(counts) is not dict or not counts or not counts.keys() <= FAILURES:
+            raise FeedRefused("feed_failures_invalid")
+        for count in counts.values():
+            if type(count) is not int or not 1 <= count <= MAX_RUNS:
+                raise FeedRefused("feed_failures_invalid")
+            total += count
+    return total
+
+
 def _validate(record: object) -> dict:
-    if type(record) is not dict or set(record) != {
+    fields = {
         "schema", "repo", "workflow_id", "observed_at", "scope",
         "inspected_count", "events", "owner_approval", "execution_authorized",
-    }:
+    }
+    if type(record) is not dict or record.get("schema") not in (SCHEMA, LEGACY_SCHEMA):
         raise FeedRefused("feed_shape_invalid")
-    if (record["schema"] != SCHEMA or record["repo"] != REPO
+    if record["schema"] == SCHEMA:
+        fields.add("observer_failures")
+    if set(record) != fields:
+        raise FeedRefused("feed_shape_invalid")
+    if (record["repo"] != REPO
             or type(record["workflow_id"]) is not int
             or record["workflow_id"] != OBSERVE_WORKFLOW_ID
             or record["scope"] != "GITHUB_ACTIONS_METADATA_ONLY"
@@ -102,7 +133,7 @@ def _validate(record: object) -> dict:
     rows = record["events"]
     if type(rows) is not list or len(rows) > MAX_EVENTS:
         raise FeedRefused("feed_events_invalid")
-    seen = set()
+    seen, seen_ids = set(), set()
     for item in rows:
         if type(item) is not dict or set(item) != {
             "event", "action", "subject_number", "run_id",
@@ -117,21 +148,24 @@ def _validate(record: object) -> dict:
         if item["candidate"] == "NONE":
             raise FeedRefused("feed_non_actionable_event")
         subject = _ident(item["subject_number"])
-        _ident(item["run_id"])
+        run_id = _ident(item["run_id"])
+        if run_id in seen_ids or (event == "pull_request" and record["schema"] == LEGACY_SCHEMA):
+            raise FeedRefused("feed_event_identity_invalid")
+        seen_ids.add(run_id)
         when = utc(item["occurred_at"])
         if when > captured + SKEW or captured - when > WINDOW:
             raise FeedRefused("feed_event_timestamp_invalid")
-        key = (event, subject)
+        key = ("pull_request" if event == "pull_request_target" else event, subject)
         if key in seen:
             raise FeedRefused("feed_duplicate_event")
         seen.add(key)
-    if len(rows) > record["inspected_count"]:
+    if len(rows) + _failure_count(record.get("observer_failures", {})) > record["inspected_count"]:
         raise FeedRefused("feed_window_invalid")
     return record
 
 
 def from_runs(response: object, *, now: datetime) -> dict:
-    """Accept only successful known workflow metadata and safe numeric run names."""
+    """Keep observer failures apart from recommendations and main CI results."""
     if type(response) is not dict:
         raise FeedRefused("workflow_response_invalid")
     rows = response.get("workflow_runs")
@@ -141,48 +175,87 @@ def from_runs(response: object, *, now: datetime) -> dict:
         raise FeedRefused("clock_invalid")
     at = now.astimezone(UTC)
     entries = []
+    failures = {}
+    seen_runs = {}
+
+    def failed(channel, reason):
+        counts = failures.setdefault(channel, {})
+        counts[reason] = counts.get(reason, 0) + 1
+
     for run in rows:
         if type(run) is not dict:
             raise FeedRefused("workflow_row_invalid")
         if (type(run.get("workflow_id")) is not int
                 or run["workflow_id"] != OBSERVE_WORKFLOW_ID
                 or type(run.get("repository")) is not dict
-                or run["repository"].get("full_name") != REPO):
+                or run["repository"].get("full_name") != REPO
+                or run.get("path", OBSERVE_PATH) != OBSERVE_PATH):
             raise FeedRefused("workflow_identity_invalid")
-        if run.get("status") != "completed" or run.get("conclusion") != "success":
-            continue  # A failed observer provides NO action recommendation.
-        name = run.get("name")
-        display_title = run.get("display_title")
-        # GitHub replaces BOTH 'name' and 'display_title' when run-name
-        # is configured. Before #717, name was the static workflow name
-        # and the display title was attacker-controlled Issue/PR text.
-        if name == OBSERVE_WORKFLOW:
+        if run.get("status") != "completed":
             continue
-        if (type(name) is not str or type(display_title) is not str
-                or len(name) > 120 or len(display_title) > 120):
-            continue
-        match = TITLE.fullmatch(name)
-        if match is None:
-            continue
-        if name != display_title:
-            raise FeedRefused("workflow_run_name_mismatch")
-        kind, action, number_text, outcome, signed_run_id = match.groups()
         run_id = _ident(run.get("id"))
-        # Older workflow runs used PR/Issue titles (attacker-editable).
-        # New run-name binds these fixed labels to GitHub-assigned run IDs.
-        if int(signed_run_id) != run_id:
-            raise FeedRefused("run_title_identity_mismatch")
-        if run.get("event") != kind:
+        raw_event = run.get("event")
+        if type(raw_event) is not str or raw_event not in EVENT_ACTIONS:
             raise FeedRefused("event_identity_mismatch")
-        candidate = _candidate(kind, action, outcome)
-        if candidate == "NONE":
-            continue
-        subject = _ident(int(number_text))
         stamp = utc(run.get("created_at"))
         if stamp > at + SKEW:
             raise FeedRefused("workflow_timestamp_future")
         if at - stamp > WINDOW:
             continue
+        name = run.get("name")
+        display_title = run.get("display_title")
+        conclusion = run.get("conclusion")
+        relay = raw_event == "workflow_run" and type(name) is str and name.startswith("observe:pr:")
+        channel = "pull_request" if relay else raw_event
+        # Check provenance before deduplication, including repeated run IDs.
+        if conclusion == "success":
+            if relay and (run.get("path") != OBSERVE_PATH or run.get("head_branch") != "main"):
+                raise FeedRefused("workflow_identity_invalid")
+            if relay or (raw_event == "pull_request_target" and "head_repository" in run):
+                origin = run.get("head_repository")
+                if type(origin) is not dict or origin.get("full_name") != REPO:
+                    raise FeedRefused("workflow_identity_invalid")
+        identity = (raw_event, stamp, conclusion, name, display_title)
+        if run_id in seen_runs:
+            if seen_runs[run_id] != identity:
+                raise FeedRefused("workflow_identity_conflict")
+            continue
+        seen_runs[run_id] = identity
+        # A PR quality run is outside the main-push branch filter. Even a
+        # successful skipped job must not be interpreted as a main CI result.
+        if raw_event == "workflow_run" and name == display_title == "observe:ignored":
+            continue
+        if conclusion != "success":
+            failed(channel, conclusion if type(conclusion) is str and conclusion in FAILURES else "other")
+            continue
+        # GitHub replaces BOTH 'name' and 'display_title' when run-name
+        # is configured. Before #717, name was the static workflow name
+        # and the display title was attacker-controlled Issue/PR text.
+        if (type(name) is not str or type(display_title) is not str
+                or len(name) > 120 or len(display_title) > 120 or name == OBSERVE_WORKFLOW):
+            failed(channel, "unrecognized")
+            continue
+        match = (PR_TITLE if relay else TITLE).fullmatch(name)
+        if match is None:
+            failed(channel, "unrecognized")
+            continue
+        if name != display_title:
+            raise FeedRefused("workflow_run_name_mismatch")
+        if relay:
+            action, number_text, signed_run_id = match.groups()
+            kind, outcome = "pull_request", "none"
+        else:
+            kind, action, number_text, outcome, signed_run_id = match.groups()
+        # Older workflow runs used PR/Issue titles (attacker-editable).
+        # New run-name binds these fixed labels to GitHub-assigned run IDs.
+        if int(signed_run_id) != run_id:
+            raise FeedRefused("run_title_identity_mismatch")
+        if channel != kind:
+            raise FeedRefused("event_identity_mismatch")
+        candidate = _candidate(kind, action, outcome)
+        if candidate == "NONE":
+            continue
+        subject = _ident(int(number_text))
         entries.append({
             "event": kind, "action": action, "subject_number": subject,
             "run_id": run_id, "occurred_at": stamp.isoformat().replace("+00:00", "Z"),
@@ -192,7 +265,8 @@ def from_runs(response: object, *, now: datetime) -> dict:
     entries.sort(key=lambda v: v["run_id"], reverse=True)
     dedup, seen = [], set()
     for row in entries:
-        key = (row["event"], row["subject_number"])
+        key = ("pull_request" if row["event"] == "pull_request_target" else row["event"],
+               row["subject_number"])
         if key in seen:
             continue
         seen.add(key)
@@ -204,7 +278,7 @@ def from_runs(response: object, *, now: datetime) -> dict:
         "observed_at": at.isoformat().replace("+00:00", "Z"),
         "scope": "GITHUB_ACTIONS_METADATA_ONLY",
         "owner_approval": "NOT_GRANTED", "execution_authorized": False,
-        "inspected_count": len(rows), "events": dedup,
+        "inspected_count": len(rows), "events": dedup, "observer_failures": failures,
     })
 
 

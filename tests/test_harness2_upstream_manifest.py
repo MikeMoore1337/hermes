@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -36,6 +37,31 @@ class UpstreamSummaryImportTests(unittest.TestCase):
         self.assertNotIn("unsafe secret", str(out))
         self.assertNotIn("fake CI", str(out))
         self.assertEqual(len(out["source_file_sha256"]), 64)
+
+    def test_export_digest_covers_public_bytes_without_granting_provenance(self):
+        raw = fixture(task_id="technical_writers/task2", domain="technical_writers",
+                      status="partial", seed=42, base=[{"path": "evidence/example"}])
+        # Semantically equal JSON can have different bytes in an exported copy.
+        exported = raw + b"\n"
+        self.assertEqual(json.loads(raw), json.loads(exported))
+        first = h2.parse_summary(raw)
+        second = h2.parse_summary(exported)
+        self.assertNotEqual(first["source_file_sha256"], second["source_file_sha256"])
+        self.assertEqual(second["source_file_sha256"], hashlib.sha256(exported).hexdigest())
+        self.assertEqual(second["claimed_status"], "partial")
+        self.assertEqual(second["review_status"], "SOURCE_METADATA_ONLY")
+        self.assertFalse(second["source_file_verified_as_genuine"])
+        self.assertFalse(second["owner_approved"])
+        self.assertNotIn("evidence/example", json.dumps(second))
+
+    def test_later_jobbench_schema_is_rejected_without_dropping_inputs(self):
+        # The pinned TaskResult format has nine fields. Later revisions add inputs.
+        for status in ("partial", "base-failed"):
+            with self.subTest(status=status):
+                raw = fixture(task_id="petroleum_engineers/task1", domain="petroleum_engineers",
+                              status=status, inputs={})
+                with self.assertRaisesRegex(h2.UpstreamRejected, "^UNSUPPORTED_UPSTREAM_SUMMARY_SCHEMA$"):
+                    h2.parse_summary(raw)
 
     def test_exact_upstream_failure_and_skipped_statuses(self):
         # Original pinned harness2/core/schedule.py: skipped/base-failed/partial/ok/running.

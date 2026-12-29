@@ -1,8 +1,21 @@
 name: Hermes GitHub event observe (no executor)
 
-# Only GitHub-generated enums and numeric object IDs. No user-supplied strings.
+# Do not copy upstream titles. Map the untrusted action hint to constants.
+# Only a successful base-branch validator can make a run actionable.
 run-name: >-
-  observe:${{ github.event_name }}:${{ github.event.action }}:${{ github.event.issue.number || github.event.pull_request.number || github.event.workflow_run.id || 0 }}:${{ github.event.workflow_run.conclusion || 'none' }}:${{ github.run_id }}
+  ${{ github.event.workflow_run.path == '.github/workflows/github-pr-metadata.yml'
+      && format('observe:pr:{0}:{1}:none:{2}',
+                github.event.workflow_run.display_title == 'opened' && 'opened' ||
+                github.event.workflow_run.display_title == 'reopened' && 'reopened' ||
+                github.event.workflow_run.display_title == 'synchronize' && 'synchronize' ||
+                github.event.workflow_run.display_title == 'ready_for_review' && 'ready_for_review' || 'unknown',
+                github.event.workflow_run.pull_requests[0].number || 0, github.run_id)
+      || (github.event_name == 'workflow_run' &&
+          (github.event.workflow_run.event != 'push' || github.event.workflow_run.head_branch != 'main'))
+          && 'observe:ignored'
+      || format('observe:{0}:{1}:{2}:{3}:{4}', github.event_name, github.event.action,
+                github.event.issue.number || github.event.workflow_run.id || 0,
+                github.event.workflow_run.conclusion || 'none', github.run_id) }}
 
 # GitHub pushes event data to this job; no poller, paid API, token extension,
 # daemon, scheduler or Hermes agent is started.
@@ -11,19 +24,22 @@ on:
     types: [opened, reopened]
   issue_comment:
     types: [created]
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
   workflow_run:
-    workflows: ["Hermes repository checks"]
+    workflows: ["Hermes repository checks", "Hermes PR metadata"]
     types: [completed]
-    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   observe:
-    if: github.repository == 'MikeMoore1337/hermes'
+    # The branch filter must apply to quality pushes only. PR signals
+    # originate on topic branches and are checked against their linked PR.
+    if: >-
+      github.repository == 'MikeMoore1337/hermes' &&
+      (github.event_name != 'workflow_run' ||
+       github.event.workflow_run.path == '.github/workflows/github-pr-metadata.yml' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
