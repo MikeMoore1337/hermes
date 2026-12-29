@@ -221,7 +221,7 @@ for(const width of [320,393,768,1440]){
     }
    }
    await noOverflow(page,width);
-   await page.screenshot({path:resolve(screenshots,`inbox-p03-${state}-${width}.png`),fullPage:true,animations:"disabled"});
+   await page.screenshot({path:resolve(screenshots,`inbox-p03-${state}-${width}.png`),animations:"disabled"});
    if(state==="mixed"){
     for(const [name,expected] of [["H-01","по нагрузке"],["Ops Watch","Квитанция восстановления"],
      ["Commander","h297-2026-12-28"],["Выпуск и откат","Версия WSS"],["Источники","Канал PR"]]){
@@ -231,9 +231,14 @@ for(const width of [320,393,768,1440]){
      await expect(group.getByText(expected,{exact:false}).first()).toBeVisible();
     }
     await noOverflow(page,width);
-    // Capture only the expanded report, without fixed navigation over its text.
+    // Keep the tested width and give the entire report room between the fixed bars.
+    // The first screenshot above retains the device viewport and navigation.
+    const height=Math.ceil((await group.boundingBox()).height)+600;
+    await page.setViewportSize({width,height});
+    await group.evaluate(element=>element.scrollIntoView({block:"center",behavior:"instant"}));
+    await expect(group).toBeInViewport({ratio:0.99});
     await group.screenshot({path:resolve(screenshots,`inbox-p03-details-${width}.png`),
-     animations:"disabled",style:".orbit-app-mobilebar,.orbit-topbar{visibility:hidden!important}"});
+     animations:"disabled"});
    }
    expect(errors).toEqual([]);expect(leaks).toEqual([]);
   });
