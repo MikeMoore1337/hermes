@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {execFileSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
 import {commanderProjects,commanderDevices,parseBrcObservation,
  projectExpectedOrigin,projectSandboxRoot,parseBrcSourceCheck} from "./commander-model.js";
 
-const clean=()=>({
- schema:1,source:"hermes_brc_mcp",status:"online",
- observed_at:new Date().toISOString(),execution_verified:false,
- native_host_access:false,onboarding_enabled:false,
- devices:commanderDevices.map(name=>({name,status:"online",
-    last_seen_age_seconds:2,command_execution:"not_verified"})),
- workspaces:commanderProjects.map(p=>({name:p.repo,root:projectSandboxRoot(p),
-    branch:p.branch,git_verified:false,state:"reachable_not_git_verified"}))
-});
+const cases=JSON.parse(execFileSync("python3",[
+ fileURLToPath(new URL("../../../tests/commander_cases.py",import.meta.url))
+],{encoding:"utf8"}));
+for(const [name,value,age,accepted] of cases){
+ test(`shared schema ${value.schema}: ${name}`,()=>{
+  const now=Date.parse(value.observed_at)+age*1000;
+  assert.deepEqual(parseBrcObservation(value,now),accepted?value:null);
+ });
+}
+const clean=()=>{
+ const packet=structuredClone(cases.find(([name,v])=>v.schema===1&&name==="5 projects, 11 profiles")[1]);
+ delete packet.personal_devices;
+ delete packet.native_devices;
+ packet.observed_at=new Date().toISOString();
+ return packet;
+};
 const clone=obj=>structuredClone(obj);
 test("approved explorer resolves five exact project contracts",()=>{
  assert.equal(commanderProjects.length,5);

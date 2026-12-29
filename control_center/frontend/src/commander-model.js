@@ -1,18 +1,18 @@
-// Approved owner paths from Hermes Commander Redesign (#455).
-// Labels are NOT filesystem mounts, permissions, or live Git verification.
-export const commanderProjects=Object.freeze([
-  {id:"toolkit",name:"AI Development Toolkit",short:"Toolkit",repo:"ai-development-toolkit",branch:"main",windowsPath:"D:\\Pet-projects\\ai-development-toolkit"},
-  {id:"hermes",name:"Hermes",short:"Hermes",repo:"hermes",branch:"main",windowsPath:"D:\\Pet-projects\\hermes"},
-  {id:"brain",name:"Second Brain",short:"Second Brain",repo:"second-brain",branch:"main",windowsPath:"D:\\Pet-projects\\second-brain-workspace\\second-brain",parentWorkspace:"D:\\Pet-projects\\second-brain-workspace"},
-  {id:"yfc",name:"Your Fitness Coach",short:"YFC",repo:"your-fitness-coach",branch:"master",windowsPath:"D:\\Pet-projects\\your-fitness-coach"},
-  {id:"fh",name:"Financial Horizon",short:"FH",repo:"financial-horizon",branch:"main",windowsPath:"D:\\Pet-projects\\financial-horizon"},
-]);
+import catalog from "../../commander_catalog.json" with {type:"json"};
 
-export const commanderDevices=Object.freeze([
- "H15 Windows permanent sandbox",
- "H15 Hermes VPS sandbox",
- "H15 YFC VPS sandbox",
-]);
+const {fixed,registry}=catalog.schemas;
+const fresh=catalog.fresh_seconds, skew=catalog.clock_skew_seconds;
+export const commanderDevices=Object.freeze(catalog.profiles.sandbox);
+// Explorer presentation is independent of the schema 1 wire order.
+// Labels are not filesystem mounts, permissions or evidence of Git state.
+const explorerOrder=["toolkit","hermes","brain","yfc","fh"];
+const base="D:\\Pet-projects\\";
+export const commanderProjects=Object.freeze(catalog.projects.map(project=>{
+ const parentWorkspace=base+"second-brain-workspace";
+ return {...project,...(project.id==="brain"
+  ?{parentWorkspace,windowsPath:parentWorkspace+"\\"+project.repo}
+  :{windowsPath:base+project.repo})};
+}).sort((a,b)=>explorerOrder.indexOf(a.id)-explorerOrder.indexOf(b.id)));
 
 export const projectSandboxRoot=project=>project.root??(project.repo?"/workspace/projects/"+project.repo:"");
 export const projectExpectedOrigin=project=>"https://github.com/MikeMoore1337/"+project.repo+".git";
@@ -28,10 +28,8 @@ const projectByRepo=new Map(commanderProjects.map(p=>[p.repo,p]));
 const label=/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$/;
 const projectName=/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const branchName=/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
-const personalNames=new Set(["H454 Windows personal Commander","H454 Hermes VPS personal Commander",
- "H454 YFC VPS personal Commander"]);
-const nativeNames=new Set(["H15 Windows native read-only","H454 Windows native read-only",
- "H454 Hermes VPS native read-only","H454 YFC VPS native read-only","H454 Windows SCM read-only"]);
+const personalNames=new Set(catalog.profiles.personal);
+const nativeNames=new Set(catalog.profiles.native);
 const personalFields=["name","status","last_seen_age_seconds","agent_version","worker_settings_observed_at_ms",
  "settings","operations"];
 const observationFields=["schema","source","observed_at","status","execution_verified","native_host_access",
@@ -65,15 +63,15 @@ function personalSettings(device,observed){
   seen.add(setting.key);
  }
  const worker=device.settings.some(setting=>setting.applies_after_reconnect);
- return worker?integer(device.worker_settings_observed_at_ms,observed-300000,observed):
+ return worker?integer(device.worker_settings_observed_at_ms,observed-fresh*1000,observed):
   device.worker_settings_observed_at_ms===null;
 }
 function personalDevices(records,observed,age){
- if(!Array.isArray(records)||!integer(records.length,1,3))return false;
+ if(!Array.isArray(records)||!integer(records.length,1,personalNames.size))return false;
  const names=new Set();
  for(const d of records){
   if(!exact(d,personalFields)||!personalNames.has(d.name)||names.has(d.name)||!states.has(d.status)||
-     !integer(d.last_seen_age_seconds,0,86400)||(d.status==="online"&&d.last_seen_age_seconds+age>300)||
+     !integer(d.last_seen_age_seconds,0,86400)||(d.status==="online"&&d.last_seen_age_seconds+age>fresh)||
      (d.agent_version!==null&&(d.status!=="online"||typeof d.agent_version!=="string"||
       !/^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[a-z0-9.]{1,24})?$/i.test(d.agent_version)))||
      !personalSettings(d,observed)||(d.status!=="online"&&d.settings.length))return false;
@@ -93,17 +91,18 @@ function nativeDevices(records,age,primary){
  for(const d of records){
   if(!exact(d,["name","status","last_seen_age_seconds","configured_access"])||
      !nativeNames.has(d.name)||names.has(d.name)||!states.has(d.status)||
-     !integer(d.last_seen_age_seconds,0,86400)||(d.status==="online"&&d.last_seen_age_seconds+age>300)||
+     !integer(d.last_seen_age_seconds,0,86400)||(d.status==="online"&&d.last_seen_age_seconds+age>fresh)||
      d.configured_access!=="read_only")return false;
   names.add(d.name);
  }
  return true;
 }
 function forkDevices(records,status){
- if(!Array.isArray(records)||records.length>64)return false;
+ if(!Array.isArray(records)||records.length>registry.limit)return false;
  const names=new Set();
  for(const d of records){
   if(!exact(d,deviceFields)||typeof d.name!=="string"||!label.test(d.name)||names.has(d.name)||
+    personalNames.has(d.name)||nativeNames.has(d.name)||
     !states.has(d.status)||d.command_execution!=="not_verified"||
     !Number.isSafeInteger(d.last_seen_age_seconds)||d.last_seen_age_seconds<0||d.last_seen_age_seconds>86400)return false;
   names.add(d.name);
@@ -112,13 +111,13 @@ function forkDevices(records,status){
  return status===(online&&online===records.length?"online":online?"partial":"unavailable");
 }
 function parseForkObservation(value,now){
- if(value.source!=="hermes_brc_fork"||
+ if(value.source!==registry.source||
     value.native_host_access!=="not_verified"||value.onboarding_enabled!==false||
     typeof value.observed_at!=="string"||!forkDevices(value.devices,value.status)||
-    !Array.isArray(value.workspaces)||value.workspaces.length>64)return null;
+    !Array.isArray(value.workspaces)||value.workspaces.length>registry.limit)return null;
  const stamp=Date.parse(value.observed_at),lag=now-stamp;
- if(!Number.isFinite(stamp)||lag>300000||lag< -60000)return null;
- if(value.devices.some(d=>d.status==="online"&&d.last_seen_age_seconds+Math.max(0,lag)/1000>300))return null;
+ if(!Number.isFinite(stamp)||lag>fresh*1000||lag< -skew*1000)return null;
+ if(value.devices.some(d=>d.status==="online"&&d.last_seen_age_seconds+Math.max(0,lag)/1000>fresh))return null;
  const devices=new Map(value.devices.map(d=>[d.name,d.status])),names=new Set(),roots=new Set();
  for(const w of value.workspaces){
   if(!exact(w,[...workspaceFields,"device_name"])||typeof w.name!=="string"||!projectName.test(w.name)||
@@ -133,55 +132,52 @@ function parseForkObservation(value,now){
  return value;
 }
 export function parseBrcObservation(value,now=Date.now()){
- if(!value||typeof value!=="object")return null;
+ if(!value||typeof value!=="object"||!Number.isFinite(now))return null;
  const withPersonal=Object.hasOwn(value,"personal_devices");
  const withNative=Object.hasOwn(value,"native_devices");
  if(!exact(value,[...observationFields,...(withPersonal?["personal_devices"]:[]),...(withNative?["native_devices"]:[])])||
     value.execution_verified!==false||value.onboarding_enabled!==false||typeof value.observed_at!=="string")return null;
+ if(!/(?:Z|[+-]\d\d:\d\d)$/.test(value.observed_at))return null;
  const observed=Date.parse(value.observed_at),age=Math.max(0,now-observed)/1000;
  if(withPersonal&&!personalDevices(value.personal_devices,observed,age))return null;
  if(withNative&&!nativeDevices(value.native_devices,age,value.devices))return null;
- if(value.schema===2)return parseForkObservation(value,now);
- if(value.schema!==1||value.source!=="hermes_brc_mcp"||
+ if(value.schema===registry.version)return parseForkObservation(value,now);
+ if(value.schema!==fixed.version||value.source!==fixed.source||
     !["online","partial","unavailable"].includes(value.status)||
     value.execution_verified!==false||value.native_host_access!==false||
     value.onboarding_enabled!==false||
     typeof value.observed_at!=="string"||
-    !Array.isArray(value.devices)||value.devices.length!==3||
+    !Array.isArray(value.devices)||value.devices.length!==commanderDevices.length||
     !Array.isArray(value.workspaces)||
-    ![commanderProjects.length-1,commanderProjects.length].includes(value.workspaces.length))return null;
+    ![fixed.legacy_projects,catalog.projects.length].includes(value.workspaces.length))return null;
  const stamp=Date.parse(value.observed_at),lag=now-stamp;
- if(!Number.isFinite(stamp)||lag>300000||lag< -60000)return null;
+ if(!Number.isFinite(stamp)||lag>fresh*1000||lag< -skew*1000)return null;
  if(value.devices.some((d,i)=>!exact(d,deviceFields)||
     d.name!==commanderDevices[i]||!states.has(d.status)||
     d.command_execution!=="not_verified"||!Number.isSafeInteger(d.last_seen_age_seconds)||
     d.last_seen_age_seconds<0||d.last_seen_age_seconds>86400||
-    (d.status==="online"&&d.last_seen_age_seconds+age>300)))return null;
+    (d.status==="online"&&d.last_seen_age_seconds+age>fresh)))return null;
  const online=value.devices.filter(d=>d.status==="online").length;
- if(value.status!==(online===3?"online":online?"partial":"unavailable"))return null;
+ if(value.status!==(online===commanderDevices.length?"online":online?"partial":"unavailable"))return null;
  const expected=value.devices[0].status==="online"?"reachable_not_git_verified":"not_ready";
- if(value.workspaces.some(w=>{
+ if(value.workspaces.some((w,i)=>{
    const p=projectByRepo.get(w?.name);
-   return !exact(w,workspaceFields)||!p||w.root!==projectSandboxRoot(p)||
+   return !exact(w,workspaceFields)||!p||w.name!==catalog.projects[i].repo||w.root!==projectSandboxRoot(p)||
      w.branch!==p.branch||w.git_verified!==false||w.state!==expected;
  }))return null;
- const expectedNames=new Set(commanderProjects.filter(p=>
-   value.workspaces.length===commanderProjects.length||p.repo!=="financial-horizon").map(p=>p.repo));
- const names=new Set(value.workspaces.map(w=>w.name));
- if(names.size!==expectedNames.size||[...expectedNames].some(name=>!names.has(name)))return null;
  return value;
 }
 
 // The explicit source-check revalidates only the existing sanitized snapshot;
 // relay, tools, Git, OAuth and original Windows access remain unprobed.
 export function parseBrcSourceCheck(value,now=Date.now()){
- if(!exact(value,["schema","source","check","checked_at","snapshot_age_seconds",
-     "status","devices","verification"])||![1,2].includes(value.schema)||
+ if(!Number.isFinite(now)||!exact(value,["schema","source","check","checked_at","snapshot_age_seconds",
+     "status","devices","verification"])||![fixed.version,registry.version].includes(value.schema)||
     value.source!=="hermes_brc_validated_snapshot"||
     value.check!=="snapshot_validity_only"||
     !["online","partial","unavailable"].includes(value.status)||
     !Number.isSafeInteger(value.snapshot_age_seconds)||
-    value.snapshot_age_seconds<0||value.snapshot_age_seconds>300||
+    value.snapshot_age_seconds<0||value.snapshot_age_seconds>fresh||
     typeof value.checked_at!=="string")return null;
  const stamp=Date.parse(value.checked_at);
  if(!Number.isFinite(stamp)||Math.abs(now-stamp)>60000)return null;
@@ -189,21 +185,21 @@ export function parseBrcSourceCheck(value,now=Date.now()){
     value.verification.snapshot!=="valid"||
     !["relay","oauth","tools","git"].every(key=>value.verification[key]==="not_probed")||
     value.verification.onboarding!=="disabled"||
-    value.verification.native_host!==(value.schema===1?"disabled":"not_probed"))return null;
- if(value.schema===2){
+    value.verification.native_host!==(value.schema===fixed.version?"disabled":"not_probed"))return null;
+ if(value.schema===registry.version){
   const age=Math.max(0,now-stamp)/1000;
-  if(value.snapshot_age_seconds+age>300||!forkDevices(value.devices,value.status)||
-    value.devices.some(d=>d.status==="online"&&d.last_seen_age_seconds+age>300))return null;
+  if(value.snapshot_age_seconds+age>fresh||!forkDevices(value.devices,value.status)||
+    value.devices.some(d=>d.status==="online"&&d.last_seen_age_seconds+age>fresh))return null;
   return value;
  }
- if(value.snapshot_age_seconds+Math.max(0,now-stamp)/1000>300||
-    !Array.isArray(value.devices)||value.devices.length!==3||
+ if(value.snapshot_age_seconds+Math.max(0,now-stamp)/1000>fresh||
+    !Array.isArray(value.devices)||value.devices.length!==commanderDevices.length||
     value.devices.some((d,i)=>!exact(d,deviceFields)||
       d.name!==commanderDevices[i]||!states.has(d.status)||
       d.command_execution!=="not_verified"||!Number.isSafeInteger(d.last_seen_age_seconds)||
       d.last_seen_age_seconds<0||d.last_seen_age_seconds>86400||
-      (d.status==="online"&&d.last_seen_age_seconds+Math.max(0,now-stamp)/1000>300)))return null;
+      (d.status==="online"&&d.last_seen_age_seconds+Math.max(0,now-stamp)/1000>fresh)))return null;
  const online=value.devices.filter(d=>d.status==="online").length;
- if(value.status!==(online===3?"online":online?"partial":"unavailable"))return null;
+ if(value.status!==(online===commanderDevices.length?"online":online?"partial":"unavailable"))return null;
  return value;
 }

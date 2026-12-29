@@ -101,6 +101,9 @@ on:
       - tests/test_h454_native_owner_pair.py
       - tests/test_h454_native_pair_relay_patch.py
       - deploy/h15/hermes-native-read.template.ts
+      - control_center/commander_catalog.json
+      - scripts/h15_commander_catalog.py
+      - tests/commander_cases.py
       - deploy/h15/hermes-brc-observer.template.ts
       - scripts/h15_brc_observer_gateway.py
       - scripts/h15_brc_observer_contract.mjs
@@ -207,6 +210,9 @@ on:
       - tests/test_h454_native_owner_pair.py
       - tests/test_h454_native_pair_relay_patch.py
       - deploy/h15/hermes-native-read.template.ts
+      - control_center/commander_catalog.json
+      - scripts/h15_commander_catalog.py
+      - tests/commander_cases.py
       - deploy/h15/hermes-brc-observer.template.ts
       - scripts/h15_brc_observer_gateway.py
       - scripts/h15_brc_observer_contract.mjs
@@ -532,6 +538,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/h15_commander_catalog.py --check
           python3 -m unittest -v tests.test_h15_brc_observer_gateway
           python3 -m scripts.h15_brc_observer_gateway --source-dir "$RUNNER_TEMP/brc-upstream"
           test "$(git -C "$RUNNER_TEMP/brc-upstream" rev-parse HEAD)" = cbe511702dd0147650353c29ac6ab1decd8afda1

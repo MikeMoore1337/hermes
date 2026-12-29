@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "fresh_seconds": 300,
+  "clock_skew_seconds": 60,
+  "schemas": {
+    "fixed": {"version": 1, "source": "hermes_brc_mcp", "order": "canonical", "legacy_projects": 4},
+    "registry": {"version": 2, "source": "hermes_brc_fork", "order": "any", "limit": 64}
+  },
+  "projects": [
+    {"repo": "hermes", "branch": "main", "id": "hermes", "name": "Hermes", "short": "Hermes"},
+    {"repo": "your-fitness-coach", "branch": "master", "id": "yfc", "name": "Your Fitness Coach", "short": "YFC"},
+    {"repo": "second-brain", "branch": "main", "id": "brain", "name": "Second Brain", "short": "Second Brain"},
+    {"repo": "ai-development-toolkit", "branch": "main", "id": "toolkit", "name": "AI Development Toolkit", "short": "Toolkit"},
+    {"repo": "financial-horizon", "branch": "main", "id": "fh", "name": "Financial Horizon", "short": "FH"}
+  ],
+  "profiles": {
+    "sandbox": ["H15 Windows permanent sandbox", "H15 Hermes VPS sandbox", "H15 YFC VPS sandbox"],
+    "personal": ["H454 Windows personal Commander", "H454 Hermes VPS personal Commander", "H454 YFC VPS personal Commander"],
+    "native": ["H15 Windows native read-only", "H454 Windows native read-only", "H454 Hermes VPS native read-only", "H454 YFC VPS native read-only", "H454 Windows SCM read-only"]
+  }
+}

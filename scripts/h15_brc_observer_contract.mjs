@@ -3,13 +3,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
+const examples = JSON.parse(execFileSync('python3', [
+  fileURLToPath(new URL('../tests/commander_cases.py', import.meta.url))
+], {encoding:'utf8'}));
+const sample = (schema, count) => examples.find(([name,v]) =>
+  v.schema===schema && name==='5 projects, '+count+' profiles')[1];
 if (process.argv.length !== 3 || !process.argv[2].endsWith('/packages/relay/dist/hermes-brc-observer.js')) {
   throw Error('BRC_OBSERVER_COMPILED_SOURCE_REQUIRED');
 }
 const { sanitizedLiveObservation, observerEnabled } = await import(pathToFileURL(process.argv[2]).href);
 
-const now = 1792872000000;
+const now = Date.parse(sample(1,11).observed_at);
 const names = ['H15 Windows permanent sandbox', 'H15 Hermes VPS sandbox', 'H15 YFC VPS sandbox'];
 const id = ['h15-win-05be75515428','h15-hermes-ab005bc0e0ea','h15-yfc-c6ee0d53e858'];
 const mkRow = (name, i) => ({
@@ -32,7 +38,20 @@ assert.equal(next.status,'online');
 assert.equal(next.devices[0].last_seen_age_seconds,31);
 assert.equal(good.status,'online');
 assert.deepEqual(good.devices.map(d=>d.name),names);
-assert.equal(good.workspaces.length,5);
+assert.deepEqual(good.workspaces,sample(1,11).workspaces);
+rows.reverse();
+assert.deepEqual(sanitizedLiveObservation(hub,store,'owner',now),good);
+rows.reverse();
+for (const seconds of [299,300,301]) {
+  const lagged=sanitizedLiveObservation(hub,store,'owner',now+(seconds-1)*1000);
+  assert.equal(lagged.devices[0].status, seconds<=300?'online':'stale');
+}
+const original=connected;
+for (const bad of [[...original,original[0]],[{...original[0],lastSeen:now+60001}]]) {
+  connected=bad;
+  assert.throws(()=>sanitizedLiveObservation(hub,store,'owner',now), /duplicate_live_device|invalid_last_seen/);
+}
+connected=original;
 assert.deepEqual(good.workspaces.map(x=>x.state),Array(5).fill('reachable_not_git_verified'));
 assert.equal(good.execution_verified,false);
 assert.equal(good.native_host_access,false);
@@ -137,6 +156,33 @@ for (const row of [native,...nativeReadRows]) {
 // #297: a provisioned, disconnected SCM record must not suppress all other devices.
 const scm=nativeReadRows.at(-1);
 assert.equal(enrolled.length,11);
+// Project the very same synthetic observations used by Python and JS.
+// The producer never consumes wire snapshots or emits the legacy four-project list.
+const profileHub={
+  list:()=>rows.filter(r=>!r.paused && r!==scm).map(r=>({
+    deviceId:r.device_id,name:r.name,platform:r.platform==='linux/docker'?'linux':r.platform,lastSeen:now})),
+  get:id=>{
+    const row=rows.find(r=>r.device_id===id);
+    return row && {ownerId:'owner',lastSeen:now,info:{deviceId:id,name:row.name,platform:row.platform,arch:'x64'},
+      socket:{hermesAuthTokenHash:row.token_hash}};
+  }
+};
+for (const count of [10,11]) {
+  rows=enrolled.filter(r=>count===11||r!==scm);
+  const projected=sanitizedLiveObservation(profileHub,fullStore,'owner',now);
+  const expected=sample(1,count);
+  assert.deepEqual(projected.workspaces,expected.workspaces);
+  for(const key of ['devices','personal_devices','native_devices']){
+    const presence=({name,status})=>({name,status});
+    assert.deepEqual(projected[key].map(presence),expected[key].map(presence));
+  }
+  rows=rows.filter(r=>r.name!==names[2]);
+  const fork=sanitizedLiveObservation(profileHub,fullStore,'owner',now);
+  assert.equal(fork.schema,2);
+  assert.equal(fork.source,sample(2,count).source);
+  assert.deepEqual(fork.workspaces,sample(2,count).workspaces);
+}
+rows=enrolled;
 const nativeConnections=connected;
 const hello={deviceId:scm.device_id,name:scm.name,platform:scm.platform,lastSeen:now-1000};
 connected=[...nativeConnections,hello];
