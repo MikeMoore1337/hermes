@@ -3,7 +3,7 @@
     "action": "run",
     "containers_remaining": 0,
     "dirty": false,
-    "elapsed_s": 113.751,
+    "elapsed_s": 137.477,
     "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
     "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
     "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
@@ -21,84 +21,94 @@
       "children_remaining": 0,
       "clean_messages": 2,
       "client_queries": 11,
-      "cpu_usec": 116729328,
+      "cpu_usec": 144294388,
       "cross_profile_refused": true,
+      "gateways": [
+        {
+          "exit": 0,
+          "ready_ms": 10604
+        },
+        {
+          "exit": 0,
+          "ready_ms": 8259
+        },
+        {
+          "exit": 0,
+          "ready_ms": 8421
+        }
+      ],
       "interfaces": [
         "lo"
       ],
       "interrupted": true,
       "main_messages": 18,
-      "memory_peak_bytes": 1033457664,
+      "memory_peak_bytes": 1037910016,
       "model_requests": 13,
       "neighbor_unchanged": true,
       "python": "3.14.9",
       "readiness_timeout": true,
-      "ready_ms": [
-        8423,
-        7154,
-        6980
-      ],
       "request_bytes": 43725,
-      "tmpfs_end_bytes": 23400448,
+      "storage_samples": 1300,
+      "tmpfs_end_bytes": 23429120,
       "tmpfs_peak_bytes": 25997312,
       "tool_rows": 0,
       "turns": {
         "clean": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 5382
+          "ms": 6439
         },
         "invalid": {
           "client_exit": 1,
           "http_attempts": 3,
-          "ms": 8369
+          "ms": 10164
         },
         "rate": {
           "client_exit": 1,
           "http_attempts": 1,
-          "ms": 5815
+          "ms": 8182
         },
         "recall": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 5953
+          "ms": 7895
         },
         "restart": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 6901
+          "ms": 13500
         },
         "retry_invalid": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 6340
+          "ms": 6162
         },
         "retry_rate": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 5638
+          "ms": 6853
         },
         "retry_timeout": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 6519
+          "ms": 5769
         },
         "seed": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 6528
+          "ms": 8382
         },
         "timeout": {
           "client_exit": 1,
           "http_attempts": 2,
-          "ms": 14788
+          "ms": 13944
         }
       },
       "uid": 10000,
       "version": "1.1.2",
       "webapp_js_entries": 1
     },
-    "project_sha": "470dd7ea0b3059e3b2272ec067632004fb88c558",
+    "project_sha": "df12d6d553d98264731a889a3ff3021e59e16b05",
     "verified": true,
     "writable_layer_bytes": 16384
   },
@@ -106,7 +116,7 @@
     "action": "run",
     "containers_remaining": 0,
     "dirty": false,
-    "elapsed_s": 121.671,
+    "elapsed_s": 120.822,
     "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
     "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
     "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
@@ -124,84 +134,94 @@
       "children_remaining": 0,
       "clean_messages": 2,
       "client_queries": 11,
-      "cpu_usec": 126174541,
+      "cpu_usec": 126492767,
       "cross_profile_refused": true,
+      "gateways": [
+        {
+          "exit": 0,
+          "ready_ms": 9043
+        },
+        {
+          "exit": 0,
+          "ready_ms": 7108
+        },
+        {
+          "exit": 0,
+          "ready_ms": 8157
+        }
+      ],
       "interfaces": [
         "lo"
       ],
       "interrupted": true,
       "main_messages": 18,
-      "memory_peak_bytes": 1031626752,
+      "memory_peak_bytes": 1045618688,
       "model_requests": 13,
       "neighbor_unchanged": true,
       "python": "3.14.9",
       "readiness_timeout": true,
-      "ready_ms": [
-        8267,
-        7643,
-        8482
-      ],
       "request_bytes": 43725,
-      "tmpfs_end_bytes": 23437312,
+      "storage_samples": 1166,
+      "tmpfs_end_bytes": 23433216,
       "tmpfs_peak_bytes": 25997312,
       "tool_rows": 0,
       "turns": {
         "clean": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 6584
+          "ms": 5923
         },
         "invalid": {
           "client_exit": 1,
           "http_attempts": 3,
-          "ms": 9792
+          "ms": 9605
         },
         "rate": {
           "client_exit": 1,
           "http_attempts": 1,
-          "ms": 6713
+          "ms": 5933
         },
         "recall": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 6608
+          "ms": 6188
         },
         "restart": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 7471
+          "ms": 7925
         },
         "retry_invalid": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 5983
+          "ms": 6656
         },
         "retry_rate": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 6880
+          "ms": 6883
         },
         "retry_timeout": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 7629
+          "ms": 6116
         },
         "seed": {
           "client_exit": 0,
           "http_attempts": 1,
-          "ms": 6694
+          "ms": 6947
         },
         "timeout": {
           "client_exit": 1,
           "http_attempts": 2,
-          "ms": 14783
+          "ms": 15304
         }
       },
       "uid": 10000,
       "version": "1.1.2",
       "webapp_js_entries": 1
     },
-    "project_sha": "470dd7ea0b3059e3b2272ec067632004fb88c558",
+    "project_sha": "df12d6d553d98264731a889a3ff3021e59e16b05",
     "verified": true,
     "writable_layer_bytes": 16384
   }
