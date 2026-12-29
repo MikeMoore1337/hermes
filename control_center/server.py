@@ -27,7 +27,10 @@ from control_center.github_rate_history import DB as GITHUB_HISTORY_DB, read as 
 from control_center.github_rate_history import HistoryUnavailable as GitHubHistoryUnavailable
 from control_center.provider_registry import registry as provider_quota_registry
 from control_center.snapshot import DEFAULT_OUTPUT
-from control_center.operator_inbox import assemble as build_operator_inbox, load_overview as load_inbox_overview, InboxUnavailable
+from control_center.operator_inbox import (
+    assemble as build_operator_inbox, load_overview as load_inbox_overview,
+    read_owner_inbox, InboxUnavailable,
+)
 from control_center.codex_usage import DEFAULT_OUTPUT as CODEX_OUTPUT, read_snapshot, UsageError
 from control_center.codex_history import read as read_codex_history
 from control_center.codex_analytics import DEFAULT_DB as ANALYTICS_DB, read as read_codex_analytics
@@ -495,10 +498,6 @@ def make_handler(snapshot_path: Path = DEFAULT_OUTPUT, *,
                                         b'{"error":"authentication_required"}')
                 try:
                     try:
-                        overview = load_inbox_overview(snapshot_path)
-                    except InboxUnavailable:
-                        overview = None
-                    try:
                         quota = read_snapshot(codex_path)
                     except UsageError:
                         quota = None
@@ -506,7 +505,21 @@ def make_handler(snapshot_path: Path = DEFAULT_OUTPUT, *,
                         scheduler = read_scheduler_status(scheduler_path, quota_snapshot=quota)
                     except StatusUnavailable:
                         scheduler = None
-                    payload = build_operator_inbox(overview, scheduler)
+                    if config.mode == "github" and config.owner_id > 0:
+                        payload = read_owner_inbox(snapshot_path=snapshot_path, scheduler=scheduler,
+                                                   brc_snapshot_path=brc_snapshot_path,
+                                                   infrastructure_dir=infrastructure_dir)
+                        if not oauth.authenticated(self._cookie(SESSION_COOKIE)):
+                            return self.respond(401, "application/json",
+                                                b'{"error":"authentication_required"}')
+                    else:
+                        # Keep the legacy proxy contract. New evidence requires
+                        # a verified owner session even on loopback.
+                        try:
+                            overview = load_inbox_overview(snapshot_path)
+                        except InboxUnavailable:
+                            overview = None
+                        payload = build_operator_inbox(overview, scheduler)
                 except (InboxUnavailable, OSError, TypeError, ValueError):
                     return self.respond(503, "application/json",
                                         b'{"error":"inbox_unavailable"}')

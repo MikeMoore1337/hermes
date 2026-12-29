@@ -54,15 +54,68 @@ class InboxHttpTests(unittest.TestCase):
         except HTTPError as exc:
             return exc.code, exc.headers, exc.read()
 
-    def serve(self, *, auth=None, oauth=None):
+    def serve(self, *, auth=None, oauth=None, **options):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(
             snapshot_path=self.snapshot, scheduler_path=self.scheduler,
             codex_path=self.codex,
-            auth_config=auth or AuthConfig(mode="proxy"), oauth_service=oauth))
+            auth_config=auth or AuthConfig(mode="proxy"), oauth_service=oauth, **options))
         worker = Thread(target=srv.serve_forever, daemon=True)
         worker.start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), worker.join(timeout=3)))
         return srv.server_port
+
+    def test_diagnostics_require_verified_owner_and_match_both_mcp_encodings(self):
+        from functools import partial
+        from control_center import diagnostic_mcp as mcp
+        from control_center.operator_inbox import read_owner_inbox
+        from tests.diagnostics_cases import CASES, NOW, write_case
+        root = self.snapshot.parent
+        owner = AuthConfig(mode="github", owner_id=71)
+        paths = dict(infrastructure_dir=root, brc_snapshot_path=root / "brc.json")
+        port = self.serve(auth=owner, oauth=_FakeOAuth(), **paths)
+        endpoint = "/api/operator/inbox"
+        cookie = "hermes_cc_session=owner-session"
+        read = partial(read_owner_inbox, snapshot_path=self.snapshot, **paths)
+        with patch("control_center.server.read_owner_inbox", side_effect=lambda **kw: read_owner_inbox(now=NOW, **kw)):
+            for case, expected in CASES.items():
+                with self.subTest(case=case):
+                    write_case(root, case)
+                    status, headers, raw = self.request(port, endpoint, cookie=cookie)
+                    self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+                    inbox = json.loads(raw)
+                    report = inbox["diagnostics"]
+                    self.assertEqual([x["key"] for x in report["issues"]], expected)
+                    self.assertEqual(report["status"], "attention" if expected else "ok")
+                    if case == "pr_failed":
+                        self.assertTrue(report["sources"]["github"]["comments"])
+                        self.assertEqual(report["sources"]["github"]["pr"], "failed")
+                    if case == "low_space":
+                        self.assertEqual(inbox["events"][0]["event_id"], "disk:reserve")
+                    for client in ("chatgpt", "codex"):
+                        session = mcp.VerifiedSession(71, client, mcp.SCOPE, NOW + dt.timedelta(seconds=60))
+                        tool = mcp.OwnerDiagnostics(current_owner=lambda: 71, verify_session=lambda: session,
+                                                    client=client, clock=lambda: NOW, read=read)
+                        request = json.dumps(dict(id=1, jsonrpc="2.0", method="tools/call",
+                                                  params=dict(name=mcp.NAME, arguments={}))).encode()
+                        reply = tool.handle(request)
+                        self.assertEqual(reply, tool.handle(request))
+                        self.assertEqual(report, reply["result"]["structuredContent"])
+                        self.assertEqual(report, json.loads(reply["result"]["content"][0]["text"]))
+                        self.assertNotIn("/workspace", json.dumps(reply))
+        with patch("control_center.server.read_owner_inbox") as denied:
+            for path in (endpoint, "/control-center" + endpoint):
+                self.assertEqual(self.request(port, path)[0], 401)
+                self.assertEqual(self.request(port, path + "?owner=71", cookie=cookie)[0], 404)
+            denied.assert_not_called()
+        write_case(root, "healthy")
+        # No mock for the reader, and no credentials at a proxy-only listener.
+        self.assertNotIn("diagnostics", json.loads(self.request(self.serve(**paths), endpoint)[2]))
+        real = json.loads(self.request(port, endpoint, cookie=cookie)[2])
+        self.assertIn("diagnostics", real)
+        with patch.dict("os.environ", HERMES_CC_DIAGNOSTICS="0"):
+            legacy = json.loads(self.request(port, endpoint, cookie=cookie)[2])
+            self.assertNotIn("diagnostics", legacy)
+            self.assertIn("events", legacy)
 
     def test_existing_proxy_boundary_returns_sanitized_inbox(self):
         port = self.serve()

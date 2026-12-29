@@ -19,6 +19,9 @@ if _RELEASE_ROOT not in sys.path:
     sys.path.insert(0, _RELEASE_ROOT)
 
 from research_scout.report_view import read_owner_view
+from control_center.diagnostic_history import collect_history, history
+from control_center.diagnostics import enabled as diagnostics_enabled
+from control_center.diagnostic_release import collect_release
 from control_center.infrastructure import collect as collect_host_metrics
 from control_center.infrastructure import save as save_host_metrics
 from control_center.github_observe_view import load as read_github_observe_feed, FeedRefused
@@ -161,13 +164,39 @@ def main() -> None:
     # Reuse it instead of installing a second timer during H-01 #33 burn-in.
     # Overview is committed first: unavailable metrics must never interrupt
     # the legacy control center or mark a host falsely healthy.
-    save_snapshot(collect(), args.output)
+    overview = collect()
+    evidence = None
+    if diagnostics_enabled():
+        evidence = _diagnostic_snapshot(overview)
+    save_snapshot(overview, args.output)
+    if evidence is not None:
+        try:
+            save_snapshot(evidence, args.output.with_name("diagnostics.json"))
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            print("DIAGNOSTICS_UNAVAILABLE category=" + type(exc).__name__, file=sys.stderr)
     try:
         save_host_metrics(collect_host_metrics("hermes"), group="hermes-control")
     except Exception as exc:
         # Only fixed exception type; never log paths, contents or credentials.
         print("INFRASTRUCTURE_SNAPSHOT=unavailable category=" + type(exc).__name__,
               file=sys.stderr)
+
+
+def _diagnostic_snapshot(overview):
+    try:
+        # Keep the private, reduced evidence off /api/overview. Only the
+        # existing collector sees the outbox and the service's JSON records.
+        now = dt.datetime.now(dt.timezone.utc)
+        evidence = {"schema": "hermes-evidence-v1", **collect_history(now), "release": collect_release(now)}
+        last = history(evidence, now)["h01"]["last_useful_cycle"]
+        if last:
+            overview["agent_runtime"]["last_useful_cycle"] = last
+            overview["agent_policy"] = ("Полный AI Agent не допущен. Зафиксирован результат "
+                                        "разбора H-01. Приёмка проверяется отдельно.")
+        return evidence
+    except Exception as exc:
+        print("DIAGNOSTICS_UNAVAILABLE category=" + type(exc).__name__, file=sys.stderr)
+        return None
 
 
 if __name__ == "__main__":

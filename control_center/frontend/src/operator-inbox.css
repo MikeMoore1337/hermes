@@ -78,3 +78,40 @@
  .oi-detail-drawer .oi-detail{border:0;border-radius:0;max-height:none;overflow-y:auto;flex:1;padding:20px 18px calc(24px + env(safe-area-inset-bottom,0px))}
 }
 @media(max-width:430px){.oi-sources>summary{padding:13px}.oi-sources>ul{padding:0 13px 14px}}
+
+/* Package 03. The original queue and compact detail drawer remain independent. */
+.oi-diag{border-radius:14px;background:var(--a27-surface);border:1px solid var(--a27-border);color:var(--orbit-text);margin:0 0 20px;font-size:13px;line-height:1.45;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.oi-diag header,.oi-finding{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 21px}
+.oi-diag h2{font-size:21px;font-weight:600;margin:0}
+.oi-diag span{font-size:12px;color:var(--orbit-subtext)}
+.oi-diag p{margin:0;padding:0 20px 14px}
+.oi-finding,.oi-checks,.oi-diag-coverage{border-top:1px solid var(--a27-border)}
+.oi-finding b{font-size:12px;color:var(--orbit-warning)}
+.oi-finding.critical b{color:var(--orbit-danger)}
+.oi-finding strong{display:block;font-size:16px;font-weight:600;margin:3px 0}
+.oi-finding small{font-size:14px;color:var(--orbit-subtext)}
+.oi-finding span{max-width:34%;text-align:right}
+.oi-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px;padding:4px 20px}
+.oi-diag summary{padding:13px 0;min-height:44px;font-weight:600;color:var(--orbit-accent);cursor:pointer}
+.oi-diag summary:hover{color:var(--orbit-accent-strong)}
+.oi-diag summary:focus-visible{outline:2px solid var(--orbit-focus);outline-offset:1px}
+.oi-diag em{float:right;color:var(--orbit-subtext);font-weight:400;font-style:normal}
+.oi-diag dl{margin:0 0 14px;font-size:12px}
+.oi-diag dl div{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--a27-border)}
+.oi-diag dt{color:var(--orbit-subtext)}
+.oi-diag dd{margin:0;text-align:right;max-width:64%}
+.oi-diag-coverage{padding:0 20px}
+.oi-diag details p{padding:0 0 12px;color:var(--orbit-subtext)}
+.oi-episode strong{display:block;margin-bottom:8px}
+@media(max-width:1150px){.oi-checks{grid-template-columns:1fr}}
+@media(max-width:760px){
+ .oi-diag header,.oi-finding{align-items:flex-start;flex-direction:column;gap:5px;padding:13px 14px}
+ .oi-finding strong{font-size:15px}
+ .oi-diag span{max-width:none;text-align:left;font-size:11px}
+ .oi-checks{padding:4px 14px}
+ .oi-diag em{float:none;display:block;margin-left:15px}
+ .oi-diag summary{padding:8px 0}
+ .oi-diag-coverage{padding:0 14px}
+ .oi-diag dl div{display:block}
+ .oi-diag dd{text-align:left;max-width:none}
+}
