@@ -231,7 +231,9 @@ for(const width of [320,393,768,1440]){
      await expect(group.getByText(expected,{exact:false}).first()).toBeVisible();
     }
     await noOverflow(page,width);
-    await page.screenshot({path:resolve(screenshots,`inbox-p03-details-${width}.png`),fullPage:true,animations:"disabled"});
+    // Capture only the expanded report, without fixed navigation over its text.
+    await group.screenshot({path:resolve(screenshots,`inbox-p03-details-${width}.png`),
+     animations:"disabled",style:".orbit-app-mobilebar,.orbit-topbar{visibility:hidden!important}"});
    }
    expect(errors).toEqual([]);expect(leaks).toEqual([]);
   });
@@ -243,6 +245,7 @@ test("owner diagnostics expire locally without extra polling or stale readiness"
  const data=structuredClone(views.healthy);
  const start=new Date(data.diagnostics.checked_at);
  data.diagnostics.sources.commander.expires_at=new Date(+start+5000).toISOString();
+ data.diagnostics.sources.release.pair_expires_at=new Date(+start+5000).toISOString();
  await page.clock.install({time:start});
  const leaks=await safeSynthetic(page,data);
  await openInbox(page);
@@ -252,5 +255,9 @@ test("owner diagnostics expire locally without extra polling or stale readiness"
  await expect(group).not.toContainText("9 из 9");
  await expect(group).not.toContainText("вмешательство не требуется");
  await expect(group).toContainText("Снимок устарел");
+ await group.locator(".oi-diag-coverage summary").click();
+ const releaseRow=group.locator(".oi-diag-coverage dl div").filter({hasText:"Выпуск и откат"});
+ await expect(releaseRow).toContainText("Снимок устарел");
+ await expect(releaseRow).not.toContainText("В норме");
  expect(requests).toEqual(["GET"]);expect(leaks).toEqual([]);
 });

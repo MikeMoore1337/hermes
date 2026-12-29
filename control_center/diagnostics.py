@@ -54,9 +54,12 @@ def summarize(now, sources, overview, github, coverage, events):
 
     def add(key, origin, reason, action, *, critical=False, confirmed=True, at=None):
         src = sources[origin]
-        confirmed = confirmed and src["freshness"] == "fresh"
+        # A fresh transition survives an expired source or runtime receipt.
+        progress = key == "release:incomplete" and src.get("progress_at")
+        freshness = "fresh" if progress else src["freshness"]
         item = dict(key=key, source=origin, observed_at=at or src["observed_at"],
-                    freshness=src["freshness"], confirmed=confirmed,
+                    expires_at=src.get("progress_expires_at") if progress else src["expires_at"],
+                    freshness=freshness, confirmed=confirmed and freshness == "fresh",
                     severity="critical" if critical else "warning", reason=reason, action=action)
         if key not in issues or (critical and issues[key]["severity"] != "critical"):
             issues[key] = item

@@ -68,6 +68,26 @@ class InboxTests(unittest.TestCase):
             self.assertEqual(report["issues"][0]["severity"], "critical")
             self.assertNotIn("PRIVATE", json.dumps(result))
 
+    def test_prepared_transition_is_fresh_even_if_other_release_receipts_expired(self):
+        from tests.diagnostics_cases import NOW as clock, evidence, stamp, write_case
+        from control_center.operator_inbox import read_owner_inbox
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_case(root, "healthy")
+            data = evidence("switch_pending")
+            data["release"]["observed_at"] = stamp(400)
+            data["release"]["pair"].update(observed_at=stamp(400), progress_at=stamp(15))
+            (root / "diagnostics.json").write_text(json.dumps(data))
+            result = read_owner_inbox(snapshot_path=root / "overview.json", infrastructure_dir=root,
+                                      brc_snapshot_path=root / "brc.json", now=clock)["diagnostics"]
+            issue = next(row for row in result["issues"] if row["key"] == "release:incomplete")
+            self.assertEqual(issue["freshness"], "fresh")
+            self.assertTrue(issue["confirmed"])
+            self.assertEqual(issue["observed_at"], stamp(15))
+            self.assertEqual(issue["expires_at"], stamp(-165))
+            self.assertIsNone(result["sources"]["release"]["source_sha"])
+            self.assertIsNone(result["sources"]["release"]["brc"])
+
     def test_fresh_pr_cannot_mask_ci_or_refresh_old_comments(self):
         from tests.diagnostics_cases import NOW as clock, overview, write_case, stamp
         from control_center.operator_inbox import read_owner_inbox

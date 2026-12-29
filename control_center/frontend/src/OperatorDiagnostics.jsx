@@ -46,7 +46,9 @@ function Summary({data}){
  const [now,setNow]=useState(Date.now);
  const {h01:h,ops:o,commander:c,release:r,github:g,disk:d}=data.sources;
  const entries=Object.entries(names);
+ const progressExpired=r.progress_expires_at&&Date.parse(r.progress_expires_at)<=now;
  const deadline=Math.min(...entries.map(([key])=>expires(data.sources[key])).filter(t=>t>now),
+  ...data.issues.map(expires).filter(t=>t>now),
   ...(r.pair_expires_at&&Date.parse(r.pair_expires_at)>now?[Date.parse(r.pair_expires_at)]:[]));
  useEffect(()=>{
   if(!Number.isFinite(deadline))return;
@@ -55,7 +57,7 @@ function Summary({data}){
   return()=>clearTimeout(id);
  },[deadline]);
  const pairExpired=r.pair_freshness==="fresh"&&Date.parse(r.pair_expires_at)<=now;
- const anyExpired=pairExpired||entries.some(([key])=>expired(data.sources[key],now));
+ const anyExpired=pairExpired||progressExpired||entries.some(([key])=>expired(data.sources[key],now));
  return <section className="oi-diag" aria-label="Самодиагностика">
   <header><h2>Самодиагностика</h2>
    <span>{when(data.checked_at)} · {anyExpired?"Данные устарели":`Актуально ${data.coverage.fresh} из ${data.coverage.total}`}</span>
@@ -63,7 +65,7 @@ function Summary({data}){
   {anyExpired&&<p role="status">Срок действия части сведений истёк. Обновите сводку.</p>}
   {data.status==="ok"&&!anyExpired&&<p>По проверенным данным вмешательство не требуется.</p>}
   {data.issues.map(i=>{
-   const stale=expired(data.sources[i.source],now)||(i.source==="release"&&pairExpired&&i.key!=="release:incomplete");
+   const stale=expired(i,now)||(i.source==="release"&&pairExpired&&i.key!=="release:incomplete");
    return <div className={"oi-finding "+i.severity} key={i.key}>
     <div><b>{i.severity==="critical"?"Критично":"Проверить"} · {names[i.source]}</b>
      <strong>{stale?"Снимок устарел":i.reason}</strong>
@@ -95,7 +97,7 @@ function Summary({data}){
      ["Потеряны",c.lost?.join(", ")??unknown],["Отсутствуют",c.missing?.join(", ")??unknown],
      ["Вне плана",c.unexpected?.join(", ")??unknown]].filter(([,v])=>v!=="")}/>
    </Check>
-   <details><summary>Выпуск и откат<em>{r.status==="incomplete"?phases[r.phase]:expired(r,now)||pairExpired?freshness.stale:phases[r.phase]}</em></summary>
+   <details><summary>Выпуск и откат<em>{r.status==="incomplete"&&!progressExpired?phases[r.phase]:expired(r,now)||pairExpired||progressExpired?freshness.stale:phases[r.phase]}</em></summary>
     <Facts rows={[["Исходники",expired(r,now)?unknown:r.source_sha],
      ["Версия BRC",pairExpired?unknown:r.brc],["Версия WSS",pairExpired?unknown:r.wss],
      ["Проверка пары",when(r.pair_observed_at)],["Предыдущий выпуск доступен",expired(r,now)?unknown:yn(r.previous_available)],
@@ -106,7 +108,7 @@ function Summary({data}){
   </div>
   <details className="oi-diag-coverage"><summary>Источники и время проверки</summary>
    <Facts rows={entries.map(([key,label])=>{const s=data.sources[key];return [label,
-    [tag(s,now),!expired(s,now)&&statuses[s.status],when(s.observed_at)].filter(Boolean).join(" · ")];})}/>
+    [key==="release"&&pairExpired?freshness.stale:tag(s,now),!expired(s,now)&&!(key==="release"&&pairExpired)&&statuses[s.status],when(s.observed_at)].filter(Boolean).join(" · ")];})}/>
    {g.freshness==="fresh"&&!expired(g,now)&&<p>GitHub Observe · проверено запусков {g.inspected}.
     Канал PR — {g.pr==="failed"?"сбой":g.pr==="observed"?"есть наблюдение":"нет подтверждения"}.
     Комментарии — {g.comments?"есть наблюдение":"нет подтверждения"}.</p>}

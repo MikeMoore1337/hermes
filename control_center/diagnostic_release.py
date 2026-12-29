@@ -201,6 +201,7 @@ def release(raw, now):
             return result
         result["phase"] = phase
         result["progress_at"] = progress["observed_at"]
+        result["progress_expires_at"] = progress["expires_at"]
         if phase in ("staged", "prepared"):
             result["status"] = "incomplete"
         elif result["source_sha"]:
