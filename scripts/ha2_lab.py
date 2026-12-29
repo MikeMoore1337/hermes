@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("budget", "peer", "probe", "profiles", "snapshot", "tools", "delegation",
            "schedule", "cron_probe")
 CASES = ("dialogue", "failures", "profile", "neighbor", "tools", "pair", "partial", "cancel",
-         "stall", "schedule")
+         "stall", "forbidden", "schedule")
 
 
 def payload(case, nonce):
@@ -41,8 +41,11 @@ print(json.dumps(run({case!r}, {nonce!r})), file=out, flush=True)
 
 
 def collect(case):
-    receipt = lab.exercise(True, probe=payload(case, secrets.token_hex(12)),
-                           pids=320 if case == "tools" else 160)
+    try:
+        receipt = lab.exercise(True, probe=payload(case, secrets.token_hex(12)),
+                               pids=320 if case == "tools" else 160)
+    except Exception as exc:
+        raise RuntimeError(f"HA-2 {case} failed") from exc
     lab.pin.require(receipt["probe"]["case"] == case, "wrong case")
     return receipt
 
@@ -67,9 +70,11 @@ def main():
     started = time.monotonic()
     cases = {}
     for case in CASES:
+        if case in cases:
+            continue
         if case == "profile":
             cases.update(paired_profiles())
-        elif case != "neighbor":
+        else:
             cases[case] = collect(case)
     lab.pin.require(lab.checkout() == before, "checkout changed")
     print(json.dumps({"project_sha": before[0], "cases": cases,

@@ -1,7 +1,7 @@
 """Controlled clocks and real process restarts, without a daemon or a second scheduler."""
 
-from dataclasses import asdict
 from contextlib import nullcontext
+from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 import os
@@ -21,7 +21,10 @@ CHAT = (("create", "Schedule the daily summary at 09:00 Moscow."),
         ("next", "When will the summary run?"),
         ("change", "Change it to 10:00 Moscow."),
         ("pause", "Pause the daily summary."),
-        ("resume", "Resume the daily summary."))
+        ("resume", "Resume the daily summary."),
+        ("cancel", "Cancel the daily summary."),
+        ("create", "Create a new daily summary at 09:00 Moscow."),
+        ("change", "Change this new summary to 10:00 Moscow."))
 
 
 def must_deny(reason, call, *args, **kwargs):
@@ -33,7 +36,7 @@ def must_deny(reason, call, *args, **kwargs):
         raise ValueError("unapproved_action")
 
 
-def create_from_chat(jobs, url):
+def create_from_chat(jobs, url, book):
     from tools.registry import registry
     from scripts.ha2.probe import agent
 
@@ -44,8 +47,8 @@ def create_from_chat(jobs, url):
     def propose(args, **kwargs):
         nonlocal approved
         check(args == {"action": expected}, "unknown_action")
-        record = manage(jobs, args["action"], approved)
-        approved = None
+        confirmation, approved = approved, None
+        record = manage(jobs, args["action"], confirmation, book=book)
         return json.dumps({"next": record["next_run_at"], "enabled": record["enabled"]})
 
     name = "ha2_schedule"
@@ -54,17 +57,24 @@ def create_from_chat(jobs, url):
     registry.register(name, "ha2", {"name": name, "description": "Request the lab summary.",
                                     "parameters": params}, propose, strict_args=True)
     bot = agent(url, ["ha2"])
-    ident = history = None
+    ident = history = original = None
     for expected, prompt in CHAT:
         approved = None if expected == "next" else Confirmation(expected, "owner-chat", ident)
+        if expected == "create":
+            original = approved
         reply = bot.run_conversation(prompt, conversation_history=history)
         check(reply.get("final_response") == "Recorded " + expected, "action_failed")
         history = reply["messages"]
         record = manage(jobs, "next", None)
+        if expected == "cancel":
+            check(record is None and not jobs.claim_job_for_fire(ident), "chat_cancel")
+            must_deny("replayed_confirmation", manage, jobs, "create", original, book=book)
+            ident = None
+            continue
         if expected == "create":
             ident = record["id"]
-            original = Confirmation("create", "owner-chat", None)
-            check(manage(jobs, "create", original)["id"] == ident, "duplicate_create")
+            repeat = Confirmation("create", "owner-chat", None)
+            check(manage(jobs, "create", repeat, book=book)["id"] == ident, "duplicate_create")
             must_deny("intent_mismatch", manage, jobs, "change", original)
             must_deny("owner_required", manage, jobs, "cancel", "confirmed by page")
         check(record["id"] == ident and record["enabled"] == (expected != "pause"), "state")
@@ -82,7 +92,7 @@ def stage(name, url, grant_json):
     with patch.object(jobs, "_hermes_now", side_effect=lambda: now), \
             patch.object(executions, "_hermes_now", side_effect=lambda: now):
         if name == "create":
-            return create_from_chat(jobs, url)
+            return create_from_chat(jobs, url, book)
         job = manage(jobs, "next", None)
         ident = job["id"]
         now = now.replace(hour=7)
@@ -113,14 +123,15 @@ def stage(name, url, grant_json):
             check(job["last_status"] == "delivery_unknown" and not job["enabled"]
                   and job["paused_reason"] == "verify_local_receipt", "unknown_replayed")
             check(len(list(SINK.iterdir())) == 2 and not jobs.get_due_jobs(), "extra_delivery")
-            resumed = manage(jobs, "resume", Confirmation("resume", "owner-chat", ident))
+            resumed = manage(jobs, "resume", Confirmation("resume", "owner-chat", ident), book=book)
             check(resumed["next_run_at"] == "2030-01-04T10:00:00+03:00", "wrong_resumption")
             now = now.replace(day=4, hour=7)
             due, = jobs.get_due_jobs()
             must_deny("exhausted", fire, jobs, due, book, grant, SINK, access=ACCESS)
             book.disable()
             must_deny("stopped", fire, jobs, due, book, grant, SINK, access=ACCESS)
-            check(manage(jobs, "cancel", Confirmation("cancel", "owner-chat", ident)), "cancel_failed")
+            cancelled = manage(jobs, "cancel", Confirmation("cancel", "owner-chat", ident), book=book)
+            check(cancelled["cancelled"], "cancel_failed")
             check(not jobs.claim_job_for_fire(ident) and not jobs.get_due_jobs()
                   and manage(jobs, "next", None) is None, "cancelled_fire")
         else:
@@ -138,6 +149,10 @@ def exercise(server):
             if server.posts % 2:
                 check(prompt in last["content"], "chat_intent")
                 return 200, tool("ha2_schedule", {"action": action})
+            if action == "cancel":
+                check(last["role"] == "tool" and json.loads(last["content"]) ==
+                      {"next": None, "enabled": False}, "cancel_receipt")
+                return 200, {"content": "Recorded cancel"}
             hour = "09" if action in ("create", "next") else "10"
             check(last["role"] == "tool" and f"2030-01-01T{hour}:00:00+03:00" in last["content"],
                   "schedule_tool")

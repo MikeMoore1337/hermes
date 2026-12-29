@@ -49,6 +49,18 @@ class SharedBudgetTests(unittest.TestCase):
         with self.assertRaises(Denied):
             self.book.reserve("chat", MODEL, self.grant, self.now)
 
+    def test_denial_persists_the_tighter_snapshot_across_restart(self):
+        self.book.reserve("chat", MODEL, self.grant, self.now)
+        tighter = replace(self.grant, observed=self.now + 1, available=self.grant.protected)
+        with self.assertRaisesRegex(Denied, "exhausted"):
+            self.book.preflight("schedule", MODEL, tighter, self.now + 1)
+        other = Budget(self.path)
+        with self.assertRaisesRegex(Denied, "superseded"):
+            other.reserve("child", MODEL, self.grant, self.now + 2)
+        with self.assertRaisesRegex(Denied, "exhausted"):
+            other.reserve("chat", MODEL, replace(self.grant, observed=self.now + 2), self.now + 2)
+        self.assertEqual(other.report()["local_attempts"], 1)
+
     def test_unknown_stale_paid_or_protected_quota_stops_before_transport(self):
         for grant in (None, replace(self.grant, free_confirmed=1),
                       replace(self.grant, observed=self.now - 301), replace(self.grant, attempts=0),

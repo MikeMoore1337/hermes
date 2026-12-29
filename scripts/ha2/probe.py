@@ -112,7 +112,7 @@ def failures():
 
 def run(case, nonce):
     result = sandbox(pids=320 if case == "tools" else 160)
-    with account(limit={"pair": 5, "stall": 1, "schedule": 12}.get(case, 16)) as server:
+    with account(limit={"pair": 5, "stall": 1, "schedule": 18}.get(case, 16)) as server:
         configure(server.url, local_page=case == "tools")
         if case == "dialogue":
             result.update(dialogue(server, nonce))
@@ -127,7 +127,7 @@ def run(case, nonce):
             from scripts.ha2.tools import exercise
 
             result.update(exercise(server, nonce))
-        elif case in ("pair", "partial", "cancel", "stall"):
+        elif case in ("pair", "partial", "cancel", "stall", "forbidden"):
             from scripts.ha2.delegation import exercise
 
             result.update(exercise(server, case))

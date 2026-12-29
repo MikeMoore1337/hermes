@@ -1,12 +1,14 @@
 """One local, synthetic daily summary. Native cron owns all times and claims."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import os
 from pathlib import Path
+import secrets
+import sqlite3
 import time
 
-from scripts.ha2.budget import Denied, MODEL
+from scripts.ha2.budget import Budget, Denied, MODEL
 
 NAME = "ha2-daily"
 ZONE = "Europe/Moscow"
@@ -21,23 +23,46 @@ class Confirmation:
     action: str
     channel: str
     job_id: str | None
+    nonce: str = field(default_factory=lambda: secrets.token_hex(16))
 
 
-def manage(jobs, action, confirmation):
+def current_job(jobs):
     current = [j for j in jobs.list_jobs(include_disabled=True) if j["name"] == NAME]
     if len(current) > 1:
         raise Denied("ambiguous_schedule")
-    ident = current[0]["id"] if current else None
+    return current[0] if current else None
+
+
+def manage(jobs, action, confirmation, *, book=None):
     if action == "next":
-        return current[0] if current else None
+        return current_job(jobs)
     if action not in ACTIONS or not isinstance(confirmation, Confirmation):
         raise Denied("owner_required")
-    expected = Confirmation(action, "owner-chat", None if action == "create" else ident)
-    if confirmation != expected:
+    if confirmation.action != action or confirmation.channel != "owner-chat":
+        raise Denied("intent_mismatch")
+    if not isinstance(book, Budget):
+        raise Denied("missing_receipt_store")
+    # Consume first, even if the process dies after the native mutation. No
+    # transaction spans two stores: an uncertain result needs an owner check.
+    try:
+        with book.transaction() as db:
+            db.execute("INSERT INTO confirmations VALUES(?)", (confirmation.nonce,))
+    except sqlite3.IntegrityError:
+        raise Denied("replayed_confirmation") from None
+    # Serialize lookup plus mutation across separate chat workers. No provider
+    # access inside this section. Emergency pause/cancel remain quota-free.
+    with book.transaction():
+        return _apply(jobs, action, confirmation)
+
+
+def _apply(jobs, action, confirmation):
+    current = current_job(jobs)
+    ident = current["id"] if current else None
+    if confirmation.job_id != (None if action == "create" else ident):
         raise Denied("intent_mismatch")
     if action == "create":
         if current:
-            return current[0]
+            return current
         return jobs.create_job(PROMPT, "0 9 * * *", name=NAME, timezone=ZONE, deliver="local",
                                model=MODEL, provider=PROVIDER, enabled_toolsets=[], catch_up=False,
                                jitter_seconds=0)
@@ -49,7 +74,9 @@ def manage(jobs, action, confirmation):
         return jobs.pause_job(ident, reason="owner")
     if action == "resume":
         return jobs.resume_job(ident)
-    return jobs.remove_job(ident)
+    if not jobs.remove_job(ident):
+        raise Denied("cancellation_failed")
+    return {"cancelled": True, "enabled": False, "next_run_at": None}
 
 
 def authorize_background(job, *, channel, active, human_required):

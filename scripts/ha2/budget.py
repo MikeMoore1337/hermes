@@ -33,12 +33,15 @@ class Snapshot:
     free_confirmed: bool
 
     def limit(self, now):
-        values = (self.observed, self.attempts, self.available, self.protected, self.per_attempt)
-        if (self.free_confirmed is not True or any(type(x) is not int or x <= 0 for x in values)
-                or not 0 <= now - self.observed <= 300 or utc_day(now) != utc_day(self.observed)):
+        if (type(self.observed) is not int or not 0 <= now - self.observed <= 300
+                or utc_day(now) != utc_day(self.observed)):
             raise Denied("no_current_grant")
+        # A current revocation or unknown measurement fences off earlier grants too.
+        values = (self.attempts, self.available, self.protected, self.per_attempt)
+        if self.free_confirmed is not True or any(type(x) is not int or x <= 0 for x in values):
+            return 0
         # Synthetic upper bound in local units. Never report this as metered cost.
-        return min(self.attempts, (self.available - self.protected) // self.per_attempt)
+        return max(0, min(self.attempts, (self.available - self.protected) // self.per_attempt))
 
 
 class Budget:
@@ -49,10 +52,12 @@ class Budget:
         # Explicit commissioning only. A missing ledger must not silently reset.
         self.path.touch(mode=0o600, exist_ok=False)
         with self.transaction() as db:
-            db.execute("CREATE TABLE policy (enabled INTEGER, stopped INTEGER)")
-            db.execute("INSERT INTO policy VALUES(1,0)")
+            db.execute("""CREATE TABLE policy (enabled INTEGER, stopped INTEGER,
+                        day TEXT, observed INTEGER, ceiling INTEGER)""")
+            db.execute("INSERT INTO policy VALUES(1,0,NULL,NULL,NULL)")
+            db.execute("CREATE TABLE confirmations (nonce TEXT PRIMARY KEY NOT NULL)")
             db.execute("""CREATE TABLE attempts (
-                day TEXT, source TEXT, outcome TEXT, elapsed_ms INTEGER, ceiling INTEGER)""")
+                day TEXT, source TEXT, outcome TEXT, elapsed_ms INTEGER)""")
 
     @contextmanager
     def transaction(self):
@@ -72,22 +77,27 @@ class Budget:
         if source not in SOURCES or model != MODEL or not isinstance(grant, Snapshot):
             raise Denied("unapproved_route")
         with self.transaction() as db:
-            if db.execute("SELECT * FROM policy").fetchall() != [(1, 0)]:
+            policy = db.execute("SELECT * FROM policy").fetchall()
+            if len(policy) != 1 or policy[0][:2] != (1, 0):
                 raise Denied("stopped")
             day = utc_day(now)
-            last, = db.execute("SELECT max(day) FROM attempts").fetchone()
+            last, observed, ceiling = policy[0][2:]
             if last and day < last:
                 raise Denied("clock_rollback")
-            count, ceiling = db.execute(
-                "SELECT count(*), min(ceiling) FROM attempts WHERE day=?", (day,)
-            ).fetchone()
             limit = grant.limit(now)
-            if count >= limit or (ceiling is not None and count >= ceiling):
-                raise Denied("exhausted")
-            if not charge:
-                return
-            return db.execute("INSERT INTO attempts VALUES(?,?,'unknown',NULL,?)",
-                              (day, source, limit)).lastrowid
+            if day == last:
+                if grant.observed < observed:
+                    raise Denied("superseded")
+                limit = min(ceiling, limit)
+            db.execute("UPDATE policy SET day=?, observed=?, ceiling=?", (day, grant.observed, limit))
+            count, = db.execute("SELECT count(*) FROM attempts WHERE day=?", (day,)).fetchone()
+            if count < limit:
+                if not charge:
+                    return
+                return db.execute("INSERT INTO attempts VALUES(?,?,'unknown',NULL)",
+                                  (day, source)).lastrowid
+        # Commit a tighter ceiling even when this particular request was refused.
+        raise Denied("exhausted")
 
     def preflight(self, source, model, grant, now):
         # Skip a scheduled wakeup entirely. The transport must still reserve atomically.
