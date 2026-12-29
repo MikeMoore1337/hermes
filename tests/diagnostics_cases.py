@@ -77,3 +77,37 @@ def write_case(root, case):
         path = root / (name + ".json")
         path.write_text(json.dumps(doc), encoding="utf-8")
         path.chmod(0o600)
+
+
+def browser_examples():
+    """Render the actual server projection, including its legacy queue."""
+    import json
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from control_center.operator_inbox import read_owner_inbox
+
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        def read():
+            return read_owner_inbox(snapshot_path=root / "overview.json", brc_snapshot_path=root / "brc.json",
+                                    infrastructure_dir=root, now=NOW)
+        result = {"empty": read()}
+        write_case(root, "healthy")
+        result["healthy"] = read()
+        write_case(root, "expired_commander")
+        result["stale"] = read()
+        write_case(root, "pr_failed")
+        data = evidence()
+        data["release"]["pair"]["phase"] = "source_only"
+        data["ops"]["events"] = [
+            dict(code="drain_failures", id=i, phase=phase, at=stamp(age), ack=stamp(age-1))
+            for i, phase, age in ((1, "new", 4300), (2, "resolved", 3440))]
+        (root / "diagnostics.json").write_text(json.dumps(data))
+        (root / "hermes.json").write_text(json.dumps(disk("low_space")))
+        result["mixed"] = read()
+        return result
+
+
+if __name__ == "__main__":
+    import json
+    print(json.dumps(browser_examples()))

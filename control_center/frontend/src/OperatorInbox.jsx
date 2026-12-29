@@ -1,6 +1,7 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {AlertCircle,AlertTriangle,Ban,CheckCircle2,ChevronRight,Clock3,
   ArrowLeft,Database,ExternalLink,Inbox,RefreshCw,Search,ShieldCheck,Signal} from "lucide-react";
+import OperatorDiagnostics from "./OperatorDiagnostics.jsx";
 import "./operator-inbox.css";
 
 const filters=[
@@ -143,6 +144,8 @@ export default function OperatorInbox(){
     <p>Нет подтверждённой сводки. Повторите чтение; автоматических действий не было.</p>
     <button type="button" onClick={reload}>Повторить проверку</button></div>}
   {phase==="ready"&&<>
+   <OperatorDiagnostics data={response.diagnostics}/>
+   {response.truncated&&<div className="oi-notice" role="status">Очередь сокращена. Показаны приоритетные события.</div>}
    <div className="oi-metrics" role="region" aria-label="Общая сводка">
     <Metric name="ВСЕГО СИГНАЛОВ" value={response.summary.total} subtitle="В доступных источниках" Icon={Inbox}/>
     <Metric name="КРИТИЧЕСКИЕ" value={response.summary.critical} subtitle="Требуют приоритетной проверки" tone="danger" Icon={AlertTriangle}/>
