@@ -179,13 +179,16 @@ def offline_effects(who):
 
 
 def disabled(env):
+    # The native profile may have been persisted as YAML during the session.
+    import yaml
+
     cfg = HOME / "config.yaml"
-    data = json.loads(cfg.read_text())
+    data = yaml.safe_load(cfg.read_text())
     data["plugins"]["enabled"] = ["cloudflare-workers-ai-free"]
     data["plugins"]["disabled"] = list(TOOLS)
     data["skills"] = {"disabled": [SKILL]}
     data["platform_toolsets"]["cli"] = []
-    cfg.write_text(json.dumps(data))
+    cfg.write_text(yaml.safe_dump(data))
     # A cold interpreter exercises the real loader with the same profile.
     program = """import sys
 sys.path[:0] = ['/tmp/bundle', '/opt/hermes']
