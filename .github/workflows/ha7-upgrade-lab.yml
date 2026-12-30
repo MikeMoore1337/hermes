@@ -1,0 +1,32 @@
+name: HA-7 isolated upgrade lab
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ha7-upgrade-lab.yml
+      - scripts/ha7_lab.py
+      - scripts/ha7/**
+      - tests/test_ha7_upgrade*.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ha7-upgrade-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify the two pinned linux/amd64 images before any startup
+        run: python3 -B -m scripts.ha7_lab prepare
+      - name: Test native profile migration, restart and cold rollback
+        run: python3 -B -m scripts.ha7_lab run
