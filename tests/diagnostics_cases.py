@@ -33,7 +33,7 @@ def commander(case="healthy"):
 
 
 def release(case="healthy"):
-    return dict(observed_at=stamp(), source_sha=SHA, previous_available=True,
+    return dict(observed_at=stamp(), marker_observed_at=stamp(15), source_sha=SHA, previous_available=True,
                 pair=dict(observed_at=stamp(10), phase="prepared" if case == "switch_pending" else "committed",
                           expected_brc=BRC, expected_wss=WSS, brc=BRC, wss=WSS,
                           restore_verified=True))

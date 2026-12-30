@@ -1,22 +1,16 @@
 """Bounded H-01 and Ops Watch evidence for the existing snapshot timer.
 
-Only the collector opens private files. Revalidate the reduced wire records on
+Only Ops Watch opens the outbox. Revalidate the reduced wire records on
 the web side. Neither raw messages nor outbox payloads are part of the schema.
 """
 from collections import Counter
-from contextlib import closing
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 import json
-import os
 from pathlib import Path
-import re
-import sqlite3
-import stat
 import subprocess
 
 from control_center.diagnostic_data import INVALID, iso, read_fixed, source, timestamp, unique
 
-OPS = Path("/var/lib/hermes-agent/ops-watch")
 AGENT = Path("/var/lib/hermes-h01")
 LIMIT = 50
 RUN_LIMIT = 96
@@ -163,91 +157,12 @@ def reservations(directory):
     return result
 
 
-def _codes(items):
-    if type(items) is not list or len(items) > len(TITLES):
-        raise ValueError("current")
-    codes = set()
-    for item in items:
-        code = item["code"]
-        if code not in TITLES or code in codes or item["fingerprint"] != "ops:" + code:
-            raise ValueError("incident")
-        codes.add(code)
-    return sorted(codes)
-
-
-def _ack(row, created, now):
-    status, lease, until, attempts, message, at = row
-    if (status != "acknowledged" or type(lease) is not str or not re.fullmatch("[0-9a-f]{32}", lease)
-            or type(attempts) is not int or not 1 <= attempts <= 5
-            or type(message) is not int or message <= 0):
-        return None
-    timestamp(until)
-    received = timestamp(at)
-    if not created <= received <= now:
-        raise ValueError("receipt time")
-    return iso(received)
-
-
-def incidents(directory, now):
-    path = directory / "incidents.sqlite3"
-    meta = path.lstat()
-    if (any(p.is_symlink() for p in path.parents) or not stat.S_ISREG(meta.st_mode)
-            or meta.st_nlink != 1 or (os.name == "posix" and
-            (meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o600))):
-        raise ValueError("unsafe database")
-    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-        db.execute("PRAGMA query_only=ON")
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32768)
-        db.set_progress_handler(lambda: 1, 200000)
-        db.execute("BEGIN")
-        tables = {r[0] for r in db.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('state','events','delivery_receipts')")}
-        if not {"state", "events"} <= tables:
-            raise ValueError("schema")
-        row = db.execute("SELECT findings_json FROM state WHERE id=1").fetchone()
-        if not row:
-            raise ValueError("no current state")
-        active = _codes(json.loads(row[0], object_pairs_hook=unique))
-        # persist() can leave SQLite byte-identical across successful quiet
-        # ticks. Bind its current set to the collector's atomic heartbeat.
-        heartbeat = directory / "findings.json"
-        observed = heartbeat.lstat()
-        findings = json.loads(read_fixed(heartbeat, 32768), object_pairs_hook=unique)
-        if (_codes(findings) != active or not os.path.samestat(observed, heartbeat.lstat())
-                or not os.path.samestat(meta, path.lstat())):
-            raise ValueError("inconsistent observation")
-        rows = db.execute("SELECT id,fingerprint,phase,created_at FROM events ORDER BY id DESC LIMIT ?",
-                          (LIMIT + 1,)).fetchall()
-        events, seen_acks = [], set()
-        for ident, fingerprint, phase, at in reversed(rows[:LIMIT]):
-            code = fingerprint.removeprefix("ops:")
-            created = timestamp(at)
-            if code not in TITLES or fingerprint != "ops:" + code or phase not in ("new", "resolved") or created > now:
-                raise ValueError("transition")
-            ack = None
-            if "delivery_receipts" in tables:
-                receipt = db.execute(
-                    "SELECT status,lease_token,lease_until,attempts,telegram_message_id,acknowledged_at "
-                    "FROM delivery_receipts WHERE event_id=?", (ident,)).fetchone()
-                if receipt:
-                    ack = _ack(receipt, created, now)
-                    if ack is not None:
-                        if receipt[4] in seen_acks:
-                            ack = None  # One Telegram message cannot acknowledge two transitions.
-                        seen_acks.add(receipt[4])
-            events.append(dict(id=_event_id(ident), code=code, phase=phase, at=iso(created), ack=ack))
-    return dict(observed_at=iso(datetime.fromtimestamp(observed.st_mtime, UTC)),
-                active=active, events=events, more=len(rows) > LIMIT and timestamp(rows[LIMIT][3]) >= now - timedelta(days=1))
-
-
-def collect_history(now):
-    result = {}
-    for key, reader in (("journal", lambda: journal(now)), ("reservations", lambda: reservations(AGENT)),
-                        ("ops", lambda: incidents(OPS, now))):
+def collect_history(now, *, ops=None):
+    result = {"ops": ops}
+    for key, reader in (("journal", lambda: journal(now)), ("reservations", lambda: reservations(AGENT))):
         try:
             result[key] = reader()
-        except INVALID + (sqlite3.Error, subprocess.TimeoutExpired):
+        except INVALID + (subprocess.TimeoutExpired,):
             result[key] = None
     return result
 

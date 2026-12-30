@@ -20,6 +20,7 @@ if _RELEASE_ROOT not in sys.path:
 
 from research_scout.report_view import read_owner_view
 from control_center.diagnostic_history import collect_history, history
+from control_center.diagnostic_handoff import read_handoff
 from control_center.diagnostics import enabled as diagnostics_enabled
 from control_center.diagnostic_release import collect_release
 from control_center.infrastructure import collect as collect_host_metrics
@@ -184,10 +185,12 @@ def main() -> None:
 
 def _diagnostic_snapshot(overview):
     try:
-        # Keep the private, reduced evidence off /api/overview. Only the
-        # existing collector sees the outbox and the service's JSON records.
+        # Keep reduced evidence off /api/overview. Ops Watch alone opens
+        # the private outbox and last-success marker.
         now = dt.datetime.now(dt.timezone.utc)
-        evidence = {"schema": "hermes-evidence-v1", **collect_history(now), "release": collect_release(now)}
+        ops, marker = read_handoff(now)
+        evidence = {"schema": "hermes-evidence-v1", **collect_history(now, ops=ops),
+                    "release": collect_release(now, marker=marker)}
         last = history(evidence, now)["h01"]["last_useful_cycle"]
         if last:
             overview["agent_runtime"]["last_useful_cycle"] = last

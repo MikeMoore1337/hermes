@@ -9,6 +9,7 @@ import unittest
 from control_center import diagnostic_history as diag
 from control_center.diagnostic_data import timestamp
 from ops_watch import incident_preview
+from ops_watch.diagnostic_evidence import incidents
 from scripts.h01_installed_parity_readonly import probe
 from tests.diagnostics_cases import NOW, stamp, ticks
 
@@ -97,11 +98,11 @@ class IncidentTests(unittest.TestCase):
                     telegram_message_id=987650 + expected, now=now)
 
     def test_quiet_stale_and_unavailable(self):
-        self.assertRaises(OSError, diag.incidents, self.root, NOW)
+        self.assertRaises(OSError, incidents, self.root, NOW)
         self.assertFalse(self.db.exists())
         for age, expected in ((901, None), (1, 0)):
             self.record(age)
-            row = diag.history({"ops": diag.incidents(self.root, NOW)}, NOW)["ops"]
+            row = diag.history({"ops": incidents(self.root, NOW)}, NOW)["ops"]
             self.assertEqual(row["active"], expected)
             self.assertEqual(row["complete"], expected == 0)
 
@@ -120,7 +121,7 @@ class IncidentTests(unittest.TestCase):
                                                   last_status=status)))
             self.state.chmod(0o600)
             before = self.db.read_bytes()
-            data = dict(journal=runs, ops=diag.incidents(self.root, NOW), reservations=diag.reservations(self.root))
+            data = dict(journal=runs, ops=incidents(self.root, NOW), reservations=diag.reservations(self.root))
             result = diag.history(data, NOW)
             self.assertEqual(result, diag.history(data, NOW))
             self.assertEqual(before, self.db.read_bytes())
@@ -138,9 +139,9 @@ class IncidentTests(unittest.TestCase):
         self.assertEqual(reference["reservation_summary"]["last_status_kind"], "PASS_RECORDED")
         self.assertEqual(reference["useful_incident_model_turn"], "NOT_VERIFIED")
         self.record(220)
-        self.assertEqual(diag.history({"ops": diag.incidents(self.root, NOW)}, NOW)["ops"]["active"], 0)
+        self.assertEqual(diag.history({"ops": incidents(self.root, NOW)}, NOW)["ops"]["active"], 0)
         self.record(100, second)
-        data["ops"] = diag.incidents(self.root, NOW)
+        data["ops"] = incidents(self.root, NOW)
         episodes = diag.history(data, NOW)["ops"]["episodes"]
         self.assertEqual([e["opening"] for e in episodes], [2, 1, 5])
         self.assertEqual(episodes[-1]["analysis"], "unknown")
@@ -155,7 +156,7 @@ class IncidentTests(unittest.TestCase):
                 db.execute("INSERT INTO events(fingerprint,phase,severity,title,action,created_at) "
                            "SELECT fingerprint,phase,severity,title,action,created_at FROM events WHERE id<=2")
         self.record(1)
-        self.assertFalse(diag.incidents(self.root, NOW)["more"])
+        self.assertFalse(incidents(self.root, NOW)["more"])
 
     def test_same_message_cannot_acknowledge_opening_and_recovery(self):
         import sqlite3
@@ -166,7 +167,7 @@ class IncidentTests(unittest.TestCase):
         self.ack(90, 2)
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE delivery_receipts SET telegram_message_id=987651 WHERE event_id=2")
-        event = diag.history({"ops": diag.incidents(self.root, NOW)}, NOW)["ops"]["episodes"][0]
+        event = diag.history({"ops": incidents(self.root, NOW)}, NOW)["ops"]["episodes"][0]
         self.assertIsNotNone(event["acknowledged_at"])
         self.assertIsNone(event["recovery_ack_at"])
 

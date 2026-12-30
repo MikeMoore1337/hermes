@@ -52,14 +52,16 @@ class ReleaseTests(unittest.TestCase):
         self.assertIsNone(diag.disk(self.root, NOW)["free_bytes"])
 
     def test_receipt_pair_and_restore_evidence_do_not_substitute_for_each_other(self):
-        marker, releases, ui, root, audit = (self.root / name for name in
-                                             ("marker", "releases", "ui", "pair", "audit"))
+        releases, ui, root, audit = (self.root / name for name in ("releases", "ui", "pair", "audit"))
+        marker = diag.Marker(SHA, NOW)
         def read():
             facts = diag.collect_release(NOW, marker=marker, releases=releases, ui=ui, root=root, audit=audit)
             return diag.release(facts, NOW)
 
         root.mkdir()
-        private(marker, SHA)
+        current = ui / ("main-" + SHA)
+        current.mkdir(parents=True)
+        (ui.parent / "current").symlink_to(current, target_is_directory=True)
         self.assertIsNone(read()["source_sha"])
         prior = ui / ("main-" + "d" * 40)
         backup = releases / (".backup-" + SHA[:12] + "-20261228T120000Z")
@@ -69,6 +71,7 @@ class ReleaseTests(unittest.TestCase):
             private(directory / ".deployment-receipt.txt",
                     f"SHA={sha}\nRESIDENT_ACTIVATED=no\nARCHIVE_SHA256={'e'*64}\n"
                     f"PREVIOUS_UI={prior}\nBACKUP={backup}\nGC_MODE=source\n")
+            (directory / ".deployment-receipt.txt").chmod(0o400)
         result = read()
         self.assertEqual((result["source_sha"], result["phase"], result["brc"], result["wss"]),
                          (SHA, "source_only", None, None))
