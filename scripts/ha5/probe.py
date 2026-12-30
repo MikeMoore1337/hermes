@@ -28,10 +28,12 @@ def run(neighbor):
 
                 # Only the disposable container holds the two cookie jars. Never serialize them.
                 report["resume"] = result.pop("resume")
+                posts_before_restart = model.posts
                 with gateway(env, report["gateways"]) as restarted:
                     check(instance != restarted, "gateway_restart")
                     result.update(clients.after_restart(restarted, model, password, report["resume"],
                                                         jars, result["logout"]))
+                    check(model.posts == posts_before_restart + result["webapp"]["posts"], "restart_posts")
                     report["parity"] = summary.compare(model, env, identity, password)
                 try:
                     httpx.get(clients.ORIGIN + summary.ROUTE, timeout=2, trust_env=False)

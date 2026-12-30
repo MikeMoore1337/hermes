@@ -180,9 +180,6 @@ def check_old_login(cookies):
 
 
 def individual_logout(browser, other, sid):
-    old, sibling = dict(browser.cookies.items()), dict(other.cookies.items())
-    check(any(k.startswith("hermes_session_rt") and v and sibling.get(k) and sibling[k] != v
-              for k, v in old.items()), "independent_logins")
     with connect(remote(browser), browser=True) as active, connect(remote(other), browser=True) as kept:
         history(active, sid, len(TURNS))
         history(kept, sid, len(TURNS))
@@ -191,16 +188,21 @@ def individual_logout(browser, other, sid):
         control_ticket = remote(other)
         saved = issue_ticket(browser)
         deadline = issued + saved["ttl_seconds"] - 1  # issuer rounds down to whole seconds
+        old, sibling = dict(browser.cookies.items()), dict(other.cookies.items())
+        check(any(k.startswith("hermes_session_rt") and v and sibling.get(k) and sibling[k] != v
+                  for k, v in old.items()), "independent_logins")
         started = time.monotonic()
         check(browser.post("/auth/logout", headers=PAGE).status_code == 302, "logout")
         observed = observe_logout(active, sid, started)
         status = try_saved_ticket(saved["ticket"], deadline)
+        ticket_ms = round((time.monotonic() - issued) * 1000)
         with connect(control_ticket, browser=True) as extra:
             history(extra, sid, len(TURNS))
         before_restart = check_old_login(old)
         check(other.get("/api/sessions").status_code == 200, "sibling")
         history(kept, sid, len(TURNS))
-    return dict(socket=observed, saved_ticket_status=status, sibling_ticket_accepted=True,
+    return dict(socket=observed, saved_ticket_status=status, saved_ticket_check_ms=ticket_ms,
+                saved_ticket_ttl_s=saved["ttl_seconds"], sibling_ticket_accepted=True,
                 sibling_http=True, sibling_same_socket=True, before_restart=before_restart), (old, sibling)
 
 
@@ -312,7 +314,7 @@ def after_restart(instance, model, password, sid, jars, logout):
                 pass
             else:
                 raise ValueError("socket_not_closed")
-        history(desktop, sid, 4)
+        history(desktop, sid, len(TURNS))
         protocol_posts = model.posts
 
         def web_reply(body):

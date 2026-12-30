@@ -3,7 +3,7 @@
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from scripts import ha5_lab
 from scripts.ha5 import clients
@@ -92,15 +92,40 @@ class WebappLogout(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "old_login"):
                 clients.check_old_login(cookies)
 
+    def test_sibling_must_still_read_on_the_original_socket(self):
+        a = Mock(cookies={"hermes_session_rt_lab": "first"})
+        b = Mock(cookies={"hermes_session_rt_lab": "second"})
+        a.post.return_value.status_code = 302
+        b.get.return_value.status_code = 200
+        active, kept, extra = MagicMock(), MagicMock(), MagicMock()
+        active.__enter__.return_value.recv.side_effect = Closed()
+        with (patch.object(clients, "connect", side_effect=[active, kept, extra]),
+              patch.object(clients, "issue_ticket", side_effect=[
+                  dict(ticket="one"), dict(ticket="two"), dict(ticket="control"),
+                  dict(ticket="unused", ttl_seconds=30)]),
+              patch.object(clients, "try_saved_ticket", return_value=403) as unused,
+              patch.object(clients, "check_old_login", return_value={}),
+              patch.object(clients, "history") as read):
+            report, _ = clients.individual_logout(a, b, "fixture")
+        a.post.assert_called_once_with("/auth/logout", headers=clients.PAGE)
+        b.get.assert_called_once_with("/api/sessions")
+        self.assertEqual(unused.call_args.args[0], "unused")
+        self.assertEqual(read.call_args_list, [
+            call(peer.__enter__.return_value, "fixture", len(clients.TURNS))
+            for peer in (active, kept, extra, kept)])
+        self.assertNotIn("hermes_session", json.dumps(report))
+
     def test_global_signout_cannot_mask_failed_individual_checks(self):
         denied = dict(sessions=401, new_ticket=403, refresh=401)
         logout = dict(socket=self.observe(Closed()), saved_ticket_status=403, sibling_ticket_accepted=True,
+                      saved_ticket_check_ms=100, saved_ticket_ttl_s=30,
                       sibling_http=True, sibling_same_socket=True, sibling_after_restart=True,
                       before_restart=denied, after_restart=denied)
         protocol = dict(global_signout_closed=True, open_socket_revoked=True, old_login_denied=True,
                         sibling_kept=True, relogin=True, logout=logout)
         self.assertTrue(ha5_lab.logout_passed(protocol))
         for change in (dict(socket=self.observe(TimeoutError())), dict(saved_ticket_status=101),
+                       dict(saved_ticket_check_ms=30000),
                        dict(sibling_ticket_accepted=False), dict(sibling_http=False),
                        dict(sibling_same_socket=False), dict(sibling_after_restart=False),
                        dict(before_restart=dict(denied, new_ticket=200)),

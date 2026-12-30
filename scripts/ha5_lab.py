@@ -84,6 +84,7 @@ def logout_passed(protocol):
     return (clients.socket_revoked(logout["socket"]) and protocol["open_socket_revoked"]
             and protocol["relogin"] and protocol["sibling_kept"] and protocol["old_login_denied"]
             and logout["saved_ticket_status"] in (401, 403) and logout["sibling_ticket_accepted"]
+            and 0 <= logout["saved_ticket_check_ms"] < (logout["saved_ticket_ttl_s"] - 1) * 1000
             and logout["sibling_http"] and logout["sibling_same_socket"] and logout["sibling_after_restart"]
             and all(row["sessions"] == row["refresh"] == 401 and row["new_ticket"] in (401, 403)
                     for row in (logout["before_restart"], logout["after_restart"])))
