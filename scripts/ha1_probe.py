@@ -110,10 +110,13 @@ def wait_ready(proc, env, seconds):
 
 
 @contextmanager
-def gateway(env, runs):
+def gateway(env, runs, *, owner_tty=None):
+    if owner_tty is not None:
+        check(owner_tty >= 3 and os.isatty(owner_tty), "owner_terminal")
     start = time.monotonic()
     with (Path(env["HERMES_HOME"]) / "lab.log").open("w") as log:
         proc = subprocess.Popen([sys.executable, "-m", "gateway.run"], env=env, cwd=ROOT,
+                                pass_fds=() if owner_tty is None else (owner_tty,),
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         try:
             instance = wait_ready(proc, env, 35)

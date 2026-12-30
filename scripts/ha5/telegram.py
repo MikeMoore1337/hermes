@@ -7,7 +7,11 @@ import unicodedata
 
 from scripts.ha2.budget import Denied
 from scripts.ha2.probe import HOME
+from .journal import owner_journal
 
+CODE_PREFIX = "ha5-"
+BOT_ID = "67890"
+BOT_NAME = "ha5_lab_bot"
 POLICY = HOME / "ha5-access.json"
 TRACE = HOME / "ha5-inbound"
 QUESTION = "Как работает стенд?"
@@ -20,6 +24,7 @@ class Grant:
     enabled: bool = True
     delivery: bool = True
     revision: str = ""
+    binding: str = ""
 
     def check(self, target, *, scheduled=False):
         if (self.enabled is not True or not isinstance(self.recipient, str)
@@ -42,13 +47,20 @@ def local_url(url):
 def private_text(raw, grant):
     """Check Telegram's original message before command, attachment or chat processing."""
     grant.check(OWNER.recipient)
+    direct_text(raw, grant)
+    if re.search(CODE_PREFIX + r"[a-zA-Z0-9_-]{32}|[0-9]{1,19}:[a-zA-Z0-9_-]{32,}", raw.text):
+        raise Denied("sensitive_message")
+
+
+def direct_text(raw, grant):
+    grant.check(str(raw.from_user.id))
     text = raw.text
     if (not isinstance(text, str) or not text.strip() or len(text.encode("utf-16-le")) > 2 * 4096
             or unicodedata.normalize("NFKC", text).lstrip().startswith(("/", "!"))
             or any(unicodedata.category(c) in ("Cc", "Cf") and c != "\n" for c in text)
             or any(e.type == "bot_command" for e in (getattr(raw, "entities", None) or ()))
             or raw.chat.type != "private" or str(raw.chat.id) != grant.recipient
-            or raw.from_user.is_bot or str(raw.from_user.id) != grant.recipient
+            or raw.from_user.is_bot is not False or type(raw.from_user.id) is not int or type(raw.chat.id) is not int
             or any(getattr(raw, k, None) is not None for k in (
                 "forward_origin", "forward_date", "forward_from", "sender_chat", "via_bot",
                 "reply_to_message", "external_reply", "business_connection_id", "message_thread_id",
@@ -69,13 +81,15 @@ def authorize(event, grant):
 
 def current():
     data = json.loads(POLICY.read_text())
-    if (not isinstance(data, dict) or set(data) != {"recipient", "enabled", "delivery", "revision"}
+    if (not isinstance(data, dict) or set(data) != {"recipient", "enabled", "delivery", "revision", "binding"}
             or not isinstance(data["revision"], str) or not re.fullmatch("[a-f0-9]{32}", data["revision"])
             or type(data["enabled"]) is not bool
             or type(data["delivery"]) is not bool):
         raise Denied("invalid_policy")
     if data["recipient"] != OWNER.recipient:
         raise Denied("telegram_denied")
+    if data["binding"] != owner_journal().binding(BOT_ID, OWNER.recipient):
+        raise Denied("unbound")
     return Grant(**data)
 
 

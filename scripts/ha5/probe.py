@@ -2,7 +2,7 @@
 
 import os
 
-from scripts.ha1_probe import check, gateway, sandbox
+from scripts.ha1_probe import check, sandbox
 from scripts.ha2.peer import account
 from scripts.ha4 import probe as ha4
 from . import clients, cron, pilot, summary, transport
@@ -15,11 +15,16 @@ def run(neighbor):
         password = clients.configure()
         if not neighbor:
             summary.install()
+        # The verified HA-1 sandbox has no host mounts. Only its synthetic run uses tmpfs.
+        os.environ["HA5_STATE_DIRECTORY"] = "/tmp/ha5-private"
         env = dict(os.environ, PYTHONPATH="/tmp/bundle", HA4_LAB_CLIENT=identity["client"])
         with transport.transport(env, install=not neighbor) as peer:
             if not neighbor:
+                report["binding"] = transport.pair(env, report["gateways"], peer, model)
+                # A separate synthetic owner decision. Pairing alone confers no dialogue or delivery rights.
+                transport.permit(transport.OWNER)
                 approval = pilot.prepare(env, model, peer)
-            with gateway(env, report["gateways"]) as instance:
+            with transport.private_gateway(env, report["gateways"], peer) as instance:
                 if not neighbor:
                     report["pilot"] = pilot.observe(approval, peer, model)
                     report["telegram"] = transport.inbound(peer, model)
@@ -35,7 +40,7 @@ def run(neighbor):
                 # Only the disposable container holds the two cookie jars. Never serialize them.
                 report["resume"] = result.pop("resume")
                 posts_before_restart = model.posts
-                with gateway(env, report["gateways"]) as restarted:
+                with transport.private_gateway(env, report["gateways"], peer) as restarted:
                     check(instance != restarted, "gateway_restart")
                     result.update(clients.after_restart(restarted, model, password, report["resume"],
                                                         jars, result["logout"]))
@@ -47,6 +52,10 @@ def run(neighbor):
                     # Explicit fresh synthetic grant for separate fault-injection jobs only.
                     transport.permit(transport.OWNER)
                     report["schedule"] = cron.exercise(model, peer)
+                    journal = transport.owner_journal()
+                    journal.revoke(approval.binding)
+                    cron.refused("unbound", journal.binding, transport.BOT_ID, transport.OWNER.recipient)
+                    report["binding"]["revoked"] = True
                 try:
                     httpx.get(clients.ORIGIN + summary.ROUTE, timeout=2, trust_env=False)
                 except httpx.ConnectError:

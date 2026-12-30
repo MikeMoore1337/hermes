@@ -5,17 +5,19 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import secrets
 import threading
 import time
 from urllib.parse import parse_qs
 
-from scripts.ha1_probe import check
+from scripts.ha1_probe import check, gateway
 from scripts.ha2.probe import HOME
 from .clients import wait_for
-from .telegram import OWNER, POLICY, TRACE, QUESTION, REPLY
+from .journal import owner_journal
+from .telegram import BOT_ID, BOT_NAME, OWNER, POLICY, TRACE, QUESTION, REPLY
 
-BOT = dict(id=67890, is_bot=True, first_name="Lab", username="ha5_lab_bot")
+BOT = dict(id=int(BOT_ID), is_bot=True, first_name="Lab", username=BOT_NAME)
 FOLLOW_UP = "А что я спрашивал в начале?"
 SECOND_REPLY = "Вы спрашивали о работе стенда"
 IN_FLIGHT = "Сколько всего вопросов я задал?"
@@ -23,7 +25,8 @@ IN_FLIGHT = "Сколько всего вопросов я задал?"
 
 def permit(grant):
     stage = POLICY.with_suffix(".new")
-    stage.write_text(json.dumps(asdict(replace(grant, revision=secrets.token_hex(16)))))
+    binding = owner_journal().binding(BOT_ID, OWNER.recipient)
+    stage.write_text(json.dumps(asdict(replace(grant, revision=secrets.token_hex(16), binding=binding))))
     stage.replace(POLICY)
 
 
@@ -70,7 +73,8 @@ class Handler(BaseHTTPRequestHandler):
             result = {"message_id": len(peer.messages), "date": int(time.time()), "from": BOT,
                       "chat": dict(id=int(fields["chat_id"]), type="private"), "text": fields["text"]}
         elif method == "getwebhookinfo":
-            result = {"url": "", "has_custom_certificate": False, "pending_update_count": 0}
+            result = {"url": "", "has_custom_certificate": False,
+                      "pending_update_count": sum(m["update_id"] >= peer.offset for m in peer.queue)}
         elif method not in ("deletewebhook", "setmycommands", "sendchataction", "setmessagereaction"):
             peer.unknown += 1
             self.send_error(404)
@@ -128,9 +132,9 @@ def transport(env, *, install=True):
         cfg["sessions"] = {"auto_prune": False}
         cfg["streaming"] = {"enabled": False}
         path.write_text(json.dumps(cfg))
-        env.update(HA5_PEER_SECRET=peer.token, HA5_PEER_URL=peer.url, TELEGRAM_ALLOWED_USERS=OWNER.recipient,
+        env.update(HA5_PEER_URL=peer.url, TELEGRAM_ALLOWED_USERS=OWNER.recipient,
                    HERMES_TELEGRAM_DISABLE_FALLBACK_IPS="true", HERMES_TELEGRAM_TEXT_BATCH_DELAY_SECONDS="0.05")
-        permit(OWNER)
+        owner_journal().directory.mkdir(mode=0o700)
         thread = threading.Thread(target=peer.serve_forever)
         thread.start()
         try:
@@ -141,6 +145,95 @@ def transport(env, *, install=True):
         check(not thread.is_alive(), "transport_shutdown")
         check(not peer.failed, "transport_handler")
         check(not peer.unknown, "transport_unknown_method")
+
+
+@contextmanager
+def private_gateway(env, runs, peer, *, bind=False):
+    """Drive the same private terminal a local operator uses. Test data never enters the child env."""
+    import pty
+    import select
+
+    master, terminal = pty.openpty()
+    child = dict(env, HA5_OWNER_TTY=str(terminal))
+    check(all(peer.token not in value for value in child.values()), "credential_in_environment")
+    if bind:
+        child["HA5_BIND"] = "1"
+    peer.awaiting, peer.confirm = threading.Event(), threading.Event()
+    stop, failed = threading.Event(), threading.Event()
+
+    def operator():
+        try:
+            pending = b""
+            while not stop.is_set():
+                if not select.select([master], [], [], .1)[0]:
+                    continue
+                pending += os.read(master, 2048)
+                while b"\n" in pending:
+                    raw, pending = pending.split(b"\n", 1)
+                    line = raw.decode().strip()
+                    if line.endswith(" AUTH"):
+                        answer = "AUTH"
+                    elif line.startswith("Токен бота"):
+                        answer = peer.token
+                    elif bind and line.endswith(" BIND"):
+                        answer = "BIND"
+                    elif bind and line.startswith("Одноразовый код"):
+                        peer.challenge = line.split()[-1]
+                        continue
+                    elif bind and line.endswith(" CONFIRM " + OWNER.recipient):
+                        peer.awaiting.set()
+                        check(peer.confirm.wait(10), "owner_timeout")
+                        answer = "CONFIRM " + OWNER.recipient
+                    else:
+                        raise ValueError("unexpected_terminal_output")
+                    os.write(master, (answer + "\n").encode())
+        except Exception:
+            failed.set()
+
+    worker = threading.Thread(target=operator)
+    worker.start()
+    try:
+        with gateway(child, runs, owner_tty=terminal) as instance:
+            yield instance
+        check(not failed.is_set(), "terminal_failure")
+        check(not peer.calls["deletewebhook"] and not peer.calls["setmycommands"], "bot_mutation")
+        # Include the Gateway log, all rotated logs, chat history and SQLite files.
+        for directory in (HOME, owner_journal().directory):
+            for path in directory.rglob("*"):
+                if path.is_file() and not path.is_symlink():
+                    content = path.read_bytes()
+                    check(peer.token.encode() not in content, "token_on_disk")
+                    if hasattr(peer, "challenge"):
+                        check(peer.challenge.encode() not in content, "code_on_disk")
+    finally:
+        stop.set()
+        peer.confirm.set()
+        worker.join(2)
+        os.close(master)
+        os.close(terminal)
+
+
+def pair(env, runs, peer, model):
+    with private_gateway(env, runs, peer, bind=True):
+        wait_for(lambda: getattr(peer, "challenge", None) and peer.calls["getupdates"])
+        for index, fields in enumerate((dict(text="/start"), dict(text="wrong"),
+                                        dict(text=peer.challenge, kind="group", chat=-100),
+                                        dict(text=peer.challenge, forwarded=True),
+                                        dict(text=peer.challenge, user=41002, chat=41002),
+                                        dict(text=peer.challenge, chat=41002)), 1):
+            peer.queue.append(update(index, **fields))
+        peer.queue.append(update(7, text=peer.challenge))
+        wait_for(peer.awaiting.is_set)
+        check(not owner_journal().path.exists() and not POLICY.exists(), "premature_binding")
+        peer.confirm.set()
+        wait_for(lambda: owner_journal().path.exists() and peer.offset > 7)
+        peer.queue.append(update(8, text=peer.challenge))
+        wait_for(lambda: peer.offset > 8)
+    owner_journal().binding(BOT_ID, OWNER.recipient)
+    check(not peer.targets and not model.posts and not POLICY.exists() and not TRACE.exists(), "binding_leak")
+    peer.queue.clear()  # All eight synthetic events were acknowledged by the sole native poller.
+    return dict(updates=8, confirmed=1, model_calls=0, replies=0, manual_confirmation=True,
+                webhook_changes=0, terminal_echo=False, credential_on_disk=False, credential_in_env=False)
 
 
 def decisions():
@@ -176,7 +269,7 @@ def inbound(peer, model):
     def answer(body):
         messages = body["messages"]
         last = messages[-1]["content"]
-        model_scope(body, peer.token, *digest.splitlines())
+        model_scope(body, peer.token, peer.challenge, *digest.splitlines())
         if IN_FLIGHT in last:
             # Revocation between admission and the native adapter's reply.
             permit(replace(OWNER, enabled=False))

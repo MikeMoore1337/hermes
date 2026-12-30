@@ -13,10 +13,8 @@ from scripts.ha1_probe import check
 from scripts.ha2.budget import Budget, Denied, MODEL, Snapshot
 from . import cron, delivery as d
 from .clients import wait_for
-from .telegram import HOME, OWNER, current, local_url
-
-# Keep the pilot receipt separate from destructive fault simulations. Both use the same HA-2 quota.
-RECEIPTS = HOME / "ha5-pilot.db"
+from .journal import owner_journal
+from .telegram import OWNER, current
 
 
 def validate_execution(execution, approval, job, now, access_revision):
@@ -45,7 +43,7 @@ def approved_prompt(message, occurrence):
     return False
 
 
-def register(ctx, ready):
+def register(ctx, ready, peer):
     """Both hooks must succeed for this exact native run. Model output never supplies an address."""
     from cron import jobs
 
@@ -54,8 +52,7 @@ def register(ctx, ready):
     config = json.loads(os.environ["HA5_PILOT"])
     approval = d.Approval(**config["approval"])
     grant = Snapshot(**config["grant"])
-    peer = {"url": local_url(os.environ["HA5_PEER_URL"]), "token": os.environ["HA5_PEER_SECRET"]}
-    ledger = Budget(RECEIPTS)
+    ledger = owner_journal()
     prepared = {}
 
     def guard(run):
@@ -113,12 +110,11 @@ def prepare(env, model, peer):
         job = jobs.create_job(d.PROMPT, planned.expression, name=d.NAME, timezone=d.ZONE, repeat=1,
                               deliver="local", model=MODEL, provider="workers-ai", enabled_toolsets=[],
                               catch_up=False, jitter_seconds=0)
-    approval = replace(planned, job=job["id"])
     access = current()
+    approval = replace(planned, job=job["id"], binding=access.binding)
     d.validate(job, approval, access)
     check(d.instant(job["next_run_at"]) == int(at.timestamp()), "pilot_slot")
-    RECEIPTS.touch(mode=0o600, exist_ok=False)
-    d.provision(Budget(RECEIPTS), approval)
+    d.provision(owner_journal(), approval)
     env["HA5_PILOT"] = json.dumps(dict(approval=asdict(approval), grant=asdict(model.grant),
                                         access_revision=access.revision))
     cron.respond_with_summary(model, peer)
@@ -137,7 +133,7 @@ def observe(approval, peer, model):
     check(model.posts == 1 and not model.error, "pilot_posts")
     check(peer.targets == [OWNER.recipient] and peer.messages == [
         cron.summary(datetime.fromisoformat(run["scheduled_instant"]))], "pilot_delivery")
-    cron.refused("duplicate_slot", d.check_slot, Budget(RECEIPTS), approval, approval.occurrence)
+    cron.refused("duplicate_slot", d.check_slot, owner_journal(), approval, approval.occurrence)
     model.source = "chat"
     return dict(source=run["source"], zone=d.ZONE, occurrence=approval.occurrence,
                 attempts=len(peer.targets), acknowledged=1, active_jobs=0)
@@ -147,7 +143,7 @@ def after_restart(approval):
     from cron import jobs
 
     check(not jobs.claim_job_for_fire(approval.job) and not jobs.get_due_jobs(), "pilot_replay")
-    cron.refused("duplicate_slot", d.check_slot, Budget(RECEIPTS), approval, approval.occurrence)
+    cron.refused("duplicate_slot", d.check_slot, owner_journal(), approval, approval.occurrence)
     tomorrow = datetime.fromisoformat(approval.occurrence) + timedelta(days=1)
-    cron.refused("unconfirmed_slot", d.check_slot, Budget(RECEIPTS), approval, tomorrow.isoformat())
+    cron.refused("unconfirmed_slot", d.check_slot, owner_journal(), approval, tomorrow.isoformat())
     check(jobs.remove_job(approval.job), "pilot_cleanup")

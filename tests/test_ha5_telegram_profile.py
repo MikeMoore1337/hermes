@@ -6,7 +6,7 @@ import unittest
 
 from scripts import ha1_candidate as pin
 from scripts.ha2 import schedule
-from scripts.ha5 import delivery, pilot, telegram
+from scripts.ha5 import delivery, journal, telegram
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "docs/operations/ha5-telegram"
 
@@ -67,7 +67,7 @@ class TelegramPreparation(unittest.TestCase):
         self.check_fields(plan["delivery"], {
             "enabled": False, "source": "ha4_inbox", "synthetic_only": True, "lines": 2,
             "approved_text": None, "occurrence": None, "max_attempts": 1,
-            "on_unknown": "pause_until_reconciled", "receipt_store": pilot.RECEIPTS.name}, "delivery")
+            "on_unknown": "pause_until_reconciled", "receipt_store": journal.RECEIPTS.name}, "delivery")
         self.check_fields(plan["cron"], {
             "name": delivery.NAME, "prompt": delivery.PROMPT, "schedule": None, "timezone": delivery.ZONE,
             "paused": True, "repeat": 1, "deliver": "local", "catch_up": False, "jitter_seconds": 0,

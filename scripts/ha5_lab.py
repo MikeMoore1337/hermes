@@ -12,7 +12,8 @@ from scripts import ha1_lab as lab
 from scripts.ha4_lab import ROOT, bundle
 from scripts.ha5 import clients
 
-MODULES = ("clients", "probe", "telegram", "transport", "channel", "pilot", "delivery", "cron", "api", "summary")
+MODULES = ("clients", "probe", "telegram", "transport", "channel", "pilot", "delivery", "cron", "api", "summary",
+           "owner", "journal")
 
 
 def playwright(archive):

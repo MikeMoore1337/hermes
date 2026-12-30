@@ -1,12 +1,13 @@
 """A lab plugin for the pinned Telegram adapter. No independent client or update consumer."""
 
+import asyncio
 from contextvars import ContextVar
 from dataclasses import replace
 import os
 from threading import Event
 
 from scripts.ha2.budget import Denied
-from . import telegram as tg
+from . import owner, telegram as tg
 
 
 # Scoped to the native task tree of a single inbound message. A recovered
@@ -15,7 +16,7 @@ reply_grant = ContextVar("ha5_reply_grant", default=None)
 
 
 def outbound(method, fields):
-    if method in {"getme", "getwebhookinfo", "deletewebhook", "setmycommands"}:
+    if method in {"getme", "getwebhookinfo"}:
         return
     if method not in {"sendmessage", "sendchataction"}:
         raise Denied("unexpected_method")
@@ -37,6 +38,9 @@ def register(ctx):
     from . import pilot
 
     connected = Event()
+    peer = {}
+    pairing = None
+    checked = Event()
 
     class Requests(BaseRequest):
         """Keep PTB's own transport. Recheck even a delayed write or internal retry."""
@@ -55,10 +59,30 @@ def register(ctx):
 
         async def do_request(self, url, method, request_data=None, **kwargs):
             operation = url.rsplit("/", 1)[-1].lower()
-            outbound(operation, request_data.parameters if request_data else {})
+            fields = request_data.parameters if request_data else {}
+            if operation == "deletewebhook":
+                # PTB requires this idempotent step at polling startup. Satisfy it locally
+                # only after observing an empty webhook. Never drop or mutate the queue.
+                if not checked.is_set() or fields.get("drop_pending_updates"):
+                    raise Denied("unexpected_webhook")
+                return 200, b'{"ok":true,"result":true}'
+            if operation == "getupdates":
+                if not checked.is_set() or fields.get("offset", 0) < 0:
+                    raise Denied("unchecked_poll")
+            else:
+                outbound(operation, fields)
             return await self.inner.do_request(url=url, method=method, request_data=request_data, **kwargs)
 
     async def screen(update, context):
+        if pairing is not None:
+            # Pairing-only Gateway. Even a successful code never reaches a command,
+            # history, reply, model or the ordinary dispatch hooks.
+            try:
+                recipient = await asyncio.to_thread(pairing.accept, update.message)
+                tg.owner_journal().bind(tg.BOT_ID, recipient)
+            except Exception:
+                pass
+            raise ApplicationHandlerStop
         try:
             tg.private_text(update.message, tg.current())
         except Exception:
@@ -70,6 +94,7 @@ def register(ctx):
     class PrivateTelegram(TelegramAdapter):
         async def connect(self, *, is_reconnect=False):
             connected.clear()
+            checked.clear()
             ok = await super().connect(is_reconnect=is_reconnect)
             if ok:
                 connected.set()
@@ -79,13 +104,26 @@ def register(ctx):
             connected.clear()
             await super().disconnect()
 
+        async def _start_polling_mode(self, *, is_reconnect):
+            owner.preflight(self._bot.bot, await self._bot.get_webhook_info(), tg.BOT_ID, tg.BOT_NAME)
+            if pairing is not None:
+                await asyncio.to_thread(pairing.begin)
+            else:
+                tg.owner_journal().binding(tg.BOT_ID, tg.OWNER.recipient)
+            checked.set()
+            await super()._start_polling_mode(is_reconnect=is_reconnect)
+
+        def _start_post_connect_housekeeping(self):
+            # Neither menu registration nor unsolicited startup notices are authorized.
+            pass
+
         def _register_handlers(self, app):
             app.add_handler(TypeHandler(Update, screen, block=True), group=-100)
             super()._register_handlers(app)
 
         async def _build_ptb_requests(self):
             request, polling = await super()._build_ptb_requests()
-            return Requests(request), polling
+            return Requests(request), Requests(polling)
 
         async def handle_message(self, event):
             # The runner can ignore a broken pre_gateway_dispatch hook. Require an
@@ -116,11 +154,22 @@ def register(ctx):
         # The default adapter never receives the peer credential, even if this plugin fails to load.
         if tg.local_url(config.extra.get("base_url")) != os.environ["HA5_PEER_URL"]:
             raise Denied("peer_changed")
-        return PrivateTelegram(replace(config, token=os.environ["HA5_PEER_SECRET"]))
+        nonlocal pairing
+        if config.token or os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("TELEGRAM_WEBHOOK_URL"):
+            raise Denied("ambient_credentials")
+        console = owner.Console(int(os.environ["HA5_OWNER_TTY"]))
+        if os.environ.get("HA5_BIND") == "1":
+            if "HA5_PILOT" in os.environ or tg.owner_journal().path.exists():
+                raise Denied("existing_binding")
+            pairing = owner.Pairing(console, tg.BOT_ID, expected=tg.OWNER.recipient)
+        else:
+            tg.owner_journal().binding(tg.BOT_ID, tg.OWNER.recipient)
+        peer.update(url=config.extra["base_url"], token=console.token(tg.BOT_ID))
+        return PrivateTelegram(replace(config, token=peer["token"]))
 
     tg.register(ctx)
-    pilot.register(ctx, connected.is_set)
+    pilot.register(ctx, connected.is_set, peer)
     ctx.register_platform(name="telegram", label="Telegram", adapter_factory=factory,
                           check_fn=telegram_deps_present,
-                          is_connected=lambda config: bool(os.environ.get("HA5_PEER_SECRET")),
+                          is_connected=lambda config: bool(os.environ.get("HA5_OWNER_TTY")),
                           env_overrides=gateway_env.ENV_OVERRIDES, **gateway_env.AUTHZ)

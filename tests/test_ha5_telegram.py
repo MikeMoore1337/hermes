@@ -259,17 +259,17 @@ class ScheduledDelivery(unittest.TestCase):
         now = d.instant(SLOT)
         config = dict(approval=asdict(approval), access_revision=OWNER.revision,
                       grant=asdict(Snapshot(now, 5, 10, 0, 1, True)))
-        env = dict(HA5_PILOT=json.dumps(config), HA5_PEER_URL="http://127.0.0.1:42", HA5_PEER_SECRET="fixture")
+        env = dict(HA5_PILOT=json.dumps(config))
         ready = Mock(return_value=True)
         modules = {"cron": Record(jobs=jobs), "cron.scheduler_prompt": Record(_CRON_HINT="hint\n\n")}
         at = datetime.fromisoformat(SLOT)
         prefix = f"hint\n\n[CURRENT RUN TIME: {at:%A, %Y-%m-%d %H:%M} MSK (UTC+03:00)]\n\n"
         prompt = prefix + d.PROMPT
         with patch.dict(os.environ, env), patch.dict(sys.modules, modules), \
-                patch.object(pilot, "RECEIPTS", ledger.path), patch.object(pilot.time, "time", return_value=now), \
+                patch.object(pilot, "owner_journal", return_value=ledger), patch.object(pilot.time, "time", return_value=now), \
                 patch.object(Budget, "preflight"), patch.object(cron, "summary", return_value="summary") as read, \
                 patch.object(pilot, "current", return_value=OWNER) as access, patch.object(cron, "send") as send:
-            pilot.register(ctx, ready)
+            pilot.register(ctx, ready, {"url": "http://127.0.0.1:42", "token": "fixture"})
             before, after = hooks["pre_llm_call"], hooks["post_llm_call"]
             after("missing", "summary")
             ready.return_value = False

@@ -19,6 +19,7 @@ class Approval:
     recipient: str
     # The Gateway pilot permits exactly one UTC minute. Fault fixtures use the daily schedule.
     occurrence: str | None = None
+    binding: str = ""
 
     @property
     def expression(self):
@@ -31,6 +32,8 @@ class Approval:
 
 def validate(job, approval, grant):
     grant.check(approval.recipient, scheduled=True)
+    if approval.binding and grant.binding != approval.binding:
+        raise Denied("unbound")
     if not isinstance(job, dict) or not isinstance(job.get("schedule"), dict):
         raise Denied("invalid_job")
     # v1.1.2 normalizes zero jitter to an absent key (cron/jobs_time.py).
@@ -60,16 +63,24 @@ def instant(occurrence):
 def provision(book, approval):
     # Explicit, one-time commissioning. A missing receipt table cannot reset itself on restart.
     with book.transaction() as db:
-        db.execute("CREATE TABLE destination(job TEXT PRIMARY KEY, recipient TEXT NOT NULL, occurrence TEXT)")
-        db.execute("INSERT INTO destination VALUES(?,?,?)", (approval.job, approval.recipient, approval.occurrence))
-        db.execute("CREATE TABLE deliveries(slot INTEGER PRIMARY KEY, status TEXT NOT NULL)")
+        db.execute("""CREATE TABLE destination(job TEXT PRIMARY KEY, recipient TEXT NOT NULL,
+                    occurrence TEXT, binding TEXT NOT NULL)""")
+        db.execute("INSERT INTO destination VALUES(?,?,?,?)", (
+            approval.job, approval.recipient, approval.occurrence, approval.binding))
+        db.execute("""CREATE TABLE deliveries(slot INTEGER PRIMARY KEY, status TEXT NOT NULL,
+                    message_id INTEGER, CHECK (
+                     (status IN ('delivery_unknown','confirmed') AND message_id IS NULL) OR
+                     (status='sent' AND message_id IS NOT NULL AND message_id > 0)))""")
 
 
 def admit(db, approval, slot):
     if db.execute("SELECT * FROM destination").fetchall() != [
-            (approval.job, approval.recipient, approval.occurrence)]:
+            (approval.job, approval.recipient, approval.occurrence, approval.binding)]:
         raise Denied("unconfirmed_destination")
-    if db.execute("SELECT 1 FROM deliveries WHERE status != 'sent'").fetchone():
+    if approval.binding and db.execute("SELECT recipient,revision,active FROM binding").fetchall() != [
+            (approval.recipient, approval.binding, 1)]:
+        raise Denied("unbound")
+    if db.execute("SELECT 1 FROM deliveries WHERE status NOT IN ('sent','confirmed')").fetchone():
         raise Denied(UNKNOWN)
     if approval.occurrence is not None and slot != instant(approval.occurrence):
         raise Denied("unconfirmed_slot")
@@ -88,7 +99,7 @@ def deliver(book, approval, occurrence, recheck, send):
     with book.transaction() as db:
         admit(db, approval, slot)
         recheck()
-        db.execute("INSERT INTO deliveries VALUES(?,?)", (slot, UNKNOWN))
+        db.execute("INSERT INTO deliveries(slot,status) VALUES(?,?)", (slot, UNKNOWN))
     # Do not keep a shared quota database transaction open over I/O.
     recheck()
     receipt = send(approval.recipient)
@@ -96,8 +107,8 @@ def deliver(book, approval, occurrence, recheck, send):
             or receipt.message_id <= 0):
         raise Denied(UNKNOWN)
     with book.transaction() as db:
-        changed = db.execute("UPDATE deliveries SET status='sent' WHERE slot=? AND status=?",
-                             (slot, UNKNOWN))
+        changed = db.execute("UPDATE deliveries SET status='sent',message_id=? WHERE slot=? AND status=?",
+                             (receipt.message_id, slot, UNKNOWN))
         if changed.rowcount != 1:
             raise Denied(UNKNOWN)
 
@@ -107,6 +118,6 @@ def reconcile(book, occurrence, *, verified, owner_confirmed):
     if owner_confirmed is not True or verified is not True:
         raise Denied(UNKNOWN)
     with book.transaction() as db:
-        if db.execute("UPDATE deliveries SET status='sent' WHERE slot=? AND status=?",
+        if db.execute("UPDATE deliveries SET status='confirmed' WHERE slot=? AND status=?",
                       (instant(occurrence), UNKNOWN)).rowcount != 1:
             raise Denied("no_pending_slot")
