@@ -714,6 +714,8 @@ def main():
 
     server = ThreadingHTTPServer(
         ("127.0.0.1", args.port), make_handler(auth_config=config))
+    from control_center.diagnostic_socket import start_if_enabled
+    start_if_enabled(config)
     server.serve_forever(poll_interval=0.5)
 
 

@@ -1,4 +1,4 @@
-"""Dormant owner-only MCP tool. No listener, registration or transport.
+"""Owner-only MCP tool independent of the optional local transport.
 
 The host binds a verified session and its current owner lookup outside JSON-RPC.
 The existing OAuth transport remains responsible for token, audience, session,

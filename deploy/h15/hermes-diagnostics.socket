@@ -1,0 +1,15 @@
+# Inactive candidate only. Bind-mount the socket inode into the paired relay,
+# never its root-only parent or the Control Center data directory.
+[Unit]
+Description=Hermes owner diagnostics for the paired relay
+
+[Socket]
+ListenStream=/run/hermes-cc-diagnostics/owner.sock
+Service=hermes-control-center.service
+FileDescriptorName=hermes-diagnostics
+SocketUser=hermes-brc-relay
+SocketMode=0600
+DirectoryMode=0700
+Accept=no
+Backlog=8
+RemoveOnStop=yes

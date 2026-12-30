@@ -107,6 +107,13 @@ on:
       - deploy/h15/hermes-brc-observer.template.ts
       - scripts/h15_brc_observer_gateway.py
       - scripts/h15_brc_observer_contract.mjs
+      - scripts/h15_brc_diagnostics_gateway.py
+      - scripts/h15_brc_diagnostics_contract.mjs
+      - deploy/h15/hermes-diagnostics.template.ts
+      - deploy/h15/hermes-diagnostics.socket
+      - control_center/diagnostic_socket.py
+      - control_center/diagnostic_mcp.py
+      - tests/test_diagnostic_socket.py
       - tests/test_h15_brc_observer_gateway.py
       - tests/test_h15_brc_native_read_gateway.py
       - tests/test_h15_native_windows_relay_contract.py
@@ -216,6 +223,13 @@ on:
       - deploy/h15/hermes-brc-observer.template.ts
       - scripts/h15_brc_observer_gateway.py
       - scripts/h15_brc_observer_contract.mjs
+      - scripts/h15_brc_diagnostics_gateway.py
+      - scripts/h15_brc_diagnostics_contract.mjs
+      - deploy/h15/hermes-diagnostics.template.ts
+      - deploy/h15/hermes-diagnostics.socket
+      - control_center/diagnostic_socket.py
+      - control_center/diagnostic_mcp.py
+      - tests/test_diagnostic_socket.py
       - tests/test_h15_brc_observer_gateway.py
       - tests/test_h15_brc_native_read_gateway.py
       - tests/test_h15_native_windows_relay_contract.py
@@ -544,6 +558,13 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/brc-upstream" rev-parse HEAD)" = cbe511702dd0147650353c29ac6ab1decd8afda1
           echo "H455_OBSERVER_PATCH=SOURCE_ONLY" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Add optional owner diagnostics to the isolated relay source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v tests.test_diagnostic_socket tests.test_diagnostic_mcp
+          python3 -m scripts.h15_brc_diagnostics_gateway --source-dir "$RUNNER_TEMP/brc-upstream"
+
       - name: Fix stale/foreign WebSocket result replay at source-pinned relay DeviceHub
         shell: bash
         run: |
@@ -605,6 +626,7 @@ jobs:
           console.log('H454_COMPILED_NATIVE_TOOLSET_3=PASS');
           JS
           node "$GITHUB_WORKSPACE/scripts/h15_brc_observer_contract.mjs" "$RUNNER_TEMP/brc-upstream/packages/relay/dist/hermes-brc-observer.js"
+          node "$GITHUB_WORKSPACE/scripts/h15_brc_diagnostics_contract.mjs" "$RUNNER_TEMP/brc-upstream/packages/relay/dist"
           node "$GITHUB_WORKSPACE/tests/h1063_pinned_range_edit_e2e.mjs" \
             "$RUNNER_TEMP/brc-upstream/packages/agent/dist"
           node "$GITHUB_WORKSPACE/scripts/h1063_relay_store_compatibility.mjs" \
@@ -1391,6 +1413,7 @@ jobs:
           # Include every generated, untracked owner extension in this replayable patch.
           git -C "$candidate" add -N \
             packages/relay/src/hermes-brc-observer.ts \
+            packages/relay/src/hermes-diagnostics.ts \
             packages/relay/src/mcp/hermes-policy.ts \
             packages/relay/src/mcp/hermes-tool-catalog.ts \
             packages/relay/src/mcp/hermes-workspaces.ts \
@@ -1412,14 +1435,17 @@ jobs:
           packages/agent/src/core/utils/files/excel.ts
           packages/agent/src/dispatcher.ts
           packages/relay/src/app.ts
+          packages/relay/src/auth/provider.ts
           packages/relay/src/device-hub.ts
           packages/relay/src/hermes-brc-observer.ts
+          packages/relay/src/hermes-diagnostics.ts
           packages/relay/src/mcp/hermes-native-read.ts
           packages/relay/src/mcp/hermes-policy.ts
           packages/relay/src/mcp/hermes-tool-catalog.ts
           packages/relay/src/mcp/hermes-workspaces.ts
           packages/relay/src/mcp/invoke.ts
           packages/relay/src/mcp/server.ts
+          packages/relay/src/pages/html.ts
           packages/relay/src/store/sqlite.ts
           pnpm-lock.yaml
           pnpm-workspace.yaml
@@ -1438,6 +1464,7 @@ jobs:
           git -C "$replay" apply "$bundle/hermes-brc.patch"
           git -C "$replay" add -N \
             packages/relay/src/hermes-brc-observer.ts \
+            packages/relay/src/hermes-diagnostics.ts \
             packages/relay/src/mcp/hermes-policy.ts \
             packages/relay/src/mcp/hermes-tool-catalog.ts \
             packages/relay/src/mcp/hermes-workspaces.ts \
