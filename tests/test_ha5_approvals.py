@@ -54,6 +54,9 @@ class Permissions(unittest.TestCase):
                 self.assertFalse(disk_mount())
             mounts.return_value = disk
             self.assertTrue(disk_mount())
+            for path in (b"/var/tmp/ha5-telegram-1156", b"/var/tmp/ha5-telegram-1156/ha5-pilot.db"):
+                mounts.return_value = disk + b"23 22 0:94 / " + path + b" rw - tmpfs tmpfs rw\n"
+                self.assertFalse(disk_mount())
 
     def test_utc_rollover_after_send_consumes_binding_even_before_cron_startup(self):
         self.book.bind(BOT, CHAT)

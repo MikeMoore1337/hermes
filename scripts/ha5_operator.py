@@ -30,7 +30,11 @@ def disk_mount():
     filesystems = []
     for row in Path("/proc/self/mountinfo").read_bytes().splitlines():
         mount, details = row.split(b" - ", 1)
-        if mount.split()[4] == b"/var/tmp":
+        path = mount.split()[4]
+        if path.startswith(b"/var/tmp/"):
+            # A child mount could shadow the journal, its directory or a SQLite sidecar.
+            return False
+        if path == b"/var/tmp":
             filesystems.append(details.split()[0])
     return len(filesystems) == 1 and filesystems[0] in {b"ext4", b"xfs", b"btrfs"}
 
