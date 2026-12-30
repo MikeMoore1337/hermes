@@ -131,7 +131,7 @@ def register(ctx):
 
         async def _build_ptb_requests(self):
             args = (peer["url"], peer["token"], peer["certificate"])
-            request = secure.fixture_requests(*args, secure.FIXTURE - {"getUpdates"})
+            request = secure.fixture_requests(*args, secure.FIXTURE - {"getUpdates"}, guard=outbound)
             polling = secure.fixture_requests(*args, {"getUpdates"})
             # v1.1.2 marks the Gateway ready only on observed, successful getUpdates.
             return Requests(request), Requests(self._instrument_polling_request(polling))

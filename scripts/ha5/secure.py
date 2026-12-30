@@ -4,6 +4,7 @@ import asyncio
 import http.client
 import json
 import ssl
+from threading import Event
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -13,7 +14,8 @@ from . import owner, telegram as tg
 HOST = "api.telegram.org"
 OFFICIAL = f"https://{HOST}"
 CHECKS = frozenset({"getMe", "getWebhookInfo"})
-FIXTURE = CHECKS | {"getUpdates", "sendMessage", "sendChatAction"}
+SEND = frozenset({"sendMessage", "sendChatAction"})
+FIXTURE = CHECKS | SEND | {"getUpdates"}
 LIMIT = 512 * 1024
 
 
@@ -53,30 +55,45 @@ class Transport:
                                   else ("127.0.0.1", int(origin.rsplit(":", 1)[1])))
         self._token = token
 
-    def post(self, operation, body=b""):
+    def post(self, operation, body=b"", *, before_send=None):
         if (operation not in (CHECKS if self._official else FIXTURE)
                 or self._official and body or not isinstance(body, bytes) or len(body) > LIMIT):
             raise Denied("unexpected_method")
+        if operation in SEND and not callable(before_send):
+            raise Denied("missing_guard")
         # No URL, exception chain, server error text or response data on failures.
         try:
-            return self._post(operation, body)
+            return self._post(operation, body, before_send)
         except Exception:
             pass
         raise Denied("https_failed")
 
-    def _post(self, operation, body):
+    def _post(self, operation, body, before_send):
         connection = http.client.HTTPSConnection(
             self._host, self._port, timeout=40 if operation == "getUpdates" else 10,
             context=self._context)
         connection.set_debuglevel(0)
         try:
+            if operation in SEND:
+                # The worker may have waited in the executor and during the handshake.
+                connection.connect()
+                before_send()
             connection.request("POST", f"/bot{self._token}/{operation}", body, {
                 "Content-Type": "application/x-www-form-urlencoded", "Connection": "close"})
             with connection.getresponse() as response:
                 if response.status != 200 or response.headers.get_content_type() != "application/json":
                     raise Denied("invalid_response")
+                # A bounded read alone can return valid JSON from a truncated response.
+                lengths = response.headers.get_all("Content-Length", [])
+                transfers = response.headers.get_all("Transfer-Encoding", [])
+                if response.chunked:
+                    if lengths or len(transfers) != 1 or transfers[0].lower() != "chunked":
+                        raise Denied("invalid_response")
+                elif transfers or len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+                    raise Denied("invalid_response")
                 raw = response.read(LIMIT + 1)
-                if len(raw) > LIMIT or self._token.encode() in raw:
+                if (len(raw) > LIMIT or (lengths and len(raw) != int(lengths[0]))
+                        or self._token.encode() in raw):
                     raise Denied("invalid_response")
                 data = json.loads(raw, object_pairs_hook=unique_fields)
                 if data.get("ok") is not True or "result" not in data:
@@ -98,12 +115,14 @@ def check_bot(transport, bot, username):
     owner.verify_queue(result("getWebhookInfo"))
 
 
-def fixture_requests(origin, token, certificate, methods):
+def fixture_requests(origin, token, certificate, methods, *, guard=None):
     """PTB handles Bot API serialization and responses. Restrict its final HTTP hop."""
     from telegram.error import NetworkError
     from telegram.request import BaseRequest
 
     tg.local_url(origin)
+    if SEND.intersection(methods) and not callable(guard):
+        raise Denied("missing_guard")
     wire = Transport(origin, token, certificate=certificate)
     prefix = f"{origin}/bot{token}/"
 
@@ -123,9 +142,22 @@ def fixture_requests(origin, token, certificate, methods):
             if (method != "POST" or operation not in methods or url != prefix + operation
                     or request_data and request_data.contains_files):
                 raise Denied("unexpected_request")
-            fields = request_data.json_parameters if request_data else {}
+            fields = dict(request_data.json_parameters) if request_data else {}
+            body = urlencode(fields).encode()
             try:
-                return 200, await asyncio.to_thread(wire.post, operation, urlencode(fields).encode())
+                if operation not in SEND:
+                    return 200, await asyncio.to_thread(wire.post, operation, body)
+                cancelled = Event()
+
+                def recheck():
+                    guard(operation.lower(), fields)
+                    if cancelled.is_set():
+                        raise Denied("cancelled")
+
+                try:
+                    return 200, await asyncio.to_thread(wire.post, operation, body, before_send=recheck)
+                finally:
+                    cancelled.set()
             except Denied:
                 raise NetworkError("https_failed") from None
 

@@ -1,6 +1,9 @@
 """Local TLS peer and controlling-terminal tests. The external socket is always replaced."""
 
+import asyncio
 from contextlib import contextmanager
+from dataclasses import replace
+from email.message import Message
 import errno
 import json
 import os
@@ -13,22 +16,25 @@ import ssl
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 from scripts import ha5_auth
 from scripts.ha2.budget import Denied
-from scripts.ha5 import owner, secure, telegram as tg, transport
+from scripts.ha5 import channel, owner, secure, telegram as tg, transport
 
 COMMAND = [sys.executable, "-IBS", str(Path(ha5_auth.__file__).resolve()), "--demo"]
 ENV = {"LANG": "C.UTF-8", "HOME": "/nonexistent", "PATH": "/usr/bin:/bin"}
 
 
 def response(result, status=200):
-    reply = MagicMock(status=status)
+    reply = MagicMock(status=status, chunked=False)
     reply.__enter__.return_value = reply
-    reply.headers.get_content_type.return_value = "application/json"
+    reply.headers = Message()
+    reply.headers["Content-Type"] = "application/json"
     reply.read.return_value = json.dumps(dict(ok=True, result=result)).encode()
+    reply.headers["Content-Length"] = str(len(reply.read.return_value))
     return reply
 
 
@@ -102,6 +108,7 @@ class Https(unittest.TestCase):
         large.read.return_value = b" " * (secure.LIMIT + 1)
         ambiguous = response({})
         ambiguous.read.return_value = b'{"ok":false,"ok":true,"result":{}}'
+        ambiguous.headers.replace_header("Content-Length", str(len(ambiguous.read.return_value)))
         for reply in (response({}, 302), response({}, 401), response(self.secret), large, ambiguous,
                       ssl.SSLError(self.secret), TimeoutError(self.secret)):
             with self.stub(reply) as connection:
@@ -112,6 +119,57 @@ class Https(unittest.TestCase):
                 self.assertEqual(connection.call_count, 1)
                 connection.return_value.close.assert_called_once()
         large.read.assert_called_once_with(secure.LIMIT + 1)
+
+    def test_valid_json_in_an_incomplete_or_ambiguous_receipt_is_not_success(self):
+        short = response({"message_id": 1})
+        short.headers.replace_header("Content-Length", str(len(short.read.return_value) + 1))
+        ambiguous = response({"message_id": 1})
+        ambiguous.headers["Transfer-Encoding"] = "chunked"
+        for reply in (short, ambiguous):
+            with self.stub(reply), patch.object(secure, "context"):
+                wire = secure.Transport("https://127.0.0.1:42", tg.BOT_ID + ":" + secrets.token_urlsafe(27))
+                with self.assertRaisesRegex(Denied, "missing_guard"):
+                    wire.post("sendMessage")
+                with self.assertRaisesRegex(Denied, "https_failed"):
+                    wire.post("sendMessage", before_send=lambda: None)
+
+    def test_revocation_during_tls_handshake_prevents_the_post_in_the_worker(self):
+        modules = {"telegram.error": SimpleNamespace(NetworkError=ConnectionError),
+                   "telegram.request": SimpleNamespace(BaseRequest=object)}
+        fields = {"chat_id": tg.OWNER.recipient, "text": "synthetic"}
+        data = SimpleNamespace(contains_files=False, json_parameters=fields, parameters=fields)
+        connect = secure.http.client.HTTPSConnection.connect
+        access = tg.OWNER
+
+        def revoke(connection):
+            nonlocal access
+            connect(connection)
+            access = replace(tg.OWNER, revision="changed")
+
+        with transport.bot_peer() as peer, patch.dict(sys.modules, modules), \
+                patch.object(tg, "current", side_effect=lambda: access):
+            request = secure.fixture_requests(peer.url, peer.token, peer.certificate, {"sendMessage"},
+                                              guard=channel.outbound)
+            url = f"{peer.url}/bot{peer.token}/sendMessage"
+            turn = channel.reply_grant.set(tg.OWNER)
+            try:
+                channel.outbound("sendmessage", fields)
+                with patch.object(secure.http.client.HTTPSConnection, "connect", revoke), \
+                        self.assertRaisesRegex(ConnectionError, "https_failed"):
+                    asyncio.run(request.do_request(url, "POST", data))
+                self.assertNotEqual(access, tg.OWNER)
+                self.assertFalse(peer.calls)
+            finally:
+                channel.reply_grant.reset(turn)
+
+    def test_only_a_disconnect_before_the_request_line_can_be_ignored(self):
+        with patch("http.server.BaseHTTPRequestHandler.handle_one_request", side_effect=BrokenPipeError):
+            request = object.__new__(transport.Handler)
+            request.handle_one_request()
+            self.assertTrue(request.close_connection)
+            request.raw_requestline = b"POST / HTTP/1.1\r\n"
+            with self.assertRaises(BrokenPipeError):
+                request.handle_one_request()
 
     def test_bad_identity_stops_before_queue_and_occupied_bot_is_denied(self):
         for me, state, count in (({}, self.empty, 1), (self.me | {"id": True}, self.empty, 1),

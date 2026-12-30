@@ -35,11 +35,17 @@ async def send(peer, target, text, recheck):
 
     local_url(peer["url"])
     check(0 < len(text.encode("utf-16-le")) <= 2 * 4096, "outbound_size")
+
+    def guard(method, fields):
+        if method != "sendmessage" or str(fields["chat_id"]) != target or fields["text"] != text:
+            raise Denied("unexpected_message")
+        recheck()
+
     # The upstream convenience builder can fall back to PTB defaults on an error.
     # Inject both requests explicitly so no default client can contact another host.
     args = (peer["url"], peer["token"], peer["certificate"])
     async with Bot(token=peer["token"], **bot_api_urls({"base_url": peer["url"]}),
-                   request=secure.fixture_requests(*args, {"getMe", "sendMessage"}),
+                   request=secure.fixture_requests(*args, {"getMe", "sendMessage"}, guard=guard),
                    get_updates_request=secure.fixture_requests(*args, set())) as bot:
         recheck()
         return await _send_telegram_message_with_retry(

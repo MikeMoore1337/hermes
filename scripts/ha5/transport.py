@@ -55,6 +55,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError):
+            # A revoked grant can close TLS before the first HTTP request line.
+            if hasattr(self, "raw_requestline"):
+                raise
+            self.close_connection = True
+
     def do_POST(self):
         peer = self.server
         size = int(self.headers.get("Content-Length", 0))
