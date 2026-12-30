@@ -54,7 +54,8 @@ class Handler(BaseHTTPRequestHandler):
             offset = int(fields.get("offset", 0))
             peer.offset = max(peer.offset, offset)
             time.sleep(.08)
-            result = [m for m in peer.queue if m["update_id"] >= offset]
+            # A fresh poller after the WebSocket test's restart cannot undo an acknowledgement.
+            result = [m for m in peer.queue if m["update_id"] >= peer.offset]
         elif method == "sendmessage":
             peer.targets.append(fields["chat_id"])
             if peer.mode == "disconnect":

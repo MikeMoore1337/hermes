@@ -21,6 +21,7 @@ def run(neighbor):
             with gateway(env, report["gateways"]) as instance:
                 if not neighbor:
                     report["telegram"] = transport.inbound(peer, model)
+                    initial_decisions = transport.TRACE.read_bytes()
                 result, jars = clients.exercise(env, instance, model, password, neighbor)
             report["protocol"] = result
             if not neighbor:
@@ -41,6 +42,7 @@ def run(neighbor):
                     report["offline"] = "unavailable"
                 else:
                     raise ValueError("listener_after_shutdown")
+                check(transport.TRACE.read_bytes() == initial_decisions, "telegram_replayed_on_restart")
                 check(peer.messages == [transport.REPLY], "unexpected_background_message")
                 report["schedule"] = cron.exercise(model, peer)
         budget = model.budget.report()

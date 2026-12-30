@@ -25,8 +25,9 @@ TRANSPORT = SimpleNamespace(ConnectionClosed=Closed, InvalidStatus=Rejected)
 
 @patch.dict("sys.modules", {"websockets.exceptions": TRANSPORT})
 class WebappLogout(unittest.TestCase):
-    def observe(self, *events):
+    def observe(self, *events, send_error=None):
         ws = Mock()
+        ws.send.side_effect = send_error
         ws.recv.side_effect = events
         with patch.object(clients.secrets, "token_hex", return_value="probe"), \
                 patch.object(clients.time, "monotonic", return_value=10.125):
@@ -50,6 +51,14 @@ class WebappLogout(unittest.TestCase):
         self.assertEqual(result["reply"], "error")
         self.assertFalse(clients.socket_revoked(result))
         self.assertTrue(clients.socket_revoked(self.observe(error, Closed())))
+
+    def test_close_during_send_still_drains_frames_before_accepting_revocation(self):
+        queued = json.dumps({"params": {"message": clients.TURNS[0]}})
+        result = self.observe(queued, Closed(), send_error=Closed())
+        self.assertEqual(result["reply"], "history")
+        self.assertFalse(clients.socket_revoked(result))
+        self.assertFalse(clients.socket_revoked(self.observe(TimeoutError(), send_error=Closed())))
+        self.assertTrue(clients.socket_revoked(self.observe(Closed(), send_error=Closed())))
 
     def test_later_close_cannot_erase_a_success_or_leaked_history(self):
         for reply, kind in (({"result": {}}, "result"), ({"result": clients.TURNS}, "history"),

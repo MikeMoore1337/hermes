@@ -1,8 +1,11 @@
 """No platform SDK, account, clock service or network required."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
+from io import BytesIO
+import json
 import sys
 from pathlib import Path
 import tempfile
@@ -13,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from scripts.ha2.budget import Budget, Denied, MODEL
 from scripts.ha5 import cron, delivery as d, telegram as tg
-from scripts.ha5.transport import OWNER
+from scripts.ha5.transport import Handler, OWNER
 
 SLOT = "2030-01-01T09:00:00+03:00"
 NEXT = "2030-01-02T09:00:00+03:00"
@@ -28,6 +31,21 @@ def direct():
 
 
 class TelegramAccess(unittest.TestCase):
+    def test_gateway_restart_does_not_redeliver_acknowledged_updates(self):
+        peer = Record(token="fixture", calls=Counter(), offset=0, queue=[{"update_id": 100}])
+
+        def poll(body):
+            request = Mock(server=peer, path="/botfixture/getUpdates", headers={"Content-Length": len(body)},
+                           rfile=BytesIO(body), wfile=BytesIO())
+            Handler.do_POST(request)
+            return json.loads(request.wfile.getvalue())["result"]
+
+        with patch("scripts.ha5.transport.time.sleep"):
+            self.assertEqual(poll(b""), [{"update_id": 100}])
+            self.assertEqual(poll(b"offset=101"), [])
+            peer.queue.append({"update_id": 101})
+            self.assertEqual(poll(b""), [{"update_id": 101}])
+
     def test_only_a_direct_message_from_the_current_owner_enters(self):
         tg.authorize(direct(), OWNER)
         for obj, field, value in (

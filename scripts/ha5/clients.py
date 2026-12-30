@@ -122,6 +122,11 @@ def observe_logout(ws, sid, started):
     evidence = dict(close_code=None, close_ms=None, server_first=False, reply="none")
     try:
         key = send_request(ws, "session.resume", session_id=sid)
+    except ConnectionClosed:
+        # A close seen by send() can still have unread frames ahead of it.
+        # Only recv() can confirm that no queued history was delivered first.
+        key = None
+    try:
         while (remaining := started + CLOSE_WINDOW - time.monotonic()) > 0:
             frame = json.loads(ws.recv(timeout=remaining))
             payload = json.dumps(frame)
@@ -129,7 +134,7 @@ def observe_logout(ws, sid, started):
                 evidence["reply"] = "history"
             elif "result" in frame and evidence["reply"] != "history":
                 evidence["reply"] = "result"
-            elif frame.get("id") == key and evidence["reply"] == "none":
+            elif key is not None and frame.get("id") == key and evidence["reply"] == "none":
                 evidence["reply"] = "error" if "error" in frame else "unknown"
     except TimeoutError:
         pass
