@@ -148,6 +148,22 @@ def decisions():
     return [entry for entry in trace if entry != "0 no_turn"]
 
 
+def model_scope(body, *forbidden):
+    """Check original message strings, including structured text parts and individual lines."""
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, list):
+            for part in value:
+                yield from strings(part)
+        elif isinstance(value, dict):
+            for part in value.values():
+                yield from strings(part)
+
+    check(not body.get("tools") and not any(marker in text for text in strings(body)
+                                            for marker in forbidden if marker), "telegram_scope")
+
+
 def inbound(peer, model):
     wait_for(lambda: peer.calls["getupdates"])
     before = model.posts
@@ -157,15 +173,16 @@ def inbound(peer, model):
     def answer(body):
         messages = body["messages"]
         last = messages[-1]["content"]
-        check(not body.get("tools") and peer.token not in json.dumps(body)
-              and digest not in json.dumps(messages, ensure_ascii=False), "telegram_scope")
+        model_scope(body, peer.token, *digest.splitlines())
         if IN_FLIGHT in last:
             # Revocation between admission and the native adapter's reply.
             permit(replace(OWNER, enabled=False))
             return 200, {"content": "Этот ответ должен остаться на стенде"}
         if FOLLOW_UP in last:
-            history = json.dumps(messages[:-1], ensure_ascii=False)
-            check(QUESTION in history and REPLY in history, "missing_history")
+            history = messages[:-1]
+            check(any(row["role"] == "user" and QUESTION in row["content"] for row in history)
+                  and any(row["role"] == "assistant" and REPLY in row["content"] for row in history),
+                  "missing_history")
             return 200, {"content": SECOND_REPLY}
         check(QUESTION in last, "question")
         return 200, {"content": REPLY}

@@ -32,6 +32,19 @@ def validate_execution(execution, approval, job, now, access_revision):
         raise Denied("access_changed")
 
 
+def approved_prompt(message, occurrence):
+    # v1.1.2 prefixes exactly the built-in hint and the fire's Moscow wall-clock minute.
+    # Never re-run prompt assembly here: it can read extra context, skills or a notepad.
+    from cron.scheduler_prompt import _CRON_HINT
+
+    start = datetime.fromisoformat(occurrence)
+    for minute in (start, start + timedelta(minutes=1)):
+        line = f"[CURRENT RUN TIME: {minute:%A, %Y-%m-%d %H:%M} MSK (UTC+03:00)]\n\n"
+        if message == _CRON_HINT + line + d.PROMPT:
+            return True
+    return False
+
+
 def register(ctx, ready):
     """Both hooks must succeed for this exact native run. Model output never supplies an address."""
     from cron import jobs
@@ -58,7 +71,7 @@ def register(ctx, ready):
             return
         try:
             guard(run)
-            if d.PROMPT not in user_message:
+            if not approved_prompt(user_message, approval.occurrence):
                 raise Denied("invalid_prompt")
             d.check_slot(ledger, approval, run.scheduled_instant)
             Budget("/tmp/attempts.db").preflight("schedule", MODEL, grant, int(time.time()))

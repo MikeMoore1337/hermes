@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 from scripts.ha2.budget import Budget, Denied, MODEL, Snapshot
 from scripts.ha5 import channel, cron, delivery as d, pilot, telegram as tg
-from scripts.ha5.transport import Handler, OWNER
+from scripts.ha5.transport import Handler, OWNER, model_scope
 
 SLOT = "2030-01-01T09:00:00+03:00"
 NEXT = "2030-01-02T09:00:00+03:00"
@@ -107,6 +107,19 @@ class TelegramAccess(unittest.TestCase):
         for url in ("http://127.0.0.1:65536", "http://127.0.0.1:0", "https://example.invalid", "http://127.0.0.1:42/path", "http://localhost:42"):
             with self.assertRaisesRegex(Denied, "not_local"):
                 tg.local_url(url)
+
+    def test_dialogue_rejects_a_multiline_cron_summary_and_individual_text_parts(self):
+        digest = "Статус сводки\nКраткое описание инцидента"
+        plain = {"messages": [{"role": "user", "content": "Что я спрашивал?"}]}
+        model_scope(plain, "fixture", *digest.splitlines())
+        for value in (digest, "prefix " + digest, [{"type": "text", "text": digest.splitlines()[1]}],
+                      "fixture"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "telegram_scope"):
+                model_scope({"messages": [{"content": value}]}, "fixture", *digest.splitlines())
+        for marker in (OWNER.recipient, "fixture"):
+            with self.assertRaisesRegex(ValueError, "telegram_scope"):
+                model_scope({"messages": [{"role": "system", "content": marker}, *plain["messages"]]},
+                            "fixture", OWNER.recipient)
 
     def test_only_a_direct_message_from_the_current_owner_enters(self):
         tg.authorize(direct(), OWNER)
@@ -242,7 +255,11 @@ class ScheduledDelivery(unittest.TestCase):
                       grant=asdict(Snapshot(now, 5, 10, 0, 1, True)))
         env = dict(HA5_PILOT=json.dumps(config), HA5_PEER_URL="http://127.0.0.1:42", HA5_PEER_SECRET="fixture")
         ready = Mock(return_value=True)
-        with patch.dict(os.environ, env), patch.dict(sys.modules, {"cron": Record(jobs=jobs)}), \
+        modules = {"cron": Record(jobs=jobs), "cron.scheduler_prompt": Record(_CRON_HINT="hint\n\n")}
+        at = datetime.fromisoformat(SLOT)
+        prefix = f"hint\n\n[CURRENT RUN TIME: {at:%A, %Y-%m-%d %H:%M} MSK (UTC+03:00)]\n\n"
+        prompt = prefix + d.PROMPT
+        with patch.dict(os.environ, env), patch.dict(sys.modules, modules), \
                 patch.object(pilot, "RECEIPTS", ledger.path), patch.object(pilot.time, "time", return_value=now), \
                 patch.object(Budget, "preflight"), patch.object(cron, "summary", return_value="summary") as read, \
                 patch.object(pilot, "current", return_value=OWNER) as access, patch.object(cron, "send") as send:
@@ -250,29 +267,33 @@ class ScheduledDelivery(unittest.TestCase):
             before, after = hooks["pre_llm_call"], hooks["post_llm_call"]
             after("missing", "summary")
             ready.return_value = False
-            self.assertEqual(before("missing", d.PROMPT)["action"], "block")
+            self.assertEqual(before("missing", prompt)["action"], "block")
             ready.return_value = True
             ctx.cron_delivery_platforms.return_value = ("telegram",)
-            self.assertEqual(before("extra", d.PROMPT)["action"], "block")
+            self.assertEqual(before("extra", prompt)["action"], "block")
             ctx.cron_delivery_platforms.return_value = ()
-            self.assertEqual(before("extra", "modified")["action"], "block")
+            for altered in (d.PROMPT, d.PROMPT + " modified", prompt + " modified",
+                            "injected " + prompt, prefix + "other " + d.PROMPT,
+                            prompt.replace("09:00", "09:02"), prompt.replace("MSK", "UTC")):
+                with self.subTest(altered=altered):
+                    self.assertEqual(before("extra", altered)["action"], "block")
             for key, bad in (("jitter_seconds", 60), ("catch_up", True)):
                 with patch.dict(self.job, {key: bad}):
-                    self.assertEqual(before("changed", d.PROMPT)["action"], "block")
+                    self.assertEqual(before("changed", prompt)["action"], "block")
             access.return_value = replace(OWNER, revision="b" * 32)
-            self.assertEqual(before("reissued", d.PROMPT)["action"], "block")
+            self.assertEqual(before("reissued", prompt)["action"], "block")
             access.return_value = OWNER
             read.assert_not_called()
-            self.assertIn("context", before("one", d.PROMPT))
+            self.assertIn("context", before("one", prompt))
             after("one", "raw log")
             after("one", "summary")
-            self.assertIn("context", before("two", d.PROMPT))
+            self.assertIn("context", before("two", prompt))
             run.execution_id = "another"
             after("two", "summary")
             run.execution_id = "run"
             with patch.dict(self.job, jitter_seconds=60), self.assertRaisesRegex(Denied, "invalid_job"):
                 after("two", "summary")
-            self.assertIn("context", before("three", d.PROMPT))
+            self.assertIn("context", before("three", prompt))
             access.return_value = replace(OWNER, enabled=False)
             with self.assertRaisesRegex(Denied, "telegram_denied"):
                 after("three", "summary")

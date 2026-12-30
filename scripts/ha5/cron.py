@@ -15,7 +15,7 @@ from scripts.ha2.schedule import ZONE
 from scripts.ha4 import diagnostics as diag, fixtures, inbox
 from . import delivery as d
 from .telegram import OWNER, current, local_url
-from .transport import permit
+from .transport import model_scope, permit
 
 
 def summary(now):
@@ -160,7 +160,7 @@ def respond_with_summary(model, peer):
 
     def respond(body):
         last = body["messages"][-1]["content"]
-        check(not body.get("tools") and peer.token not in last and OWNER.recipient not in last, "cron_scope")
+        model_scope(body, peer.token, OWNER.recipient)
         content = last.split("<inbox>", 1)[1].split("</inbox>", 1)[0]
         return 200, {"content": content}
 
