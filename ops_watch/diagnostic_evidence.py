@@ -13,7 +13,7 @@ import re
 import sqlite3
 import stat
 
-from ops_watch.core import INCIDENT_CODES
+from ops_watch.core import DESKTOP_QUOTA_CODES, INCIDENT_CODES
 
 MARKER = Path("/var/lib/hermes-main-deploy/last-success.sha")
 LIMIT = 50
@@ -43,7 +43,7 @@ def unique(pairs):
     return obj
 
 
-def _private(path, limit):
+def read_private(path, limit):
     """Check both sides of open, including metadata on hosts without O_NOFOLLOW."""
     if any(p.is_symlink() for p in path.parents):
         raise ValueError("indirect source")
@@ -97,7 +97,9 @@ def _ack(row, created, now):
     return None  # An invalid ACK cannot erase the incident itself.
 
 
-def incidents(directory, now):
+def incidents(directory, now, *, desktop_paused=False):
+    if type(desktop_paused) is not bool:
+        raise ValueError("invalid desktop pause")
     path = directory / "incidents.sqlite3"
     meta = path.lstat()
     if (any(p.is_symlink() for p in path.parents) or not stat.S_ISREG(meta.st_mode)
@@ -117,12 +119,14 @@ def incidents(directory, now):
         row = db.execute("SELECT findings_json FROM state WHERE id=1").fetchone()
         if not row:
             raise ValueError("no current state")
-        active = _codes(json.loads(row[0], object_pairs_hook=unique))
+        unresolved = _codes(json.loads(row[0], object_pairs_hook=unique))
+        held = [c for c in unresolved if c in DESKTOP_QUOTA_CODES] if desktop_paused else []
+        active = [c for c in unresolved if c not in held]
         # persist() can leave SQLite byte-identical across successful quiet
         # ticks. Bind its current set to the collector's atomic heartbeat.
         heartbeat = directory / "findings.json"
         observed = heartbeat.lstat()
-        findings = json.loads(_private(heartbeat, 32768), object_pairs_hook=unique)
+        findings = json.loads(read_private(heartbeat, 32768), object_pairs_hook=unique)
         if (_codes(findings) != active or not os.path.samestat(observed, heartbeat.lstat())
                 or not os.path.samestat(meta, path.lstat())):
             raise ValueError("inconsistent observation")
@@ -146,8 +150,11 @@ def incidents(directory, now):
                             ack = None  # One Telegram message cannot acknowledge two transitions.
                         seen_acks.add(receipt[4])
             events.append(dict(id=_event_id(ident), code=code, phase=phase, at=iso(created), ack=ack))
-    return dict(observed_at=iso(datetime.fromtimestamp(observed.st_mtime, UTC)),
-                active=active, events=events, more=len(rows) > LIMIT and timestamp(rows[LIMIT][3]) >= now - timedelta(days=1))
+    result = dict(observed_at=iso(datetime.fromtimestamp(observed.st_mtime, UTC)),
+                  active=active, events=events, more=len(rows) > LIMIT and timestamp(rows[LIMIT][3]) >= now - timedelta(days=1))
+    if desktop_paused:
+        result["paused_desktop"] = held  # Empty still records an intentional pause.
+    return result
 
 
 def _micros(at):
@@ -161,22 +168,25 @@ def _compact(ops):
     events = [[e["id"], (CODES.index(e["code"])+1) * (1 if e["phase"] == "new" else -1),
                _micros(e["at"]), _micros(e["ack"]) if e["ack"] else None]
               for e in ops["events"]]
-    return dict(observed_at=ops["observed_at"], active=[CODES.index(c)+1 for c in ops["active"]],
-                events=events, more=ops["more"], vocabulary=VOCABULARY)
+    result = dict(observed_at=ops["observed_at"], active=[CODES.index(c)+1 for c in ops["active"]],
+                  events=events, more=ops["more"], vocabulary=VOCABULARY)
+    if "paused_desktop" in ops:
+        result["paused_desktop"] = [CODES.index(c)+1 for c in ops["paused_desktop"]]
+    return result
 
 
-def handoff(directory, now, *, marker=MARKER, successful=True):
+def handoff(directory, now, *, marker=MARKER, successful=True, desktop_paused=False):
     """Emit only allowlisted facts. Neither source can suppress the other."""
     record = dict(schema="hermes-ops-handoff-v1", observed_at=iso(now), ops=None, source_sha=None)
     try:
-        raw = _private(marker, 41)
+        raw = read_private(marker, 41)
         if re.fullmatch(rb"[0-9a-f]{40}\n?", raw):
             record["source_sha"] = raw.strip().decode("ascii")
     except INVALID:
         pass
     if successful:
         try:
-            record["ops"] = _compact(incidents(directory, now))
+            record["ops"] = _compact(incidents(directory, now, desktop_paused=desktop_paused))
         except INVALID:
             pass
     line = json.dumps(record, separators=(",", ":"), allow_nan=False)

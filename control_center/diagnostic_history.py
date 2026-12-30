@@ -14,6 +14,10 @@ from control_center.diagnostic_data import INVALID, iso, read_fixed, source, tim
 AGENT = Path("/var/lib/hermes-h01")
 LIMIT = 50
 RUN_LIMIT = 96
+DESKTOP_QUOTA_CODES = frozenset({
+    "quota_desktop_80", "quota_desktop_95", "quota_desktop_exhausted",
+    "quota_desktop_auth", "quota_desktop_stale",
+})
 ADVISOR = {"outbox_backlog", "outbox_oldest", "drain_failures", "worker_unhealthy"}
 SKIPS = {"load_above_operating_limit", "news_job_active", "insufficient_memory_headroom",
          "insufficient_disk_headroom", "required_service_unavailable", "network_guard_unverified"}
@@ -167,12 +171,23 @@ def collect_history(now, *, ops=None):
     return result
 
 
+def paused_desktop(data):
+    """Only explicit, disjoint cloud quota codes may be held out of active issues."""
+    paused = data.get("paused_desktop", [])
+    if (type(paused) is not list or len(paused) > len(DESKTOP_QUOTA_CODES)
+            or not set(paused) <= DESKTOP_QUOTA_CODES or len(set(paused)) != len(paused)
+            or ("paused_desktop" in data and DESKTOP_QUOTA_CODES.intersection(data["active"]))):
+        raise ValueError("invalid desktop pause")
+    return paused
+
+
 def _ops(data, reservations, now):
     active, rows = data["active"], data["events"]
     if (type(active) is not list or len(active) > len(TITLES) or not set(active) <= TITLES.keys()
             or len(active) != len(set(active)) or type(rows) is not list or len(rows) > LIMIT
             or type(data["more"]) is not bool):
         raise ValueError("history")
+    paused = paused_desktop(data)
     opened, episodes = {}, []
     partial = data["more"]
     last = 0
@@ -204,18 +219,25 @@ def _ops(data, reservations, now):
             if at >= start:
                 episode.update(recovered_at=iso(at), recovery_ack_at=iso(ack) if ack else None)
                 episodes.append(episode)
-    if set(opened) != set(active):
+    if set(opened).difference(paused) != set(active):
         partial = True  # migrated state or a suppressed transition, never infer recovery
-    for code in active:
-        episodes.append(opened.get(code) or dict(
+
+    def unresolved(code):
+        return opened.get(code) or dict(
             opening=None, code=code, opened_at=None, reserved=None, analysis="unknown",
-            acknowledged_at=None, recovered_at=None, recovery_ack_at=None))
+            acknowledged_at=None, recovered_at=None, recovery_ack_at=None)
+
+    episodes.extend(unresolved(code) for code in active)
     result = source(now, data["observed_at"], 900,
                     status="active" if active else "partial" if partial else "ok",
                     complete=not partial, active=len(active), resolved=len(episodes)-len(active),
                     episodes=episodes)
     if result["freshness"] != "fresh":
         result.update(complete=False, active=None, resolved=None, episodes=[])
+    elif "paused_desktop" in data:
+        # Older openings can predate the bounded window. Keep their codes
+        # separate without inventing timestamps, acknowledgements or closures.
+        result.update(desktop_quota="planned_off", paused_episodes=[unresolved(code) for code in paused])
     return result
 
 

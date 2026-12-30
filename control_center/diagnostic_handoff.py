@@ -7,7 +7,7 @@ import re
 import subprocess
 
 from control_center.diagnostic_data import INVALID, iso, timestamp, unique
-from control_center.diagnostic_history import LIMIT, TITLES
+from control_center.diagnostic_history import DESKTOP_QUOTA_CODES, LIMIT, TITLES, paused_desktop
 
 CODES = sorted(TITLES)
 VOCABULARY = sha256("\n".join(CODES).encode("ascii")).hexdigest()
@@ -35,7 +35,8 @@ def _code(index):
 
 
 def _expand(ops, observed):
-    if (type(ops) is not dict or set(ops) != {"observed_at", "active", "events", "more", "vocabulary"}
+    required = {"observed_at", "active", "events", "more", "vocabulary"}
+    if (type(ops) is not dict or set(ops) - {"paused_desktop"} != required
             or ops["vocabulary"] != VOCABULARY or type(ops["more"]) is not bool
             or type(ops["events"]) is not list or len(ops["events"]) > LIMIT
             or type(ops["active"]) is not list or len(ops["active"]) > len(CODES)):
@@ -58,7 +59,14 @@ def _expand(ops, observed):
         events.append(dict(id=ident, code=_code(abs(index)), phase="new" if index > 0 else "resolved",
                            at=iso(created), ack=iso(received) if received else None))
         last = ident
-    return dict(observed_at=iso(heartbeat), active=active, events=events, more=ops["more"])
+    result = dict(observed_at=iso(heartbeat), active=active, events=events, more=ops["more"])
+    if "paused_desktop" in ops:
+        held = ops["paused_desktop"]
+        if type(held) is not list or len(held) > len(DESKTOP_QUOTA_CODES):
+            raise ValueError
+        result["paused_desktop"] = [_code(i) for i in held]
+        paused_desktop(result)
+    return result
 
 
 def read_handoff(now, runner=subprocess.run):

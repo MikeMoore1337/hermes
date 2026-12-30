@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from .core import INCIDENT_CODES, InputError, changes
+from .core import DESKTOP_QUOTA_CODES, INCIDENT_CODES, InputError, changes
 from .incident_preview import CODEX_CODES, render
 
 DATABASE = "incidents.sqlite3"
@@ -68,6 +68,7 @@ def persist(
     legacy_loader: Callable[[], list[dict[str, Any]]],
     *,
     observed: datetime,
+    desktop_paused: bool = False,
 ) -> tuple[dict[str, list[str]], list[dict[str, str]], int]:
     """Store one coherent transition set with no send, retry or data loss.
 
@@ -78,6 +79,9 @@ def persist(
     if observed.tzinfo is None:
         raise InputError("observed_timezone_required")
     safe_current = _safe_findings(current)
+    if type(desktop_paused) is not bool or (
+            desktop_paused and any(item["code"] in DESKTOP_QUOTA_CODES for item in safe_current)):
+        raise InputError("invalid_desktop_pause")
     try:
         with closing(_connection(directory)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -110,6 +114,12 @@ def persist(
                 except ValueError as exc:
                     raise InputError("corrupt_outbox_state") from exc
                 previous = _safe_findings(previous)
+            if desktop_paused:
+                # Keep the original open fingerprints in the same transaction,
+                # including on first import. A pause is neither a recovery nor
+                # a new episode. Never rewrite events or delivery receipts.
+                held = [item for item in previous if item["code"] in DESKTOP_QUOTA_CODES]
+                safe_current = _safe_findings(safe_current + held)
             delta = changes(previous, safe_current)
             previews = render(delta, safe_current)
             event_count = db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
@@ -169,7 +179,7 @@ def persist(
 
 
 def read_current(directory: Path) -> list[dict[str, str]]:
-    """Read canonical active fingerprints without creating or mutating SQLite."""
+    """Read unresolved fingerprints, including any held during a planned pause."""
     path = directory / DATABASE
     if not path.exists():
         if path.is_symlink():
