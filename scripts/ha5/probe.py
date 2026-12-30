@@ -21,14 +21,18 @@ def run(neighbor):
             with gateway(env, report["gateways"]) as instance:
                 if not neighbor:
                     report["telegram"] = transport.inbound(peer, model)
-                result = clients.exercise(env, instance, model, password, neighbor)
-                if not neighbor:
-                    report["resume"] = result.pop("resume")
-                    report["parity"] = summary.compare(model, env, identity, password)
-                report["protocol"] = result
+                result, jars = clients.exercise(env, instance, model, password, neighbor)
+            report["protocol"] = result
             if not neighbor:
                 import httpx
 
+                # Only the disposable container holds the two cookie jars. Never serialize them.
+                report["resume"] = result.pop("resume")
+                with gateway(env, report["gateways"]) as restarted:
+                    check(instance != restarted, "gateway_restart")
+                    result.update(clients.after_restart(restarted, model, password, report["resume"],
+                                                        jars, result["logout"]))
+                    report["parity"] = summary.compare(model, env, identity, password)
                 try:
                     httpx.get(clients.ORIGIN + summary.ROUTE, timeout=2, trust_env=False)
                 except httpx.ConnectError:

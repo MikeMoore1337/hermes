@@ -10,6 +10,7 @@ import time
 
 from scripts import ha1_lab as lab
 from scripts.ha4_lab import ROOT, bundle
+from scripts.ha5 import clients
 
 MODULES = ("clients", "probe", "telegram", "transport", "delivery", "cron", "api", "summary")
 
@@ -78,6 +79,16 @@ def exercise(neighbor=None, archive=None):
     return report
 
 
+def logout_passed(protocol):
+    logout = protocol["logout"]
+    return (clients.socket_revoked(logout["socket"]) and protocol["open_socket_revoked"]
+            and protocol["relogin"] and protocol["sibling_kept"] and protocol["old_login_denied"]
+            and logout["saved_ticket_status"] in (401, 403) and logout["sibling_ticket_accepted"]
+            and logout["sibling_http"] and logout["sibling_same_socket"] and logout["sibling_after_restart"]
+            and all(row["sessions"] == row["refresh"] == 401 and row["new_ticket"] in (401, 403)
+                    for row in (logout["before_restart"], logout["after_restart"])))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--playwright-core", type=Path, help="Local npm tarball matching the frontend lock")
@@ -97,7 +108,8 @@ def main():
     screens = protocol["webapp"].pop("screens", {})
     report["acceptance"] = dict(
         native_desktop="NOT_RUN", native_iphone="NOT_RUN", live_telegram="NOT_RUN",
-        open_socket_logout="PASS" if protocol["open_socket_revoked"] else "FAIL",
+        open_socket_logout="PASS" if logout_passed(protocol) else "FAIL",
+        owner_selective_revoke="NOT_RUN",
         webapp="PASS" if protocol["webapp"].get("seen_on_return") else "NOT_RUN",
     )
     if args.screenshots:
