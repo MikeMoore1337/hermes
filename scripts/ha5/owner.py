@@ -1,5 +1,6 @@
 """Local owner ceremony. No network, stored secrets, stdin fallback or agent tools."""
 
+from contextlib import contextmanager
 import os
 import re
 import secrets
@@ -10,6 +11,29 @@ from scripts.ha2.budget import Denied
 from . import telegram as tg
 
 LIFETIME = 120
+
+
+def token_bot(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[1-9][0-9]{0,18}:[a-zA-Z0-9_-]{32,64}", value):
+        raise Denied("invalid_credential")
+    return value.partition(":")[0]
+
+
+@contextmanager
+def operator_terminal():
+    """Reopen only a foreground controlling terminal. Never prompt on a pipe or log."""
+    if os.name != "posix" or not all(os.isatty(fd) for fd in (0, 1, 2)):
+        raise Denied("private_terminal_required")
+    path = os.ttyname(0)
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NOCTTY)
+    try:
+        identity = os.fstat(fd)
+        if (os.tcgetpgrp(fd) != os.getpgrp()
+                or not all(os.path.samestat(identity, os.fstat(i)) for i in (0, 1, 2))):
+            raise Denied("private_terminal_required")
+        yield Console(fd)
+    finally:
+        os.close(fd)
 
 
 class Console:
@@ -27,6 +51,9 @@ class Console:
 
         if timeout <= 0:
             raise Denied("expired")
+        if (os.fstat(self.fd).st_uid != os.geteuid() or os.fstat(self.fd).st_mode & 0o044
+                or os.get_inheritable(self.fd)):
+            raise Denied("private_terminal_required")
         saved = termios.tcgetattr(self.fd)
         private = saved.copy()
         private[3] = (saved[3] | termios.ICANON) & ~(termios.ECHO | termios.ECHONL)
@@ -48,16 +75,26 @@ class Console:
         if self.ask(f"Бот {bot}. Для проверки введите AUTH") != "AUTH":
             raise Denied("authorization_declined")
         value = self.ask("Токен бота (ввод скрыт)")
-        if not re.fullmatch(r"[1-9][0-9]{0,18}:[a-zA-Z0-9_-]{32,64}", value) or value.split(":")[0] != bot:
+        if token_bot(value) != bot:
             raise Denied("invalid_credential")
         return value
 
 
-def preflight(identity, info, bot, username):
-    if (identity.is_bot is not True or type(identity.id) is not int or str(identity.id) != bot
-            or identity.username != username or info.url != ""
-            or type(info.pending_update_count) is not int or info.pending_update_count != 0):
+def verify_bot(identity, bot, username):
+    if (getattr(identity, "is_bot", None) is not True or type(getattr(identity, "id", None)) is not int
+            or str(identity.id) != bot or getattr(identity, "username", None) != username):
         raise Denied("bot_state")
+
+
+def verify_queue(info):
+    if (getattr(info, "url", None) != "" or type(getattr(info, "pending_update_count", None)) is not int
+            or info.pending_update_count != 0):
+        raise Denied("bot_state")
+
+
+def preflight(identity, info, bot, username):
+    verify_bot(identity, bot, username)
+    verify_queue(info)
 
 
 class Pairing:

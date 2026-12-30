@@ -39,7 +39,7 @@ OWNER = Grant("41001")
 
 
 def local_url(url):
-    if (not isinstance(url, str) or not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", url)
+    if (not isinstance(url, str) or not re.fullmatch(r"https://127\.0\.0\.1:[1-9][0-9]{0,4}", url)
             or int(url.rsplit(":", 1)[1]) > 65535):
         raise Denied("not_local")
     return url

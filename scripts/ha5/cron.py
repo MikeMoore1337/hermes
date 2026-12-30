@@ -13,7 +13,7 @@ from scripts.ha1_probe import check
 from scripts.ha2.budget import Budget, Denied, MODEL, Snapshot
 from scripts.ha2.schedule import ZONE
 from scripts.ha4 import diagnostics as diag, fixtures, inbox
-from . import delivery as d
+from . import delivery as d, secure
 from .telegram import OWNER, current, local_url
 from .transport import model_scope, permit
 
@@ -29,11 +29,18 @@ def summary(now):
 
 
 async def send(peer, target, text, recheck):
-    from plugins.platforms.telegram.standalone import _send_telegram_message_with_retry, _telegram_bot
+    from plugins.platforms.telegram.standalone import _send_telegram_message_with_retry
+    from plugins.platforms.telegram.telegram_network import bot_api_urls
+    from telegram import Bot
 
     local_url(peer["url"])
     check(0 < len(text.encode("utf-16-le")) <= 2 * 4096, "outbound_size")
-    async with _telegram_bot(peer["token"], {"base_url": peer["url"]}) as bot:
+    # The upstream convenience builder can fall back to PTB defaults on an error.
+    # Inject both requests explicitly so no default client can contact another host.
+    args = (peer["url"], peer["token"], peer["certificate"])
+    async with Bot(token=peer["token"], **bot_api_urls({"base_url": peer["url"]}),
+                   request=secure.fixture_requests(*args, {"getMe", "sendMessage"}),
+                   get_updates_request=secure.fixture_requests(*args, set())) as bot:
         recheck()
         return await _send_telegram_message_with_retry(
             bot, attempts=1, chat_id=int(target), text=text, disable_web_page_preview=True)
@@ -184,7 +191,7 @@ stage(args["name"], args["peer"], Snapshot(**args["grant"]), args["verified"])
                                        ("disconnect", 1, 0), ("cancel", 0, 0)):
         peer.mode = name
         old, calls = len(peer.messages), len(peer.targets)
-        data = dict(name=name, peer=dict(url=peer.url, token=peer.token),
+        data = dict(name=name, peer=dict(url=peer.url, token=peer.token, certificate=peer.certificate),
                     grant=asdict(model.grant), verified=verified)
         child = subprocess.run([sys.executable, "-IB", "-c", program], input=json.dumps(data),
                                text=True, capture_output=True, timeout=38)

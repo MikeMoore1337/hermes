@@ -6,7 +6,11 @@ from dataclasses import asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import secrets
+import ssl
+import subprocess
+import tempfile
 import threading
 import time
 from urllib.parse import parse_qs
@@ -42,6 +46,12 @@ def update(index, *, user=41001, chat=41001, kind="private", forwarded=False, te
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        version = self.connection.version()
+        check(version in {"TLSv1.2", "TLSv1.3"}, "tls_required")
+        self.server.tls_versions.add(version)
+
     def log_message(self, *_):
         pass
 
@@ -102,16 +112,50 @@ class Peer(ThreadingHTTPServer):
         wait_for(lambda: self.offset > index)
 
 
+def serve_tls(peer):
+    """A fresh loopback identity, trusted only by this simulator's clients."""
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        key, cert = Path(tmp) / "key.pem", Path(tmp) / "cert.pem"
+        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-nodes", "-newkey", "ec",
+                        "-pkeyopt", "ec_paramgen_curve:prime256v1", "-days", "1",
+                        "-subj", "/CN=HA5 simulator", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", str(key), "-out", str(cert)], check=True,
+                       env={"PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=10)
+        tls.load_cert_chain(cert, key)
+        peer.certificate = cert.read_text(encoding="ascii")
+    peer.socket = tls.wrap_socket(peer.socket, server_side=True)
+    peer.url = f"https://127.0.0.1:{peer.server_port}"
+
+
 @contextmanager
-def transport(env, *, install=True):
+def bot_peer():
     with Peer(("127.0.0.1", 0), Handler) as peer:
         peer.calls = Counter()
+        peer.tls_versions = set()
         peer.mode = "normal"
         peer.token = f"{BOT['id']}:{secrets.token_urlsafe(27)}"
         peer.offset = peer.unknown = 0
         peer.failed = False
         peer.queue, peer.targets, peer.messages = [], [], []
-        peer.url = f"http://127.0.0.1:{peer.server_port}"
+        serve_tls(peer)
+        thread = threading.Thread(target=peer.serve_forever)
+        thread.start()
+        try:
+            yield peer
+        finally:
+            peer.shutdown()
+            thread.join(2)
+        check(not thread.is_alive(), "transport_shutdown")
+        check(not peer.failed, "transport_handler")
+        check(not peer.unknown, "transport_unknown_method")
+
+
+@contextmanager
+def transport(env, *, install=True):
+    with bot_peer() as peer:
         name = "ha5-private"
         path = HOME / "config.yaml"
         cfg = json.loads(path.read_text())
@@ -132,19 +176,11 @@ def transport(env, *, install=True):
         cfg["sessions"] = {"auto_prune": False}
         cfg["streaming"] = {"enabled": False}
         path.write_text(json.dumps(cfg))
-        env.update(HA5_PEER_URL=peer.url, TELEGRAM_ALLOWED_USERS=OWNER.recipient,
+        env.update(HA5_PEER_URL=peer.url, HA5_FIXTURE_CERT=peer.certificate,
+                   TELEGRAM_ALLOWED_USERS=OWNER.recipient,
                    HERMES_TELEGRAM_DISABLE_FALLBACK_IPS="true", HERMES_TELEGRAM_TEXT_BATCH_DELAY_SECONDS="0.05")
         owner_journal().directory.mkdir(mode=0o700)
-        thread = threading.Thread(target=peer.serve_forever)
-        thread.start()
-        try:
-            yield peer
-        finally:
-            peer.shutdown()
-            thread.join(2)
-        check(not thread.is_alive(), "transport_shutdown")
-        check(not peer.failed, "transport_handler")
-        check(not peer.unknown, "transport_unknown_method")
+        yield peer
 
 
 @contextmanager

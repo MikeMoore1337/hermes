@@ -104,7 +104,8 @@ class TelegramAccess(unittest.TestCase):
             for method in ("sendmessage", "sendchataction", "senddocument", "forwardmessage"):
                 with self.assertRaises(Denied):
                     channel.outbound(method, fields)
-        for url in ("http://127.0.0.1:65536", "http://127.0.0.1:0", "https://example.invalid", "http://127.0.0.1:42/path", "http://localhost:42"):
+        for url in ("https://127.0.0.1:65536", "https://127.0.0.1:0", "https://example.invalid",
+                    "https://127.0.0.1:42/path", "https://localhost:42", "http://127.0.0.1:42"):
             with self.assertRaisesRegex(Denied, "not_local"):
                 tg.local_url(url)
 
@@ -269,7 +270,7 @@ class ScheduledDelivery(unittest.TestCase):
                 patch.object(pilot, "owner_journal", return_value=ledger), patch.object(pilot.time, "time", return_value=now), \
                 patch.object(Budget, "preflight"), patch.object(cron, "summary", return_value="summary") as read, \
                 patch.object(pilot, "current", return_value=OWNER) as access, patch.object(cron, "send") as send:
-            pilot.register(ctx, ready, {"url": "http://127.0.0.1:42", "token": "fixture"})
+            pilot.register(ctx, ready, {"url": "https://127.0.0.1:42", "token": "fixture"})
             before, after = hooks["pre_llm_call"], hooks["post_llm_call"]
             after("missing", "summary")
             ready.return_value = False

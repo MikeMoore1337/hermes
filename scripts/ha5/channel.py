@@ -7,7 +7,7 @@ import os
 from threading import Event
 
 from scripts.ha2.budget import Denied
-from . import owner, telegram as tg
+from . import owner, secure, telegram as tg
 
 
 # Scoped to the native task tree of a single inbound message. A recovered
@@ -43,7 +43,7 @@ def register(ctx):
     checked = Event()
 
     class Requests(BaseRequest):
-        """Keep PTB's own transport. Recheck even a delayed write or internal retry."""
+        """Check each operation AT the PTB transport boundary, including retries."""
         def __init__(self, request):
             self.inner = request
 
@@ -130,8 +130,11 @@ def register(ctx):
             super()._register_handlers(app)
 
         async def _build_ptb_requests(self):
-            request, polling = await super()._build_ptb_requests()
-            return Requests(request), Requests(polling)
+            args = (peer["url"], peer["token"], peer["certificate"])
+            request = secure.fixture_requests(*args, secure.FIXTURE - {"getUpdates"})
+            polling = secure.fixture_requests(*args, {"getUpdates"})
+            # v1.1.2 marks the Gateway ready only on observed, successful getUpdates.
+            return Requests(request), Requests(self._instrument_polling_request(polling))
 
         async def handle_message(self, event):
             # The runner can ignore a broken pre_gateway_dispatch hook. Require an
@@ -172,7 +175,8 @@ def register(ctx):
             pairing = owner.Pairing(console, tg.BOT_ID, expected=tg.OWNER.recipient)
         else:
             tg.owner_journal().binding(tg.BOT_ID, tg.OWNER.recipient)
-        peer.update(url=config.extra["base_url"], token=console.token(tg.BOT_ID))
+        peer.update(url=config.extra["base_url"], token=console.token(tg.BOT_ID),
+                    certificate=os.environ["HA5_FIXTURE_CERT"])
         return PrivateTelegram(replace(config, token=peer["token"]))
 
     tg.register(ctx)

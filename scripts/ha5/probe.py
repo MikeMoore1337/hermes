@@ -52,6 +52,8 @@ def run(neighbor):
                     # Explicit fresh synthetic grant for separate fault-injection jobs only.
                     transport.permit(transport.OWNER)
                     report["schedule"] = cron.exercise(model, peer)
+                    check(peer.tls_versions, "unobserved_tls")
+                    report["tls"] = sorted(peer.tls_versions)
                     journal = transport.owner_journal()
                     journal.revoke(approval.binding)
                     cron.refused("unbound", journal.binding, transport.BOT_ID, transport.OWNER.recipient)
