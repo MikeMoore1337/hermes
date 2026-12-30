@@ -12,6 +12,18 @@ from scripts.ha1_candidate import require
 from scripts.ha7 import baseline, runner
 
 BUILDS = (baseline, candidate)
+CLIENT_BUILD = ("d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+                "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42")
+
+
+def client_evidence(engine, image):
+    """Negative external evidence cannot pass forward to a different build."""
+    if (engine, image.partition("@")[2]) != CLIENT_BUILD or image not in (
+            candidate.image_ref(False), candidate.image_ref(True)):
+        raise ValueError("unverified client build")
+    return {"source": "305f37a3d752f87d24fef79a15967b3e86784b32", "issue": 1154,
+            "webapp_session_revocation": "FAIL", "iphone": "NOT_RUN",
+            "desktop": "PARTIAL_1155", "retested_in_lab": False}
 
 
 def verify(artifact, *, prepare=False):
@@ -65,17 +77,20 @@ def main():
     require(not before[1], "commit the lab before collecting evidence")
     lab.local_engine()
     started = time.monotonic()
-    report = {"project_sha": before[0], "action": args.action, "production_authorized": False}
+    report = {"schema": "hermes-upgrade-lab-v1", "project_sha": before[0], "action": args.action,
+              "production_authorized": False, "decision": "hold"}
     for name, artifact in zip(("baseline", "candidate"), BUILDS):
         print(f"Checking {artifact.TAG}", file=sys.stderr, flush=True)
         report[name] = verify(artifact, prepare=args.action == "prepare")
     if args.action == "run":
-        report["migration"] = runner.exercise({baseline: report["baseline"], candidate: report["candidate"]})
+        report["clients"] = client_evidence(report["candidate"]["engine"], report["candidate"]["image"])
+        cases = runner.exercise({baseline: report["baseline"], candidate: report["candidate"]})
+        report["migration"] = cases
+        report["rollback"] = {"engine": baseline.COMMIT, "method": "restore_original_cold_copy",
+                              "elapsed_ms": cases["rollback"]["elapsed_ms"],
+                              "lost_after_checkpoint": cases["restart"]["messages"] - cases["rollback"]["messages"]}
         report["extensions"] = extensions(report["candidate"]["mirror"])
-        # HA-5.1 still reproduces an active WebSocket after logout in this exact build.
-        report["clients"] = {"webapp_assets": "verified", "session_revocation": "known_failure_1154",
-                             "iphone": "not_run"}
-        report["decision"] = "hold"
+        report["hold_reasons"] = ["webapp_session_revocation", "clients_incomplete"]
     require(lab.checkout() == before, "checkout changed")
     report["elapsed_s"] = round(time.monotonic() - started, 3)
     print(json.dumps(report, indent=2, sort_keys=True))

@@ -77,14 +77,30 @@ def interfaces(env):
             "webapp": (ha1.ROOT / "apps/desktop/dist-webapp/index.html").is_file()}
 
 
+def initial_install():
+    """Prove the return to no Gateway separately, without opening either checkpoint."""
+    env = ha1.profile("first", "http://127.0.0.1:9/v1")
+    runs = []
+    with ha1.gateway(env, runs) as instance:
+        failures = ha1.lifecycle(ha1.profile("failed", "http://127.0.0.1:9/v1"), (env, instance))
+    try:
+        ha1.identify(env)
+    except (FileNotFoundError, ConnectionRefusedError):
+        return {"gateway": runs, "readiness": failures, "gateway_after_return": "off"}
+    raise ValueError("gateway_still_listening")
+
+
 def run(stage, source, target, token, job_id, packet, manifest):
-    check(stage in ("seed", "migrate", "restart", "rollback"), "unknown_stage")
-    candidate = stage in ("migrate", "restart")
+    check(stage in ("first", "seed", "migrate", "restart", "rollback"), "unknown_stage")
+    candidate = stage in ("first", "migrate", "restart")
     if candidate:
         ha1.sandbox()
     else:
         ha1.isolation()
     os.umask(0o077)
+    if stage == "first":
+        check(packet is manifest is job_id is None, "profile_not_empty")
+        return {"stage": stage, "facts": initial_install()}
     env = ha1.profile("template", "http://127.0.0.1:9/v1")
     template = Path(env["HERMES_HOME"])
     config = (template / "config.yaml").read_bytes()
@@ -112,14 +128,12 @@ def run(stage, source, target, token, job_id, packet, manifest):
         runs = []
         cli = ha1.client(env, "--version")
         check(cli.returncode == 0 and "upstream " + target[:8] in cli.stdout, "candidate_cli")
-        with ha1.gateway(env, runs) as instance:
-            facts["readiness"] = ha1.lifecycle(ha1.profile("fault-launch", "http://127.0.0.1:9/v1"),
-                                               (env, instance))
+        with ha1.gateway(env, runs):
+            pass
         facts["interruptions"] = failures
         check(not (HOME / "gateway.sock").exists(), "gateway_still_listening")
         facts["gateway"] = runs
         facts["cli"] = True
-        facts["first_install_stopped"] = runs[0]["exit"] == 0
     result = {"stage": stage, "facts": facts, "job": job_id}
     if stage in ("seed", "migrate"):
         result["packet"], result["manifest"] = storage.capture(HOME, target if candidate else source)

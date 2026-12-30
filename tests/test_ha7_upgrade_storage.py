@@ -1,5 +1,6 @@
 """Real temporary SQLite profiles with no production paths or Docker dependency."""
-from contextlib import closing
+from contextlib import closing, redirect_stderr
+import io
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -81,6 +82,38 @@ class RestoreTests(unittest.TestCase):
 
 
 class FlowTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(redirect_stderr(io.StringIO()))
+
+    def test_candidate_checkpoint_is_used_only_by_the_candidate(self):
+        images = {b: {"mirror": False} for b in (baseline, candidate)}
+        order = []
+
+        def fake(artifact, start, *, probe, mirror):
+            name, _, job, checkpoint = probe
+            order.append(name)
+            expected = candidate if name in ("first", "migrate", "restart") else baseline
+            self.assertIs(artifact, expected)
+            self.assertTrue(start)
+            if name in ("seed", "first"):
+                self.assertIsNone(checkpoint)
+            else:
+                self.assertEqual(job, "one")
+                self.assertEqual(checkpoint[0], "new" if name == "restart" else "original")
+            schema = {"migrate": runner.OPEN_SCHEMA, "restart": runner.GATEWAY_SCHEMA}.get(
+                name, runner.SOURCE_SCHEMA)
+            result = {"stage": name, "job": "one", "facts": {
+                "schema": schema, "interfaces": dict.fromkeys(runner.INTERFACES, True)}}
+            result["packet"] = "new" if name == "migrate" else "original"
+            result["manifest"] = {"engine": artifact.COMMIT,
+                                  "schema": runner.GATEWAY_SCHEMA if name == "migrate" else schema}
+            return {"probe": result, "containers_remaining": 0}
+
+        with patch.object(runner, "payload", side_effect=lambda *args: args), \
+                patch.object(runner.lab, "_exercise", side_effect=fake):
+            runner.exercise(images)
+        self.assertEqual(order, ["seed", "migrate", "restart", "rollback", "first"])
+
     def test_a_failed_migration_can_only_restore_original_data(self):
         images = {b: {"mirror": False} for b in (baseline, candidate)}
         original = {"stage": "seed", "facts": {}, "job": "one", "packet": {"a": 1},

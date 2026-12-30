@@ -16,6 +16,7 @@ FILES = ("ha1_probe", "ha2/snapshot", "ha7/storage", "ha7/probe", "ha7/faults")
 SOURCE_SCHEMA = "81cb313bf0327bc28f372849987e5628f34cad34285b71fb67d41604e829f19b"
 OPEN_SCHEMA = "2a6ab7312a8f747662a8321335fa366f5cdc155c0e421755e0d01d1045079ee7"
 GATEWAY_SCHEMA = "1936c54c6c46c778b2065c0f5266d1772dd3997c60453a2dd16c62e8da95aaed"
+INTERFACES = frozenset(("cli", "gateway", "mcp", "plugins", "webapp"))
 
 
 def payload(stage, token, job=None, checkpoint=None):
@@ -80,5 +81,8 @@ def exercise(images):
     finally:
         stage("rollback", baseline, job, cold)
     require(results["seed"]["schema"] == results["rollback"]["schema"] == SOURCE_SCHEMA, "rollback mismatch")
-    require(all(results["migrate"]["interfaces"].values()), "candidate interface missing")
+    interfaces = results["migrate"]["interfaces"]
+    require(set(interfaces) == INTERFACES and all(v is True for v in interfaces.values()),
+            "candidate interface missing")
+    stage("first", candidate)
     return results
