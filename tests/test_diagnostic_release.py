@@ -1,6 +1,7 @@
 """Only local fixture snapshots, never a connection or a switch."""
 import hashlib
 import json
+from datetime import timedelta
 from pathlib import Path
 import tempfile
 import unittest
@@ -53,9 +54,11 @@ class ReleaseTests(unittest.TestCase):
 
     def test_receipt_pair_and_restore_evidence_do_not_substitute_for_each_other(self):
         releases, ui, root, audit = (self.root / name for name in ("releases", "ui", "pair", "audit"))
+        restore = self.root / "restore"
         marker = diag.Marker(SHA, NOW)
         def read():
-            facts = diag.collect_release(NOW, marker=marker, releases=releases, ui=ui, root=root, audit=audit)
+            facts = diag.collect_release(NOW, marker=marker, releases=releases, ui=ui, root=root,
+                                         audit=audit, restore_audit=restore)
             return diag.release(facts, NOW)
 
         root.mkdir()
@@ -97,15 +100,58 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(read()["status"], "incomplete")
         private(window / "committed", checkpoint)
         self.assertIsNone(read()["brc"])
-        proof = dict(release()["pair"], schema="h297-runtime-v1", source_sha=SHA)
+        proof = dict(release()["pair"], schema="h297-runtime-v1", restore_verified=True)
+        private(audit, json.dumps(proof))
+        self.assertIsNone(read()["restore_verified"])
+        private(restore, json.dumps(dict(release()["restore"], schema="hermes-release-restore-v1")))
         for age, expected in ((181, "partial"), (0, "ok")):
             private(audit, json.dumps(dict(proof, observed_at=stamp(age))))
             self.assertEqual(read()["status"], expected)
+            self.assertTrue(read()["restore_verified"])
         private(audit, json.dumps(dict(proof, source_sha="f"*40)))
         self.assertIsNone(read()["brc"])
         private(window / "restored", checkpoint)
         self.assertEqual(read()["phase"], "unknown")
         self.assertEqual(read()["source_sha"], SHA)
+        self.assertTrue(read()["restore_verified"])
+
+    def test_expiry_is_independent_and_does_not_slide_on_reread(self):
+        for pair_age, restore_age, brc, restored in (
+                (179, 86399, BRC, True), (180, 86399, None, True),
+                (179, 86400, BRC, None), (180, 86400, None, None)):
+            with self.subTest(pair=pair_age, restore=restore_age):
+                data = release()
+                data["pair"]["observed_at"] = stamp(pair_age)
+                data["restore"]["observed_at"] = stamp(restore_age)
+                row = diag.release(data, NOW)
+                self.assertEqual((row["brc"], row["restore_verified"]), (brc, restored))
+                self.assertEqual(row["pair_expires_at"], stamp(pair_age - 180))
+                self.assertEqual(row["restore_expires_at"], stamp(restore_age - 86400))
+                later = diag.release(data, NOW + timedelta(seconds=1))
+                self.assertIsNone(later["brc"])
+                self.assertIsNone(later["restore_verified"])
+
+    def test_unbound_future_or_malformed_proof_cannot_refresh_its_peer(self):
+        for kind in ("pair", "restore"):
+            for change in (dict(source_sha="f"*40), dict(observed_at=stamp(-1)), dict(observed_at="bad")):
+                with self.subTest(kind=kind, change=change):
+                    data = release()
+                    data[kind].update(change)
+                    row = diag.release(data, NOW + timedelta(seconds=2))
+                    self.assertEqual((row["brc"], row["restore_verified"]),
+                                     (None, True) if kind == "pair" else (BRC, None))
+        for field in ("previous_sha", "source_sha"):
+            data = release()
+            data[field] = "e"*40
+            row = diag.release(data, NOW)
+            self.assertIsNone(row["restore_verified"])
+            self.assertEqual(row["brc"], BRC if field == "previous_sha" else None)
+        legacy = release()
+        del legacy["restore"], legacy["pair"]["source_sha"]
+        legacy["pair"]["restore_verified"] = True
+        row = diag.release(legacy, NOW)
+        self.assertIsNone(row["restore_verified"])
+        self.assertIsNone(row["brc"])
 
     def test_first_journal_conflicting_terminals_are_unknown(self):
         original = self.root / "h297-observer"
@@ -123,7 +169,9 @@ class ReleaseTests(unittest.TestCase):
         data["observed_at"] = stamp(181)
         stale = diag.release(data, NOW)
         self.assertIsNone(stale["source_sha"])
-        self.assertEqual(stale["brc"], BRC)
+        self.assertIsNone(stale["brc"])
+        self.assertIsNone(stale["restore_verified"])
+        self.assertEqual(stale["phase"], "committed")
         data["pair"]["observed_at"] = stamp(181)
         self.assertIsNone(diag.release(data, NOW)["brc"])
         self.assertEqual(diag.release(release(), NOW)["status"], "ok")

@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from tests.commander_cases import observation
 
 NOW = datetime(2026, 12, 29, 0, 0, tzinfo=UTC)
-SHA, BRC, WSS = "a" * 40, "b" * 40, "c" * 64
+SHA, BRC, WSS, PREVIOUS = "a" * 40, "b" * 40, "c" * 64, "d" * 40
 CASES = {
     "healthy": [],
     "pr_failed": ["github:pull_request"],
@@ -34,9 +34,11 @@ def commander(case="healthy"):
 
 def release(case="healthy"):
     return dict(observed_at=stamp(), marker_observed_at=stamp(15), source_sha=SHA, previous_available=True,
-                pair=dict(observed_at=stamp(10), phase="prepared" if case == "switch_pending" else "committed",
-                          expected_brc=BRC, expected_wss=WSS, brc=BRC, wss=WSS,
-                          restore_verified=True))
+                previous_sha=PREVIOUS,
+                restore=dict(source_sha=SHA, previous_sha=PREVIOUS, observed_at=stamp(3600), restore_verified=True),
+                pair=dict(source_sha=SHA, observed_at=stamp(10), progress_at=stamp(),
+                          phase="prepared" if case == "switch_pending" else "committed",
+                          expected_brc=BRC, expected_wss=WSS, brc=BRC, wss=WSS))
 
 
 def disk(case="healthy"):
