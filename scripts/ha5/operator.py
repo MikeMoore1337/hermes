@@ -77,14 +77,15 @@ async def bind(permit):
 
 async def schedule(permit, model):
     """No daemon, saved consent or automatic recovery in a later process."""
+    slot = d.instant(permit.approval.occurrence)
+    require(slot > time.time() and model.grant.limit(slot + 59) >= 1)
+
     from cron import jobs
     from gateway.run import start_gateway
     from gateway.session_cron import owner_for_home
     from hermes_cli.plugins import PluginContext, PluginManifest, get_plugin_manager
 
     require(not jobs.list_jobs(include_disabled=True))
-    slot = d.instant(permit.approval.occurrence)
-    require(slot > time.time() and model.grant.limit(slot + 59) >= 1)
     job = jobs.create_job(d.PROMPT, permit.approval.expression, name=d.NAME, timezone=d.ZONE, repeat=1,
                           deliver="local", model=MODEL, provider="workers-ai", enabled_toolsets=[],
                           catch_up=False, jitter_seconds=0)
@@ -124,18 +125,15 @@ async def schedule(permit, model):
     finally:
         permit.close()
         try:
-            permit.journal.revoke(permit.approval.binding)
+            if runner is None:
+                gateway.cancel()
+                await asyncio.wait_for(asyncio.gather(gateway, return_exceptions=True), 25)
+            else:
+                if not gateway.done():
+                    await asyncio.wait_for(runner.stop(), 20)
+                await asyncio.wait_for(gateway, 25)
         finally:
-            try:
-                if runner is None:
-                    gateway.cancel()
-                    await asyncio.wait_for(asyncio.gather(gateway, return_exceptions=True), 25)
-                else:
-                    if not gateway.done():
-                        await asyncio.wait_for(runner.stop(), 20)
-                    await asyncio.wait_for(gateway, 25)
-            finally:
-                jobs.remove_job(ident)
+            jobs.remove_job(ident)
 
 
 def run(mode, console, journal):
@@ -179,3 +177,6 @@ def run(mode, console, journal):
                 asyncio.run(schedule(permit, model))
         finally:
             permit.close()
+            # Consume a confirmed SEND even if startup fails before cron creates a job.
+            if isinstance(permit, Summary) and permit.approval is not None:
+                journal.revoke(permit.approval.binding)

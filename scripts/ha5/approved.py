@@ -178,9 +178,9 @@ class Summary(Permission):
         os.write(self.console.fd, (f"Бот @{self.username}. Личный чат {recipient}. "
                                    f"Один раз {at:%d.%m.%Y %H:%M} МСК.\n{text}\n").encode())
         require(self.console.ask(f"Для отправки этих строк введите SEND {recipient}") == "SEND " + recipient)
+        self.approval = d.Approval("", recipient, at.isoformat(), revision)
         require(time.time() < slot and self.journal.binding(self.bot, recipient) == revision)
         self.preview = text
-        self.approval = d.Approval("", recipient, at.isoformat(), revision)
 
     def access(self):
         self.check()

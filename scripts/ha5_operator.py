@@ -23,6 +23,18 @@ RESULT = {
 }
 
 
+def disk_mount():
+    """Reject volatile, unknown and stacked mounts. The operator must also verify volume reuse."""
+    if not os.path.ismount("/var/tmp"):
+        return False
+    filesystems = []
+    for row in Path("/proc/self/mountinfo").read_bytes().splitlines():
+        mount, details = row.split(b" - ", 1)
+        if mount.split()[4] == b"/var/tmp":
+            filesystems.append(details.split()[0])
+    return len(filesystems) == 1 and filesystems[0] in {b"ext4", b"xfs", b"btrfs"}
+
+
 def main(args):
     if len(args) != 1 or args[0] not in RESULT or sys.platform != "linux":
         return 2
@@ -45,7 +57,7 @@ def main(args):
                 info = get_version_info()
                 if (info.commit != COMMIT or info.derived_version != "1.1.2" or info.dirty
                         or info.distribution != "docker" or os.getuid() != 10000 or os.getgid() != 10000
-                        or not os.statvfs("/").f_flag & os.ST_RDONLY or not os.path.ismount("/var/tmp")
+                        or not os.statvfs("/").f_flag & os.ST_RDONLY or not disk_mount()
                         or Path("/var/run/docker.sock").exists() or Path("/tmp/owner").exists()
                         or "NoNewPrivs:\t1" not in Path("/proc/self/status").read_text()):
                     raise RuntimeError

@@ -15,7 +15,8 @@ import unittest
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
-from scripts.ha2.budget import Denied
+from scripts.ha2.budget import Denied, Snapshot
+from scripts.ha5_operator import disk_mount
 from scripts.ha5 import approved, delivery as d, operator, secure, transport
 from scripts.ha5.journal import Journal
 
@@ -41,6 +42,33 @@ class Permissions(unittest.TestCase):
             self.wire = secure.Transport(secure.OFFICIAL, BOT + ":" + secrets.token_urlsafe(27))
         self.args = (self.console, self.wire, NAME, self.book)
         self.at = datetime.fromtimestamp((int(time.time() // 60) + 2) * 60, ZoneInfo(d.ZONE))
+
+    def test_a_mount_point_alone_is_not_a_persistent_journal(self):
+        prefix = b"22 1 8:32 / /var/tmp rw,nosuid shared:5 - "
+        disk = prefix + b"ext4 /dev/test rw\n"
+        with patch("os.path.ismount", return_value=True), patch.object(Path, "read_bytes") as mounts:
+            for entry in (b"", disk * 2, disk.replace(b"/var/tmp", b"/tmp"),
+                          prefix + b"tmpfs tmpfs rw", prefix + b"ramfs ramfs rw",
+                          prefix + b"overlay overlay rw"):
+                mounts.return_value = entry
+                self.assertFalse(disk_mount())
+            mounts.return_value = disk
+            self.assertTrue(disk_mount())
+
+    def test_utc_rollover_after_send_consumes_binding_even_before_cron_startup(self):
+        self.book.bind(BOT, CHAT)
+        now = int(datetime(2026, 12, 31, 2, 59, tzinfo=ZoneInfo(d.ZONE)).timestamp())
+        self.console.ask.side_effect = ["2026-12-31 03:00", "SEND " + CHAT]
+        with (patch.dict(os.environ), patch("time.time", return_value=now),
+              patch.object(operator.ha5_auth, "identify", return_value=(BOT, NAME, self.wire)),
+              patch.object(operator.probe, "configure"), patch.object(operator.cron.diag, "LAB"),
+              patch.object(operator, "account") as account):
+            account.return_value.__enter__.return_value.grant = Snapshot(now, 1, 10, 1, 1, True)
+            with self.assertRaisesRegex(Denied, "no_current_grant"):
+                operator.run("--summary", self.console, self.book)
+        with self.assertRaises(Denied):
+            self.book.active(BOT)
+        self.socket.assert_not_called()
 
     def test_only_one_session_and_revocation_never_needs_network(self):
         with operator.exclusive(self.book):
