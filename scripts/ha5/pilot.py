@@ -17,14 +17,14 @@ from .journal import owner_journal
 from .telegram import OWNER, current
 
 
-def validate_execution(execution, approval, job, now, access_revision):
+def validate_execution(execution, approval, job, now, access_revision, *, access=None):
     if (execution.source != "builtin" or execution.job_id != approval.job
             or execution.job_name != d.NAME or not execution.execution_id
             or not approval.occurrence or not execution.scheduled_instant
             or d.instant(execution.scheduled_instant) != d.instant(approval.occurrence)
             or not 0 <= now - d.instant(approval.occurrence) < 120):
         raise Denied("unconfirmed_execution")
-    access = current()
+    access = current() if access is None else access()
     d.validate(job, approval, access)
     if access.revision != access_revision:
         raise Denied("access_changed")
@@ -45,20 +45,24 @@ def approved_prompt(message, occurrence):
 
 def register(ctx, ready, peer):
     """Both hooks must succeed for this exact native run. Model output never supplies an address."""
-    from cron import jobs
-
     if "HA5_PILOT" not in os.environ:
         return
     config = json.loads(os.environ["HA5_PILOT"])
     approval = d.Approval(**config["approval"])
     grant = Snapshot(**config["grant"])
-    ledger = owner_journal()
+    install(ctx, ready, approval, grant, owner_journal(), config["access_revision"], current,
+            lambda target, text, recheck: cron.send(peer, target, text, recheck))
+
+
+def install(ctx, ready, approval, grant, ledger, revision, access, send, *, preview=None):
+    from cron import jobs
+
     prepared = {}
 
     def guard(run):
         if not ready():
             raise Denied("channel_offline")
-        validate_execution(run, approval, jobs.get_job(approval.job), time.time(), config["access_revision"])
+        validate_execution(run, approval, jobs.get_job(approval.job), time.time(), revision, access=access)
         if ctx.cron_delivery_platforms() != ():
             raise Denied("unexpected_destination")
 
@@ -73,6 +77,8 @@ def register(ctx, ready, peer):
             d.check_slot(ledger, approval, run.scheduled_instant)
             Budget("/tmp/attempts.db").preflight("schedule", MODEL, grant, int(time.time()))
             text = cron.summary(datetime.fromisoformat(run.scheduled_instant))
+            if preview is not None and text != preview:
+                raise Denied("summary_changed")
             prepared[run.execution_id, turn_id] = text
             return {"context": f"<inbox>{text}</inbox>"}
         except Exception:
@@ -91,7 +97,7 @@ def register(ctx, ready, peer):
 
         try:
             d.deliver(ledger, approval, run.scheduled_instant, recheck,
-                      lambda target: asyncio.run(cron.send(peer, target, text, recheck)))
+                      lambda target: asyncio.run(send(target, text, recheck)))
         except Exception:
             jobs.pause_job(approval.job, reason="inspect_receiver")
             raise

@@ -13,7 +13,7 @@ from scripts.ha4_lab import ROOT, bundle
 from scripts.ha5 import clients
 
 MODULES = ("clients", "probe", "telegram", "transport", "channel", "pilot", "delivery", "cron", "api", "summary",
-           "owner", "journal", "secure")
+           "owner", "journal", "secure", "approved", "operator")
 
 
 def playwright(archive):
@@ -27,8 +27,13 @@ def playwright(archive):
     return base64.b64encode(raw).decode()
 
 
-def payload(neighbor=None, archive=None):
+def payload(neighbor=None, archive=None, *, owner_probe=None):
     data = bundle()
+    if owner_probe is not None:
+        path = "scripts/ha5/approved_probe.py"
+        data[path] = (ROOT / path).read_text(encoding="utf-8")
+    data["scripts/ha5_auth.py"] = (ROOT / "scripts/ha5_auth.py").read_text(encoding="utf-8")
+    data["scripts/ha5_operator.py"] = (ROOT / "scripts/ha5_operator.py").read_text(encoding="utf-8")
     entry = "plugins/ha5-inbox/desktop/plugin.js"
     data[entry] = (ROOT / entry).read_text(encoding="utf-8")
     data["scripts/ha2/schedule.py"] = (ROOT / "scripts/ha2/schedule.py").read_text(encoding="utf-8")
@@ -62,8 +67,8 @@ with open('/dev/null', 'w') as null:
     os.dup2(null.fileno(), 2)
 logging.disable(logging.CRITICAL)
 try:
-    from scripts.ha5.probe import run
-    report = run({neighbor!r})
+    from scripts.ha5.{"approved_probe" if owner_probe is not None else "probe"} import run
+    report = run({(owner_probe if owner_probe is not None else neighbor)!r})
 except Exception as error:
     # No logs, argument values, connection strings or supplied error text.
     frames = traceback.extract_tb(error.__traceback__)
@@ -93,14 +98,26 @@ def logout_passed(protocol):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--owner-probe", choices=("sent", "lost_ack"), help="Offline approval flow only")
+    parser.add_argument("--mirror", action="store_true", help="Use the local pinned mirror for --owner-probe")
     parser.add_argument("--playwright-core", type=Path, help="Local npm tarball matching the frontend lock")
     parser.add_argument("--screenshots", type=Path, help="New folder for synthetic card PNGs")
     args = parser.parse_args()
+    if args.mirror and not args.owner_probe or args.owner_probe and (args.screenshots or args.playwright_core):
+        parser.error("--owner-probe is separate from the browser probe and required for --mirror")
     if args.screenshots and not args.playwright_core:
         parser.error("--screenshots needs --playwright-core")
     before = lab.checkout()
     lab.pin.require(not before[1], "commit the lab before collecting evidence")
     lab.local_engine()
+    if args.owner_probe:
+        result = lab.exercise(True, probe=payload(owner_probe=args.owner_probe == "lost_ack"),
+                              pids=320, mirror=args.mirror)
+        if "failed" in result["probe"]:
+            raise RuntimeError(result["probe"])
+        lab.pin.require(lab.checkout() == before, "checkout changed")
+        print(json.dumps(dict(project_sha=before[0], **result), indent=2))
+        return
     started = time.monotonic()
     report = exercise(archive=args.playwright_core)
     # Pass only the synthetic conversation identifier to an independent empty home.

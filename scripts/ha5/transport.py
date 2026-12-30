@@ -86,6 +86,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             peer.messages.append(fields["text"])
+            peer.received_at = time.time()
             if peer.mode == "lost_ack":
                 self.close_connection = True
                 return

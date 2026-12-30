@@ -20,6 +20,7 @@
   },
   "approvals": {
     "authorize_bot": false,
+    "poll_for_binding": false,
     "bind_recipient": false,
     "reply_to_test_text": false,
     "send_one_summary": false

@@ -56,7 +56,7 @@ class TelegramPreparation(unittest.TestCase):
                           "expected_bot_id": None, "token_source": "private_prompt", "mode": "polling",
                           "max_consumers": 1, "require_empty_webhook": True,
                           "require_empty_queue_before_binding": True, "disable_fallback_ips": True},
-            "approvals": {"authorize_bot": False, "bind_recipient": False,
+            "approvals": {"authorize_bot": False, "poll_for_binding": False, "bind_recipient": False,
                           "reply_to_test_text": False, "send_one_summary": False},
             "binding": {"chat_type": "private", "user_id": None, "chat_id": None, "revision": None},
             "dialogue": {"enabled": False, "max_replies": 2, "direct_text_only": True, "max_utf16_units": 4096}},

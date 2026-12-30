@@ -32,6 +32,11 @@ def check(console, *, demo):
                 raise Denied("invalid_ceremony")
         return
 
+    bot, username, wire = identify(console)
+    secure.check_bot(wire, bot, username)
+
+
+def identify(console):
     if any(key.upper().startswith(("TELEGRAM_", "HA5_")) or key.upper().endswith("_PROXY")
            or key.upper() in {"SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"} for key in os.environ):
         raise Denied("ambient_config")
@@ -42,7 +47,7 @@ def check(console, *, demo):
         raise Denied("invalid_identity")
     os.write(console.fd, f"Только проверка @{username} на api.telegram.org. Без чтения сообщений.\n".encode())
     token = console.token(bot)
-    secure.check_bot(secure.Transport(secure.OFFICIAL, token), bot, username)
+    return bot, username, secure.Transport(secure.OFFICIAL, token)
 
 
 def interrupt(*_):

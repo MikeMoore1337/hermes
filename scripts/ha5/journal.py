@@ -93,6 +93,14 @@ class Journal:
             raise Denied("unbound")
         return rows[0][2]
 
+    def active(self, bot):
+        with self.transaction(read=True) as db:
+            rows = db.execute("SELECT recipient FROM binding WHERE active=1").fetchall()
+        if len(rows) != 1 or not re.fullmatch("[1-9][0-9]{0,18}", rows[0][0]):
+            raise Denied("unbound")
+        recipient = rows[0][0]
+        return recipient, self.binding(bot, recipient)
+
     def revoke(self, revision):
         with self.transaction() as db:
             if db.execute("UPDATE binding SET active=0 WHERE active=1 AND revision=?",

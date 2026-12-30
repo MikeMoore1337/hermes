@@ -1,9 +1,11 @@
-"""Narrow HTTPS transport for the isolated Gateway and the separate owner check."""
+"""HTTPS boundary for the simulator, owner preflight and scoped native requests."""
 
 import asyncio
 import http.client
 import json
+from pathlib import Path
 import ssl
+import stat
 from threading import Event
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -33,7 +35,13 @@ def context(origin, certificate):
         # Never load the simulator certificate, proxy, environment CA or TLS key log.
         if certificate is not None:
             raise Denied("invalid_trust")
-        ctx.load_verify_locations(cafile=ssl.get_default_verify_paths().openssl_cafile)
+        # Both the pinned Linux image and WSL Ubuntu ship the Debian system bundle.
+        # Python's compiled OpenSSL path need not exist in the image.
+        bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+        info = bundle.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise Denied("invalid_trust")
+        ctx.load_verify_locations(cafile=bundle)
     else:
         tg.local_url(origin)
         if not certificate:
@@ -54,9 +62,19 @@ class Transport:
         self._host, self._port = ((HOST, 443) if self._official
                                   else ("127.0.0.1", int(origin.rsplit(":", 1)[1])))
         self._token = token
+        self.bot = bot
 
-    def post(self, operation, body=b"", *, before_send=None):
-        if (operation not in (CHECKS if self._official else FIXTURE)
+    def post(self, operation, body=b"", *, before_send=None, permit=None):
+        if permit is not None:
+            from .approved import Poll, Summary
+
+            expected = {Poll: "getUpdates", Summary: "sendMessage"}.get(type(permit))
+            if (not self._official or not expected or operation != expected or permit.wire is not self
+                    or body or before_send is not None):
+                raise Denied("invalid_permit")
+            fields, before_send = permit.request()
+            body = urlencode(fields).encode()
+        elif (operation not in (CHECKS if self._official else FIXTURE)
                 or self._official and body or not isinstance(body, bytes) or len(body) > LIMIT):
             raise Denied("unexpected_method")
         if operation in SEND and not callable(before_send):
@@ -70,11 +88,11 @@ class Transport:
 
     def _post(self, operation, body, before_send):
         connection = http.client.HTTPSConnection(
-            self._host, self._port, timeout=40 if operation == "getUpdates" else 10,
+            self._host, self._port, timeout=40 if not self._official and operation == "getUpdates" else 10,
             context=self._context)
         connection.set_debuglevel(0)
         try:
-            if operation in SEND:
+            if before_send is not None:
                 # The worker may have waited in the executor and during the handshake.
                 connection.connect()
                 before_send()
