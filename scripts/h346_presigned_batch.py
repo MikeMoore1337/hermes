@@ -18,7 +18,7 @@ import stat
 from scripts.h15_presence_tls_preflight import PreflightError, check
 from scripts.h15_presence_tls_rotation import (
     IDENTITY, RotationError, RotationPaths, SERVICE, TLS_HOME,
-    _active_name, _exclusive, _file, _generation_name, _pending_name,
+    _active_name, _check_rollback_target, _exclusive, _file, _generation_name, _pending_name,
     _transaction, _trusted_expired_generation, _validate_layout, auto, stage,
 )
 
@@ -108,6 +108,14 @@ def _manifest(paths: RotationPaths) -> tuple[Path, tuple[dict, ...]]:
     return archive, tuple(slots)
 
 
+def _slot_index(paths: RotationPaths, slots: tuple[dict, ...], name: str, *, role: str) -> int:
+    pin = _der_digest(_file(paths.generations / name / "cert.pem"))
+    positions = [idx for idx, item in enumerate(slots) if item["der_sha256"] == pin]
+    if len(positions) != 1:
+        raise BatchError(f"{role}_LEAF_NOT_IN_APPROVED_BATCH")
+    return positions[0]
+
+
 def process(paths: RotationPaths, *, gid: int, now: dt.datetime | None = None,
             restart=None, probe=None, dry_run: bool = False) -> str:
     """One lock spans candidate selection, staging, and the real core rotation.
@@ -125,22 +133,20 @@ def process(paths: RotationPaths, *, gid: int, now: dt.datetime | None = None,
         extra["probe"] = probe
     with _exclusive(paths):
         _validate_layout(paths, gid=gid)
-        if _transaction(paths, gid=gid) is not None:
+        archive, slots = _manifest(paths)
+        rollback = _transaction(paths, gid=gid)
+        if rollback is not None:
+            _slot_index(paths, slots, rollback, role="ROLLBACK")
             if dry_run:
+                _check_rollback_target(paths, rollback, now=at)
                 return "PRESIGNED_BATCH=RECOVERY_REQUIRED"
             return auto(paths, gid=gid, now=at, **extra)
-        archive, slots = _manifest(paths)
         current = _active_name(paths, gid=gid)
         if current is None:
             raise BatchError("INITIAL_MIGRATION_REQUIRED")
         cert = paths.generations / current / "cert.pem"
         key = paths.generations / current / "key.pem"
-        current_pin = _der_digest(_file(cert))
-        positions = [idx for idx, item in enumerate(slots)
-                     if item["der_sha256"] == current_pin]
-        if len(positions) != 1:
-            raise BatchError("ACTIVE_LEAF_NOT_IN_APPROVED_BATCH")
-        idx = positions[0]
+        idx = _slot_index(paths, slots, current, role="ACTIVE")
         try:
             check(paths.ca, cert, key, min_valid_days=3,
                   now=at, key_group_readable=True)
@@ -152,6 +158,9 @@ def process(paths: RotationPaths, *, gid: int, now: dt.datetime | None = None,
         if idx + 1 >= len(slots):
             raise BatchError("PRESIGNED_BATCH_EXHAUSTED_OWNER_RENEWAL_REQUIRED")
         candidate = slots[idx + 1]
+        if not (dt.datetime.fromisoformat(candidate["not_before"]) <= at
+                < dt.datetime.fromisoformat(candidate["not_after"])):
+            raise BatchError("NEXT_SLOT_OUTSIDE_WINDOW_OWNER_REVIEW_REQUIRED")
         leaf_path = archive / (candidate["slot"] + ".pem")
         key_path = archive / (candidate["slot"] + ".key")
         cert_bytes = _private_file(leaf_path, uid=paths.owner_uid)
@@ -162,9 +171,18 @@ def process(paths: RotationPaths, *, gid: int, now: dt.datetime | None = None,
         pending = _pending_name(paths, gid=gid)
         if pending is not None and pending != target:
             raise BatchError("PENDING_CANDIDATE_NOT_APPROVED")
-        if pending is None and (paths.generations / target).exists():
+        generation = paths.generations / target
+        if pending is None and (generation.exists() or generation.is_symlink()):
             raise BatchError("FAILED_CANDIDATE_REQUIRES_OWNER_REVIEW")
+        # A fresh stage validates the archive pair itself. Resuming a pending
+        # stage must not bypass that check if the archive has since changed.
+        if dry_run or pending is not None:
+            check(paths.ca, leaf_path, key_path, min_valid_days=3, now=at,
+                  root_owned=paths.owner_uid == 0)
         if dry_run:
+            if pending is not None:
+                check(paths.ca, generation / "cert.pem", generation / "key.pem",
+                      min_valid_days=3, now=at, key_group_readable=True)
             return "PRESIGNED_BATCH=WOULD_STAGE_" + candidate["slot"]
         if pending is None:
             staged = stage(paths, leaf=leaf_path, key=key_path, gid=gid, now=at)
