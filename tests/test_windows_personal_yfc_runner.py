@@ -170,11 +170,13 @@ if os.name == "nt":
                 def poll(self): return 7
                 def close(self): self.closed = True
             probe = Process()
+            stages = []
             with patch.object(runner.bundle, "verify", return_value=DIGEST), \
                  patch.object(runner, "YfcDevPsecTerminal", return_value=probe), \
                  patch.object(runner.worker, "serve") as serve:
                 with self.assertRaises(runner.YfcRunnerDenied):
-                    runner.run(self.raw, **self.args)
+                    runner.run(self.raw, **self.args, checkpoint=stages.append)
+                self.assertEqual(stages[-1], "isolation_probe")
                 self.assertTrue(probe.closed)
                 serve.assert_not_called()
 

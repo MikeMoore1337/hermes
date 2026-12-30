@@ -460,6 +460,17 @@ class PersonalWorkerTests(unittest.TestCase):
             worker.serve(self.raw, **self.args)
         self.assertTrue(process.closed)
 
+    def test_dispatcher_exit_before_ready_cleans_up_without_opening_session(self):
+        from device_fabric.windows_personal_appcontainer_pipe import DispatcherExited
+        process, broker = MagicMock(), MagicMock()
+        self.args.update(start_dispatcher=lambda: process, terminal_broker=broker,
+                         bridge_factory=MagicMock(side_effect=DispatcherExited()))
+        with patch.object(worker, "run_session") as session:
+            self.assertEqual(worker.serve(self.raw, **self.args), "dispatcher_exited")
+        process.close.assert_called_once()
+        broker.close.assert_called_once()
+        session.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

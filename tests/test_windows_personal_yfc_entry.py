@@ -71,6 +71,76 @@ if os.name == "nt":
                 attach.assert_not_called()
                 run.assert_not_called()
 
+        def simulate(self, outcomes, *, on_pause=None, sid=SID):
+            client = types.ModuleType("websockets.sync.client")
+            client.connect = lambda *_a, **_k: None
+            replay = types.SimpleNamespace(claim=lambda _id: True, contains=lambda _id: False)
+            checkpoints = []
+            def note(stage, retry=0):
+                checkpoints.append((stage, retry))
+            with patch.dict(sys.modules, {"websockets.sync.client": client}), \
+                 patch.object(sys, "path", list(sys.path)), patch.object(entry, "load_ca", return_value=CA), \
+                 patch.object(entry.bundle, "verify", return_value=DIGEST), \
+                 patch.object(entry.private_tls, "private_websocket_connector", return_value=client.connect), \
+                 patch.object(entry, "PersonalReplay", return_value=replay), \
+                 patch.object(entry, "current_sid", return_value=sid), \
+                 patch.object(entry, "attach_current_worker") as attach, \
+                 patch.object(entry, "run", side_effect=outcomes) as run, \
+                 patch.object(entry.time, "sleep", side_effect=on_pause) as pause:
+                code = entry.main(["--run"], checkpoint=note)
+            attach.assert_called_once_with()
+            for call in run.call_args_list:
+                self.assertIs(call.kwargs["claim_call"], replay.claim)
+                self.assertIs(call.kwargs["claim_exists"], replay.contains)
+            return code, run.call_count, [c.args[0] for c in pause.call_args_list], checkpoints
+
+        def test_early_dispatcher_exit_rebuilds_worker_then_respects_terminal_outcome(self):
+            for stop, expected in (("grant_inactive", 0), ("owner_changed", 20),
+                                   ("isolation_lost", 21), ("unknown", 2), (ValueError("private"), 2)):
+                with self.subTest(stop=stop):
+                    code, calls, delays, events = self.simulate(["dispatcher_exited", stop])
+                    self.assertEqual((code, calls, delays), (expected, 2, [5]))
+                    self.assertIn(("dispatcher_exited", 1), events)
+
+        def test_repeated_early_exit_hits_backoff_limit_and_preserves_code_2(self):
+            code, calls, delays, events = self.simulate(["dispatcher_exited"] * 5)
+            self.assertEqual((code, calls, delays), (2, 4, [5, 15, 60]))
+            self.assertEqual(events[-1], ("dispatcher_exited", 0))
+
+        def test_configuration_replaced_during_backoff_stops_before_new_attempt(self):
+            private = self.base / entry.APP_NAME / "worker-private"
+            code, calls, delays, events = self.simulate(["dispatcher_exited", "grant_inactive"],
+                on_pause=lambda _: (private / "device.json").write_bytes(b"changed"))
+            self.assertEqual((code, calls, delays), (2, 1, [5]))
+            self.assertEqual(events[-1], ("retry_state", 0))
+
+        def test_changed_sid_during_backoff_is_a_terminal_stop(self):
+            code, calls, delays, _ = self.simulate(["dispatcher_exited", "grant_inactive"],
+                                                   sid=SID + "1")
+            self.assertEqual((code, calls, delays), (20, 1, [5]))
+
+        def test_retry_rechecks_grant_before_starting_any_second_dispatcher(self):
+            from unittest.mock import Mock
+            from device_fabric import windows_personal_commander_worker as worker
+            from device_fabric.windows_personal_appcontainer_pipe import DispatcherExited
+            grant = Mock(side_effect=[True, False])
+            start = Mock()
+            verify = Mock(return_value=DIGEST)
+            def serve(raw, **options):
+                return worker.serve(raw, ca=options["ca"], current_sid=options["current_sid"],
+                    verify_bundle=verify, isolation_verified=lambda: True, attach_job=options["attach_job"],
+                    start_dispatcher=start, connector=options["connector"],
+                    status_factory=lambda *_: grant, claim_call=options["claim_call"],
+                    bridge_factory=Mock(side_effect=DispatcherExited()), decrypt=lambda *_a, **_kw: TOKEN,
+                    checkpoint=options["checkpoint"])
+            with patch.object(worker, "run_session") as session:
+                code, calls, delays, events = self.simulate(serve)
+            self.assertEqual((code, calls, delays), (2, 2, [5]))
+            self.assertEqual(events[-1], ("grant", 0))
+            self.assertEqual((verify.call_count, grant.call_count), (2, 2))
+            start.assert_called_once()
+            session.assert_not_called()
+
         def test_outage_retries_and_revocation_stops_without_reattaching_job(self):
             package = types.ModuleType("websockets")
             package.__path__ = []

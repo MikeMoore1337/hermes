@@ -353,12 +353,55 @@ closes its dispatcher and terminal sessions even if a later scan would succeed.
 Project scans remain point-in-time checks. The filesystem boundary during a
 running command requires separate verification.
 
-For a stopped personal worker, check the last result of the existing
-`HermesCommanderYfcPersonal` scheduled task. The Stage 2B entry point reports
-`20` for a changed owner, `21` for lost isolation, and `2` for a startup or
-unexpected failure. An inactive grant produces `0`. These codes do not start a
-new worker. Earlier versions also reported `0` for some stops, so their last
-result alone cannot distinguish the causes.
+**Windows personal worker recovery (#454, #1063).** Compare the last run time
+and result of `HermesCommanderYfcPersonal` with the local UTC evidence below.
+The task still runs at owner logon. No scheduler-wide restart rule applies.
+
+| Result | Operator interpretation |
+|---|---|
+| `0` | An established session observed an inactive grant. Leave it stopped. |
+| `20` | Owner changed. Check the task identity before any new launch. |
+| `21` | Isolation was lost. Resolve the confinement failure before restarting. |
+| `2` | Startup, verification, unexpected failure or exhausted startup retries. Check the recorded stage. |
+
+After the updated pinned bootstrap runs, the existing owner-protected
+`%LOCALAPPDATA%\HermesCommanderPersonalPsec\worker-private` directory can hold
+two small local snapshots. `worker-last-failure.json` records the last exit
+with code 2. `worker-last-retry.json` records the last scheduled in-process retry.
+Each file is replaced atomically. Fields are `schema`, UTC `at`, allowlisted
+`stage`, `exit_code` (null on retry) and `retry` (zero on exit). No exception
+text, token, identity, project path, tool arguments or command output is saved.
+The files are never sent to the relay. They are historical, never a health
+signal. A pre-bootstrap pin failure, unsafe directory, failed write or abrupt
+process termination can leave old or missing evidence. Never infer the cause
+of an earlier exit from a later snapshot.
+
+- `manifest`, `verifier`, `bundle`, `dependency` and `search_pins` require
+  checking the approved release and pins. `configuration`, `ca`, `unseal`,
+  `grant`, `replay`, `job` and `isolation_probe` identify the last check reached.
+  A rejected initial grant or invalid TLS identity stops startup. A TLS EOF
+  while checking status supplies no authorization and follows the existing
+  temporary outage path. Reconnection requires a fresh positive grant.
+- `dispatcher_exited` is eligible only after observed child exit before any
+  ready-frame bytes and before a session opens. The entry point waits 5, 15
+  and 60 seconds, at most three retries per process. It checks owner SID,
+  configuration, manifest and CA again, then repeats bundle, isolation and
+  grant checks. Drift stops the retry at `retry_state`. A partial or invalid
+  handshake and unknown failures stop without this retry. A failed project
+  reload retains its checked configuration rollback.
+- The existing `dispatcher_failed` and `reconnect_exhausted` paths wait 60
+  seconds per cycle. The same OS job and durable replay journal remain in
+  use. Recovery never resends a tool call or restores a terminal session.
+
+Deployment requires separate Windows owner approval. Preserve the existing
+task action, bootstrap, release and sealed state privately for rollback.
+Stage the matched bootstrap and release, regenerate the manifest and action
+pins, and verify the limited interactive owner task before a controlled start.
+Preserve the device identity, CA, SSH tunnel and replay journal. Confirm fresh
+authenticated presence, including after a synthetic recovery rehearsal.
+On failure stop the candidate and restore the matching previous action and
+release without reverting replay claims. A repository update alone cannot
+restart an already stopped Windows process.
 
 On the Windows personal terminal, termination is requested against the retained
 job handle, and success requires observing the terminal process exited and the

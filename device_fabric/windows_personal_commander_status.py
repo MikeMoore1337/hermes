@@ -47,6 +47,9 @@ def bearer_state(config: private.PrivateRelay, *, device_id: str, bearer: str,
                 and data["schema"] == SCHEMA and data["device_id"] == device_id
                 and data["active"] is True and data["owner_bound"] is True
                 and json.dumps(data, separators=(",", ":")).encode("ascii") == raw)
+    except ssl.SSLEOFError:
+        # A dropped status connection is not an authoritative grant decision.
+        return None
     except ssl.SSLError:
         return False
     except (OSError, TimeoutError, http.client.RemoteDisconnected):
