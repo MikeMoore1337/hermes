@@ -274,8 +274,12 @@ function SignalPanel({snapshot,error}){
   </section>
  </aside>;
 }
+function entryView(){
+ if(window.location.pathname==="/hermes-brc")return "commander";
+ return window.location.pathname==="/"&&window.location.hash==="#inbox"?"inbox":"all";
+}
 function OperatorApp({authMode,onLogout,theme,onTheme}){
- const [view,setView]=useState(()=>window.location.pathname==="/hermes-brc"?"commander":"all");
+ const [view,setView]=useState(entryView);
  const [menuOpen,setMenuOpen]=useState(false);
  const [activeWidget,setActiveWidget]=useState(null);
  const [snapshot,setSnapshot]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
@@ -317,7 +321,7 @@ function OperatorApp({authMode,onLogout,theme,onTheme}){
  useEffect(()=>{
   const restore=()=>{
    window.dispatchEvent(new Event("hermes:orbit-view-change"));
-   setView(window.location.pathname==="/hermes-brc"?"commander":"all");
+   setView(entryView());
    setActiveWidget(null);setMenuOpen(false);
   };
   window.addEventListener("popstate",restore);
@@ -333,7 +337,9 @@ function OperatorApp({authMode,onLogout,theme,onTheme}){
   // including the mobile navigation that has no .nav-link event target.
   window.dispatchEvent(new Event("hermes:orbit-view-change"));
   const target=key==="commander"?"/hermes-brc":"/";
-  if(window.location.pathname!==target)window.history.pushState({view:key},"",target);
+  if(window.location.pathname!==target||(window.location.hash==="#inbox"&&key!=="inbox")){
+   window.history.pushState({view:key},"",target);
+  }
   setView(key);setActiveWidget(null);setMenuOpen(false);
   if(menuOpen)requestAnimationFrame(()=>document.getElementById("main-content")?.focus());
  };

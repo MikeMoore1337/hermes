@@ -66,6 +66,17 @@ async function safeSynthetic(page,response=inbox(incidents),status=200){
  });
  return violations;
 }
+test("HA-5 opens only the authenticated Inbox fragment",async({page})=>{
+ const leaks=await safeSynthetic(page);
+ await page.goto("/#inbox");
+ await expect(page.getByRole("heading",{name:"Operator Inbox"})).toBeVisible();
+ await expect(page.getByText("Ops Watch",{exact:true}).first()).toBeVisible();
+ await page.goto("/#other");
+ await expect(page.getByRole("heading",{name:"Operator Inbox"})).toHaveCount(0);
+ await page.goBack();
+ await expect(page.getByRole("heading",{name:"Operator Inbox"})).toBeVisible();
+ expect(leaks).toEqual([]);
+});
 async function openInbox(page){
  await page.goto("/");
  // Navigation is part of existing authenticated Atlas app.

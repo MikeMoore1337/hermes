@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Control Center · Макет HA-5.2 v1</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0e131b;color:#f1f5fa;font:16px/1.45 "Segoe UI",sans-serif}
+main{max-width:1070px;margin:auto;padding:28px}
+header,footer,.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,p{margin:0}
+h1{font-size:25px;letter-spacing:-.6px}
+small,.top,aside{color:#afbed1;font-size:14px}
+aside{margin-top:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));gap:16px;margin-top:22px}
+article{background:#171f2c;border:1px solid #334053;border-radius:16px;display:flex;flex-direction:column;min-width:0;padding:20px;overflow-wrap:anywhere}
+.top{font-variant-numeric:tabular-nums;gap:6px}
+h2{display:flex;align-items:center;gap:10px;font-size:21px;letter-spacing:-.35px;margin:12px 0 7px;line-height:1.25}
+svg{width:22px;height:22px;flex:none;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.step{color:#bccbde;margin:5px 0 18px;font-size:15px}
+footer{margin-top:auto;border-top:1px solid #303d50;padding-top:12px;gap:4px}
+button{color:#f2f6ff;background:#26344a;border:1px solid #435570;font:600 15px "Segoe UI",sans-serif;cursor:pointer;border-radius:9px;min-height:44px;padding:8px 13px;display:flex;align-items:center;gap:8px}
+button svg{width:18px;height:18px}
+button.link{color:#90bdff;background:transparent;border-color:transparent;padding-inline:5px}
+button:focus-visible{outline:3px solid #89bcff;outline-offset:3px}
+button:enabled:hover{background:#364968}
+button:disabled{opacity:.68;cursor:wait}
+dialog{background:#171f2c;color:inherit;border:1px solid #475972;border-radius:16px;max-width:min(420px,95vw);padding:24px}
+dialog::backdrop{background:#050a12b8}
+dialog button{margin-top:18px}
+@media(max-width:500px){main{padding:18px 12px}article{padding:16px}header{gap:4px}h1{font-size:22px}h2{font-size:20px}.grid{margin-top:16px}}
+@media(max-width:365px){footer button{width:100%;justify-content:center}}
+</style>
+<main>
+<header><h1>Control Center · Сводка</h1><small>Макет HA-5.2 v1 · Тестовые данные</small></header>
+<aside>Шесть состояний одной сводки. Время московское, 29 декабря. «Входящие» откроются в отдельной вкладке после проверки доступа. В макете переход показан в окне.</aside>
+<div class="grid"></div>
+</main>
+<dialog aria-labelledby="detail"><small>Control Center · Входящие</small><h2 id="detail">Подробности</h2><p></p><form method="dialog"><button>Вернуться к сводке</button></form></dialog>
+<script>
+const icons={
+  ok:'M22 11v1a10 10 0 1 1-6-9 M22 4 12 14l-3-3',
+  warn:'M12 3 2 21h20L12 3Z M12 10v4 M12 17v.1',
+  wait:'M21 12a9 9 0 1 1-9-9 M12 7v5l3 2',
+  error:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9l6 6m0-6-6 6',
+  refresh:'M21 4v6h-6 M3 20v-6h6 M4 8a9 9 0 0 1 16 1 M20 16a9 9 0 0 1-16-1',
+  open:'M15 3h6v6 M21 3 10 14 M17 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h6'
+}
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+icons[k]+'"/></svg>'
+const states=[
+ ['ok','#5ee1b3','Проверено в 03:00','Свежие данные 7 из 7','Всё в порядке','Открытых инцидентов нет.','Действий не требуется.'],
+ ['warn','#ffb676','Проверено в 03:00','Свежие данные 7 из 7','Нужно вмешательство','Повторяются ошибки обработки очереди.','Проверьте открытый эпизод Ops Watch.'],
+ ['wait','#89baff','Идёт проверка','Время пока неизвестно','Получаем сводку','Ждём ответ от Gateway.','Можно вернуться в чат или открыть «Входящие».'],
+ ['warn','#ffcf80','Проверено в 03:00','Свежие данные 6 из 7','Данные неполные','Нет проверенных данных Ops Watch.','Проверьте доступность источника и время снимка.'],
+ ['error','#ff978f','Последняя проверка в 02:50','Данные устарели','Gateway недоступен','Текущее состояние неизвестно.','Обновите сводку или откройте «Входящие».'],
+ ['ok','#5ee1b3','Проверено в 03:00','Свежие данные 7 из 7','Работа восстановлена','В 02:50 Ops Watch зафиксировал восстановление.','Открытых инцидентов нет. Действий не требуется.']
+]
+const modal=document.querySelector('dialog')
+function draw(card,i){
+ const [sign,color,time,count,title,reason,step]=states[i]
+ card.innerHTML='<div class="top"><span>'+time+'</span><span>'+count+'</span></div>'+
+  '<h2 style="color:'+color+'">'+icon(sign)+title+'</h2><p>'+reason+'</p><p class="step">'+step+'</p>'+
+  '<footer><button '+(i===2?'disabled':'')+'>'+icon('refresh')+(i===2?'Обновляем':'Обновить')+'</button>'+
+  '<button class="link">Во «Входящие»'+icon('open')+'</button></footer>'
+ card.querySelector('button').onclick=()=>{
+  draw(card,2)
+  setTimeout(()=>{draw(card,i===4?5:i);card.querySelector('button').focus()},750)
+ }
+ card.querySelector('.link').onclick=()=>{
+  modal.querySelector('p').textContent=reason+' '+step
+  modal.showModal()
+ }
+}
+states.forEach((state,i)=>{
+ const card=document.createElement('article')
+ card.setAttribute('aria-live','polite')
+ draw(card,i)
+ document.querySelector('.grid').append(card)
+})
+</script>
+</html>

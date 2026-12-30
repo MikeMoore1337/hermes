@@ -1,0 +1,66 @@
+{
+  "profile": "ha5-telegram-1156",
+  "enabled": false,
+  "engine": {
+    "tag": "v1.1.2",
+    "commit": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+    "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42"
+  },
+  "transport": {
+    "platform": "telegram",
+    "dedicated_bot": true,
+    "expected_bot_username": null,
+    "expected_bot_id": null,
+    "token_source": "private_prompt",
+    "mode": "polling",
+    "max_consumers": 1,
+    "require_empty_webhook": true,
+    "require_empty_queue_before_binding": true,
+    "disable_fallback_ips": true
+  },
+  "approvals": {
+    "authorize_bot": false,
+    "poll_for_binding": false,
+    "bind_recipient": false,
+    "reply_to_test_text": false,
+    "send_one_summary": false
+  },
+  "binding": {
+    "chat_type": "private",
+    "user_id": null,
+    "chat_id": null,
+    "revision": null
+  },
+  "dialogue": {
+    "enabled": false,
+    "max_replies": 2,
+    "direct_text_only": true,
+    "max_utf16_units": 4096
+  },
+  "delivery": {
+    "enabled": false,
+    "source": "ha4_inbox",
+    "synthetic_only": true,
+    "lines": 2,
+    "approved_text": null,
+    "occurrence": null,
+    "max_attempts": 1,
+    "on_unknown": "pause_until_reconciled",
+    "receipt_store": "ha5-pilot.db"
+  },
+  "model_transport": "ha2_loopback_only",
+  "cron": {
+    "name": "ha5-owner-inbox",
+    "prompt": "Return the supplied owner summary verbatim.",
+    "schedule": null,
+    "timezone": "Europe/Moscow",
+    "paused": true,
+    "repeat": 1,
+    "deliver": "local",
+    "catch_up": false,
+    "jitter_seconds": 0,
+    "enabled_toolsets": [],
+    "model": "@cf/openai/gpt-oss-20b",
+    "provider": "workers-ai"
+  }
+}
