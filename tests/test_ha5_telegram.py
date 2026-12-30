@@ -121,6 +121,12 @@ class TelegramAccess(unittest.TestCase):
                 model_scope({"messages": [{"role": "system", "content": marker}, *plain["messages"]]},
                             "fixture", OWNER.recipient)
 
+    def test_full_request_guard_includes_numeric_ids_and_metadata_keys(self):
+        for metadata in ({"chat_id": int(OWNER.recipient)}, {"trace": [int(OWNER.recipient)]},
+                         {OWNER.recipient: 1}, {"fixture": True}):
+            with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, "telegram_scope"):
+                model_scope({"metadata": metadata, "messages": []}, "fixture", OWNER.recipient)
+
     def test_only_a_direct_message_from_the_current_owner_enters(self):
         tg.authorize(direct(), OWNER)
         for obj, field, value in (

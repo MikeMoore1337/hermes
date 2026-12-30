@@ -153,11 +153,14 @@ def model_scope(body, *forbidden):
     def strings(value):
         if isinstance(value, str):
             yield value
+        elif type(value) in (int, float):
+            yield str(value)
         elif isinstance(value, list):
             for part in value:
                 yield from strings(part)
         elif isinstance(value, dict):
-            for part in value.values():
+            for key, part in value.items():
+                yield str(key)
                 yield from strings(part)
 
     check(not body.get("tools") and not any(marker in text for text in strings(body)
