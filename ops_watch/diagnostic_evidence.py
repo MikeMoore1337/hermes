@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from typing import NamedTuple
 
 from ops_watch.core import DESKTOP_QUOTA_CODES, INCIDENT_CODES
 
@@ -97,6 +98,92 @@ def _ack(row, created, now):
     return None  # An invalid ACK cannot erase the incident itself.
 
 
+class _Transition(NamedTuple):
+    ident: int
+    code: str
+    phase: str
+    created: datetime
+
+
+def _transition(row, now):
+    ident, fingerprint, phase, at = row
+    code = fingerprint.removeprefix("ops:")
+    created = timestamp(at)
+    if (code not in INCIDENT_CODES or fingerprint != "ops:" + code
+            or phase not in ("new", "resolved") or created > now):
+        raise ValueError("transition")
+    return _Transition(_event_id(ident), code, phase, created)
+
+
+def _prior_opening(db, code, before, start):
+    # Seek the immediate predecessor, never search past a resolution for
+    # an older 'new'. Adjacent duplicate openings are ambiguous.
+    prior = db.execute(
+        "SELECT id,fingerprint,phase,created_at FROM events "
+        "WHERE fingerprint=? AND id<? ORDER BY id DESC LIMIT 2",
+        ("ops:" + code, before)).fetchall()
+    if not prior:
+        return None
+    try:
+        opening = _transition(prior[0], start)
+        if opening.phase != "new" or opening.created >= start:
+            return None
+        if len(prior) == 2 and _transition(prior[1], opening.created).phase != "resolved":
+            return None
+        return opening
+    except INVALID:
+        # Invalid optional context must not erase the validated recent rows.
+        return None
+
+
+def _history_window(db, now, active, held):
+    """Keep the daily transitions and their actual openings in one bounded frame."""
+    tail = db.execute("SELECT id,fingerprint,phase,created_at FROM events ORDER BY id DESC LIMIT ?",
+                      (LIMIT + 1,)).fetchall()
+    rows = [_transition(row, now) for row in reversed(tail[:LIMIT])]
+    start = now - timedelta(days=1)
+    if len(tail) <= LIMIT:
+        return rows, False
+    if timestamp(tail[LIMIT][3]) >= start:
+        return rows, True
+
+    # Only an expired recovery and its expired opening can give up slots.
+    # Remove the opening first so its old recovery cannot close another episode.
+    first, last, expired, conflicts = {}, {}, [], set()
+    for row in rows:
+        first.setdefault(row.code, row)
+        prior = last.get(row.code)
+        if prior and (prior.created > row.created or prior.phase == row.phase == "new"):
+            conflicts.add(row.code)
+        if row.phase == "resolved" and row.created < start:
+            if prior and prior.phase == "new":
+                expired.append(prior)
+            expired.append(row)
+        last[row.code] = row
+    # Preserve contradictory evidence for replay without blocking other codes.
+    slots = [row.ident for row in expired if row.code not in conflicts]
+
+    # First protect active issues, then in-window recoveries, then paused
+    # context. Replaying a missing opening must never manufacture a recovery.
+    needed = [code for code in active if code not in first]
+    for code, row in first.items():
+        if row.phase != "resolved" or row.created < start or code in conflicts:
+            continue
+        expected = "new" if code in active or code in held else "resolved"
+        if last[code].phase == expected:
+            needed.append(code)
+    needed.extend(code for code in held if code not in first)
+    openings = []
+    for code in needed:
+        if len(openings) == len(slots):
+            break
+        opening = _prior_opening(db, code, rows[0].ident, start)
+        if opening:
+            openings.append(opening)
+    omitted = set(slots[:len(openings)])
+    return sorted(openings) + [row for row in rows if row.ident not in omitted], False
+
+
 def incidents(directory, now, *, desktop_paused=False):
     if type(desktop_paused) is not bool:
         raise ValueError("invalid desktop pause")
@@ -130,14 +217,9 @@ def incidents(directory, now, *, desktop_paused=False):
         if (_codes(findings) != active or not os.path.samestat(observed, heartbeat.lstat())
                 or not os.path.samestat(meta, path.lstat())):
             raise ValueError("inconsistent observation")
-        rows = db.execute("SELECT id,fingerprint,phase,created_at FROM events ORDER BY id DESC LIMIT ?",
-                          (LIMIT + 1,)).fetchall()
+        rows, more = _history_window(db, now, active, held)
         events, seen_acks = [], set()
-        for ident, fingerprint, phase, at in reversed(rows[:LIMIT]):
-            code = fingerprint.removeprefix("ops:")
-            created = timestamp(at)
-            if code not in INCIDENT_CODES or fingerprint != "ops:" + code or phase not in ("new", "resolved") or created > now:
-                raise ValueError("transition")
+        for ident, code, phase, created in rows:
             ack = None
             if "delivery_receipts" in tables:
                 receipt = db.execute(
@@ -149,9 +231,9 @@ def incidents(directory, now, *, desktop_paused=False):
                         if receipt[4] in seen_acks:
                             ack = None  # One Telegram message cannot acknowledge two transitions.
                         seen_acks.add(receipt[4])
-            events.append(dict(id=_event_id(ident), code=code, phase=phase, at=iso(created), ack=ack))
+            events.append(dict(id=ident, code=code, phase=phase, at=iso(created), ack=ack))
     result = dict(observed_at=iso(datetime.fromtimestamp(observed.st_mtime, UTC)),
-                  active=active, events=events, more=len(rows) > LIMIT and timestamp(rows[LIMIT][3]) >= now - timedelta(days=1))
+                  active=active, events=events, more=more)
     if desktop_paused:
         result["paused_desktop"] = held  # Empty still records an intentional pause.
     return result
