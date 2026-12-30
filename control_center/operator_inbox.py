@@ -320,7 +320,7 @@ def read_owner_inbox(*, snapshot_path=DEFAULT_OUTPUT, brc_snapshot_path=BRC_OUTP
 
 
 def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime | None = None,
-             diagnostic_sources=None) -> dict:
+             diagnostic_sources=None, runtime_flags=()) -> dict:
     """Only fixed labels and counts are copied. Never expose raw job IDs or error strings."""
     clock = now or dt.datetime.now(dt.timezone.utc)
     clock = clock.astimezone(dt.timezone.utc)
@@ -403,6 +403,19 @@ def assemble(overview: dict | None, scheduler: dict | None, *, now: dt.datetime 
                          hint="Обновить исходный снимок. Не считать состояние служб здоровым.",
                          evidence="/api/overview"),
                 "title": "Нет подтверждения свежести служб", "detail": coverage["systemd"]["details"],
+            })
+    # Optional HA-6 lab projection, never populated from HTTP or a legacy overview.
+    # Only fixed codes may add alerts. They cannot suppress any existing finding.
+    for key, title, detail in (
+        ("original_gateway", "Gateway Hermes", "Запуск, версия или состояние Gateway не подтверждены."),
+        ("bounded_worker", "H-01 Ops AI", "Состояние ограниченного обработчика не подтверждено."),
+    ):
+        if key in runtime_flags:
+            events.append({
+                **_event("systemd", key, category="failure", severity="critical", status="failure",
+                         observed=None, hint="Сверить допуск и свежий снимок службы. Запуск недоступен.",
+                         evidence="/api/overview"),
+                "title": title, "detail": detail,
             })
     if scheduler is not None:
         if (isinstance(scheduler, dict) and scheduler.get("schema") == 1

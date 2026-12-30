@@ -171,6 +171,10 @@ with open(os.environ["MOCK_SYSTEMCTL_CALLS"], "a", encoding="utf-8") as calls:
     calls.write(json.dumps(a) + "\\n")
 if a[:2] == ["is-active", "--quiet"]:
     name = a[2]
+    if name == "hermes-agent-sandbox.service":
+        mode = os.environ["MOCK_LEGACY_GATEWAY"]
+        switched = pathlib.Path(os.environ["MOCK_RESTART_COUNT"]).exists()
+        sys.exit(0 if mode == "active" or (mode == "late" and switched) else 3)
     if name == "hermes-control-center.service":
         p = pathlib.Path(os.environ["MOCK_SYSTEM_COUNT"])
         n = int(p.read_text()) + 1 if p.exists() else 1
@@ -217,7 +221,7 @@ if "unittest" in sys.argv:
         return sha, data
 
     def deploy(self, http="200:ok", sha=None, digest=None, data=None, stop_at=0, command=None, mutate_gc=False,
-               disk_available=8 * 1024**3, disk_drop_at=0, log_overflow=False):
+               disk_available=8 * 1024**3, disk_drop_at=0, log_overflow=False, legacy="inactive"):
         env = dict(os.environ, SSH_ORIGINAL_COMMAND=command or
                    ("deploy " + (sha or self.sha) + " " + (digest or self.digest)),
                    MOCK_HTTP=http, MOCK_HTTP_COUNT=str(self.dir / "curl-count"),
@@ -225,6 +229,7 @@ if "unittest" in sys.argv:
                    MOCK_RESTART_COUNT=str(self.dir / "restart-count"),
                    MOCK_STOP_AT=str(stop_at), MOCK_CLOCK=str(self.clock),
                    MOCK_GC_MUTATE=str(self.base / "scripts" / "h01_docker_gc_safe.py") if mutate_gc else "",
+                   MOCK_LEGACY_GATEWAY=legacy,
                    MOCK_SYSTEMD_ARGS=str(self.dir / "systemd-args.jsonl"),
                    MOCK_DISK_COUNT=str(self.dir / "disk-count"),
                    MOCK_DISK_AVAILABLE=str(disk_available),
@@ -705,6 +710,26 @@ if "unittest" in sys.argv:
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         self.assertIn(("ALREADY_DEPLOYED=" + self.sha).encode(), r.stdout)
         self.assertEqual((self.dir / "restart-count").read_text(), "1")
+        # A later unscoped startup must invalidate even an exact-SHA replay.
+        bad = self.deploy(data=b"", legacy="active")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn(b"unscoped gateway unexpectedly active", bad.stderr)
+        self.assertNotIn(b"ALREADY_DEPLOYED", bad.stdout)
+        self.assertEqual((self.dir / "restart-count").read_text(), "1")
+        self.assertEqual(self.state.read_text().strip(), self.sha)
+
+    def test_unscoped_gateway_blocks_before_switch_and_rolls_back_after_switch(self):
+        early = self.deploy(legacy="active")
+        self.assert_rollback(early)
+        self.assertIn(b"unscoped gateway unexpectedly active", early.stderr)
+        self.assertFalse((self.dir / "restart-count").exists())
+        late = self.deploy(legacy="late")
+        self.assert_rollback(late)
+        self.assertIn(b"unscoped gateway unexpectedly enabled", late.stderr)
+        self.assertEqual((self.dir / "restart-count").read_text(), "2")
+        calls = [json.loads(line) for line in (self.dir / "systemctl-calls.jsonl").read_text().splitlines()]
+        self.assertEqual([args for args in calls if args[0] != "is-active"],
+                         [["restart", "hermes-control-center.service"]] * 2)
 
     def test_disk_reserve_refuses_before_staging(self):
         result = self.deploy(disk_available=5 * 1024**3)
