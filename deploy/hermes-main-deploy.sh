@@ -182,6 +182,8 @@ if [[ -r "$state" && "$(cat "$state")" == "$sha" && \
   verify_gc_dir "$base/scripts"
   verify_gc_file "$gc_path"
   [[ "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC state changed during check"
+  # A previous receipt cannot vouch for the current unscoped service state.
+  systemctl is-active --quiet hermes-agent-sandbox.service && die "unscoped gateway unexpectedly active"
   echo "ALREADY_DEPLOYED=$sha"
   exit 0
 fi
