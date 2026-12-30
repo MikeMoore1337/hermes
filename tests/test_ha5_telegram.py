@@ -31,6 +31,22 @@ def direct():
 
 
 class TelegramAccess(unittest.TestCase):
+    def test_gateway_shutdown_can_cancel_only_the_pending_poll(self):
+        peer = Record(token="fixture", calls=Counter(), offset=0, queue=[])
+        for stage in ("headers", "body"):
+            for method in ("getUpdates", "getMe"):
+                with self.subTest(stage=stage, method=method), patch("scripts.ha5.transport.time.sleep"):
+                    request = Mock(server=peer, path="/botfixture/" + method,
+                                   headers={"Content-Length": 0}, rfile=BytesIO())
+                    write = request.end_headers if stage == "headers" else request.wfile.write
+                    write.side_effect = ConnectionResetError
+                    if method == "getUpdates":
+                        Handler.do_POST(request)
+                    else:
+                        with self.assertRaises(ConnectionResetError):
+                            Handler.do_POST(request)
+                    write.assert_called_once()
+
     def test_gateway_restart_does_not_redeliver_acknowledged_updates(self):
         peer = Record(token="fixture", calls=Counter(), offset=0, queue=[{"update_id": 100}])
 

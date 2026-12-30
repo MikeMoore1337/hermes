@@ -77,8 +77,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
         try:
+            # Gateway shutdown may cancel a pending poll during either socket write.
+            self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
             if method != "getupdates":
@@ -132,7 +133,9 @@ def transport(env):
         finally:
             peer.shutdown()
             thread.join(2)
-        check(not thread.is_alive() and not peer.failed and not peer.unknown, "transport_error")
+        check(not thread.is_alive(), "transport_shutdown")
+        check(not peer.failed, "transport_handler")
+        check(not peer.unknown, "transport_unknown_method")
 
 
 def inbound(peer, model):
