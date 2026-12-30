@@ -1,0 +1,56 @@
+{
+  "gateway": {
+    "multiplex_profiles": false
+  },
+  "webapp": {
+    "enabled": false
+  },
+  "platforms": {
+    "telegram": {
+      "enabled": false,
+      "gateway_restart_notification": false,
+      "typing_indicator": false,
+      "extra": {
+        "unauthorized_dm_behavior": "ignore",
+        "dm_policy": "disabled",
+        "group_policy": "disabled",
+        "allow_from": [],
+        "allow_admin_from": [
+          "no-such-admin"
+        ],
+        "guest_mode": false,
+        "reactions": false,
+        "disable_link_previews": true,
+        "drop_pending_on_cold_boot": false
+      }
+    }
+  },
+  "platform_toolsets": {
+    "telegram": [],
+    "cron": [],
+    "cli": []
+  },
+  "streaming": {
+    "enabled": false
+  },
+  "plugins": {
+    "enabled": [],
+    "auto_apply": false,
+    "auto_update_check_hours": 0
+  },
+  "tools": {
+    "tool_search": {
+      "enabled": "off"
+    }
+  },
+  "memory": {
+    "memory_enabled": false,
+    "user_profile_enabled": false
+  },
+  "telemetry": {
+    "shared_metrics": {
+      "enabled": false,
+      "send": false
+    }
+  }
+}
