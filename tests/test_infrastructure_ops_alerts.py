@@ -49,6 +49,61 @@ def base(infrastructure):
 
 
 class ResourceAlertTests(unittest.TestCase):
+    def test_bad_byte_table_does_not_interrupt_percentage_alerts(self):
+        from control_center.disk_forecast import project
+        from control_center.infrastructure import save
+        from tests.test_infrastructure_monitor import fixture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = datetime.now(UTC)
+            with sqlite3.connect(root / "history.sqlite3") as db:
+                db.execute("CREATE TABLE hermes_disk (unsupported TEXT)")
+            for minute in (2, 1, 0):
+                item = fixture(now=now - timedelta(minutes=minute))
+                item["metrics"].update(disk_total_bytes=20 << 30, disk_used_bytes=19 << 30,
+                                       disk_used_percent=95)
+                save(item, root)
+            self.assertEqual(observe(root, now=now)["hermes"]["levels"]["disk"], "high")
+            result = project(root, now)
+            self.assertEqual((result["status"], result["forecast"]["status"]), ("low", "unknown"))
+
+    def test_exact_hermes_history_preserves_old_writer_and_ops_watch_hysteresis(self):
+        from control_center.disk_forecast import project
+        from control_center.infrastructure import history, save
+        from tests.test_infrastructure_monitor import fixture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = datetime.now(UTC)
+            path = root / "history.sqlite3"
+            # Start with a DB from the previous release, without byte history.
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE samples (host TEXT, observed_at TEXT, cpu REAL, "
+                           "ram REAL, disk REAL, PRIMARY KEY(host,observed_at))")
+                db.execute("INSERT INTO samples VALUES(?,?,?,?,?)",
+                           ("hermes", (now - timedelta(hours=4)).isoformat(), 20, 20, 1))
+            for minute in (5, 4, 3):
+                item = fixture(now=now - timedelta(minutes=minute))
+                item["metrics"].update(disk_total_bytes=100 << 30, disk_used_bytes=93 << 30,
+                                       disk_used_percent=93)
+                save(item, root)
+            self.assertEqual(observe(root, now=now)["hermes"]["levels"]["disk"], "high")
+            save(fixture("yfc", now=now), root)
+            report = project(root, now - timedelta(minutes=3))
+            self.assertEqual(report["free_bytes"], 7 << 30)
+            self.assertEqual((report["forecast"]["samples"], report["forecast"]["reason"]),
+                             (3, "short_history"))
+            # Old five-column INSERT remains valid after rollback. Neither the
+            # old percentages nor YFC's much smaller disk become Hermes bytes.
+            with sqlite3.connect(path) as db:
+                for minute in (2, 1, 0):
+                    db.execute("INSERT INTO samples VALUES(?,?,?,?,?)",
+                               ("hermes", (now - timedelta(minutes=minute)).isoformat(), 20, 20, 50))
+            self.assertEqual(observe(root, now=now)["hermes"]["levels"]["disk"], "normal")
+            self.assertTrue(history(root, "hermes")["samples"])
+            self.assertIsNone(project(root, now)["free_bytes"])
+
     def test_protected_root_is_not_misreported_as_two_vps_outages(self):
         # Production's non-root isolated preflight cannot traverse the
         # real root:hermes-control 0750 directory; it is not a live outage.
