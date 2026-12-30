@@ -92,6 +92,18 @@ class PersonalAppContainerPipeTests(unittest.TestCase):
         self.assertEqual(len(self.terminal.frames), 2)
         with self.assertRaises(PersonalPipeDenied):
             self.pipe.dispatch("write_file", {"path": "synthetic", "content": "x"})
+        self.assertEqual(len(self.terminal.frames), 2)
+
+    def test_only_confirmed_exit_before_any_ready_bytes_is_recoverable(self):
+        for reply, retry in ((b"", True), (b"{", False), (b"{}\n", False)):
+            with self.subTest(reply=reply):
+                child = Terminal()
+                child.write = lambda *_a, **_kw: child.outgoing.extend(reply)
+                child.poll = lambda: 1
+                with self.assertRaises(PersonalPipeDenied) as error:
+                    channel.PersonalAppContainerPipe(child, ["synthetic"])
+                self.assertEqual(isinstance(error.exception, channel.DispatcherExited), retry)
+                self.assertTrue(child.closed)
 
     def test_oversized_frame_is_rejected_before_dispatch(self):
         with self.assertRaises(PersonalPipeDenied):

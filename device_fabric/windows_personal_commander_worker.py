@@ -11,6 +11,7 @@ import time
 from typing import Any, Callable
 
 from device_fabric import windows_personal_commander_config as config
+from device_fabric.windows_personal_appcontainer_pipe import DispatcherExited
 from device_fabric.personal_session_alias import SessionPidGuard, advertised_tools, dispatch as dispatch_alias
 from device_fabric.windows_personal_commander_pipe import PersonalCommanderPipe, PersonalPipeDenied
 from device_fabric.windows_personal_commander_transport import (
@@ -39,7 +40,8 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
           decrypt: Callable[..., str] | None = None, terminal_broker: Any | None = None,
           bridge_factory: Callable[..., Any] | None = None, import_broker: Any | None = None,
           vps_broker: Any | None = None, project_broker: Any | None = None,
-          session_settings_factory: Callable[[], Any] | None = None) -> str:
+          session_settings_factory: Callable[[], Any] | None = None,
+          checkpoint: Callable[[str], None] = lambda _: None) -> str:
     """Run bounded sessions in a dedicated, job-owned worker process.
 
     Owner, CA, installed bundle and independently enforced OS confinement are
@@ -70,13 +72,18 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
         if project_broker is not None and not all(callable(getattr(project_broker, key, None))
                 for key in ('dispatch', 'close', 'reload_pending')):
             raise ValueError()
+        checkpoint("owner")
         candidate = config.parse_config(raw_config)
         owner = current_sid()
+        checkpoint("isolation")
         if isolation_verified() is not True:
             raise ValueError()
+        checkpoint("bundle")
         bundle = verify_bundle()
+        checkpoint("unseal")
         options = {"decrypt": decrypt} if decrypt is not None else {}
         bearer = config.unseal(candidate, owner_sid=owner, ca=ca, bundle_sha256=bundle, **options)
+        checkpoint("grant")
         status = status_factory(candidate.device_id, bearer)
         if not callable(status):
             raise ValueError()
@@ -85,12 +92,19 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
             return "reconnect_exhausted"
         if initial_status is not True:
             raise ValueError()
+        checkpoint("settings")
         session_settings = session_settings_factory() if session_settings_factory is not None else None
         result_cache = PersonalResultCache()
+        checkpoint("job")
         attach_job()
+        checkpoint("dispatcher_start")
         process = start_dispatcher()
-        bridge = (bridge_factory or PersonalCommanderPipe)(process,
-                    list(config.roots_for(candidate.profile, roots=candidate.roots)))
+        checkpoint("dispatcher_handshake")
+        try:
+            bridge = (bridge_factory or PersonalCommanderPipe)(process,
+                        list(config.roots_for(candidate.profile, roots=candidate.roots)))
+        except DispatcherExited:
+            return "dispatcher_exited"
         failed = False
         isolation_lost = False
 
@@ -126,8 +140,10 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
             return dispatch_alias(name, args, dispatch_inner, session_guard)
         failures = 0
         while failures < MAX_RECONNECTS:
+            checkpoint("owner")
             if current_sid() != owner:
                 return "owner_changed"
+            checkpoint("settings")
             active_terminal_sessions = None
             if session_settings is not None and callable(getattr(session_settings, 'read_terminal', None)):
                 terminal_setting = session_settings.read_terminal()
@@ -151,6 +167,7 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                     if type(active_terminal_sessions) is not int or active_terminal_sessions != terminal_setting['max_terminal_sessions']:
                         raise ValueError()
             try:
+                checkpoint("session")
                 outcome = run_session(device_id=candidate.device_id, bearer=bearer,
                     tools=advertised_tools(bridge.tools) + ([IMPORT_SCHEMA] if import_broker is not None else [])
                     + ([VPS_SCHEMA] if vps_broker is not None else [])
@@ -195,6 +212,7 @@ def serve(raw_config: bytes, *, current_sid: Callable[[], str], ca: bytes,
                 # while the same dispatcher and terminal sessions are still alive.
                 if not verify_active_isolation():
                     return "isolation_lost"
+                checkpoint("grant")
                 state = status()
                 if state is False:
                     return "grant_inactive"

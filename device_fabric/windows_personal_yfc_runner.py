@@ -45,7 +45,8 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
         claim_call: Callable[[str], bool], attach_job: Callable[[], None],
         claim_exists: Callable[[str], bool] | None = None,
         pause: Callable[[float], Any] = time.sleep,
-        decrypt: Callable[..., str] | None = None) -> str:
+        decrypt: Callable[..., str] | None = None,
+        checkpoint: Callable[[str], None] = lambda _: None) -> str:
     """Run one bounded personal device worker in a dedicated process.
 
     The caller must initialize the durable journal and attach the dedicated
@@ -58,6 +59,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             or (decrypt is not None and not callable(decrypt))
             or (claim_exists is not None and not callable(claim_exists))):
             raise ValueError()
+        checkpoint("configuration")
         candidate = config.parse_config(raw_config)
         if candidate.profile not in ("yfc-dev", "owner-projects"):
             raise ValueError()
@@ -67,6 +69,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             raise ValueError()
         base = Path(app_data) / APP_NAME
         release, state = base / "release", base / "adapter-state"
+        checkpoint("dispatcher_files")
         node = release / "runner" / "node.exe"
         launcher = release / "runner" / "h454_windows_personal_adapter_launcher.mjs"
         dispatcher = release / "bundle" / "packages" / "agent" / "dist" / "dispatcher.js"
@@ -77,7 +80,9 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
         def verify_bundle() -> str:
             return bundle.verify(release, expected_manifest, candidate.bundle_sha256)
         # Verify executable bytes before launching even the no-op probe.
+        checkpoint("bundle")
         verify_bundle()
+        checkpoint("search_pins")
         core = release / "bundle" / "packages" / "agent" / "dist" / "core"
         for search, expected in ((core / "search-manager.js", SEARCH_MANAGER_SHA256),
                                  (core / "handlers" / "search-handlers.js", SEARCH_HANDLERS_SHA256)):
@@ -88,6 +93,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
         # process or filesystem scan can use it. The worker separately
         # unseals and checks the live grant before opening a session.
         if candidate.profile == 'owner-projects':
+            checkpoint("unseal")
             unseal_options = {'decrypt': decrypt} if decrypt is not None else {}
             config.unseal(candidate, owner_sid=current_sid(), ca=ca,
                           bundle_sha256=candidate.bundle_sha256, **unseal_options)
@@ -98,6 +104,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             writable = roots[1:] if guarded else (str(state), *roots[1:])
             return YfcDevPsecTerminal(roots[0], command=command_value,
                 writable=writable, readonly=(str(release), str(GIT_ROOT)), **options)
+        checkpoint("isolation_probe")
         probe = terminal("exit /b 0")
         deadline = time.monotonic() + 10
         while probe.poll() is None and time.monotonic() < deadline:
@@ -124,6 +131,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
                                             and process._job is not None and process.poll() is None)
             except Exception:
                 return False
+        checkpoint("brokers")
         broker = PersonalTerminalSessions(1, roots[0],
             factory=lambda _sid, _root, command: terminal(command, guarded=True))
         private = base / 'worker-private'
@@ -178,7 +186,7 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             connector=connector, status_factory=status_factory, claim_call=claim_call,
             pause=pause, terminal_broker=broker, bridge_factory=PersonalAppContainerPipe, import_broker=importer,
             vps_broker=vps_registration, project_broker=project_registration,
-            **options)
+            checkpoint=checkpoint, **options)
     except Exception:
         raise YfcRunnerDenied("yfc_runner_denied") from None
     finally:

@@ -17,6 +17,10 @@ from device_fabric.windows_personal_commander_pipe import PersonalPipeDenied
 from device_fabric.windows_personal_project_limits import MAX_PROJECT_ROOTS
 
 
+class DispatcherExited(PersonalPipeDenied):
+    """The owned dispatcher exited before sending any initialization bytes."""
+
+
 class PersonalAppContainerPipe:
     """One serialized request at a time; ambiguous effects are never retried."""
 
@@ -34,13 +38,16 @@ class PersonalAppContainerPipe:
         self.tools: list[dict[str, Any]] = []
         try:
             self._write({"type": "initialize", "roots": roots})
-            ready = self._read()
+            ready = self._read(initializing=True)
             if (set(ready) != {"type", "tools"} or ready["type"] != "ready"
                 or type(ready["tools"]) is not list or len(ready["tools"]) != len(TOOLS)
                 or any(type(tool) is not dict or type(tool.get("name")) is not str for tool in ready["tools"])
                 or {tool["name"] for tool in ready["tools"]} != TOOLS):
                 raise ValueError()
             self.tools = ready["tools"]
+        except DispatcherExited:
+            self.close()
+            raise
         except Exception:
             self.close()
             raise PersonalPipeDenied("personal_pipe_denied") from None
@@ -56,7 +63,7 @@ class PersonalAppContainerPipe:
                 raise PersonalPipeDenied("personal_pipe_denied")
             self._process.write(raw[offset:offset + MAX_WRITE], timeout=min(remaining, 10.0))
 
-    def _read(self) -> dict[str, Any]:
+    def _read(self, *, initializing: bool = False) -> dict[str, Any]:
         deadline = time.monotonic() + self._timeout
         while True:
             marker = self._buffer.find(b"\n")
@@ -81,7 +88,10 @@ class PersonalAppContainerPipe:
             self._buffer.extend(chunk)
             if chunk:
                 continue
-            if self._process.poll() is not None or time.monotonic() >= deadline:
+            exited = self._process.poll() is not None
+            if initializing and exited and not self._buffer:
+                raise DispatcherExited("dispatcher_exited")
+            if exited or time.monotonic() >= deadline:
                 raise PersonalPipeDenied("personal_pipe_denied")
             time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
 

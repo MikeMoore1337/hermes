@@ -52,6 +52,10 @@ class PersonalStatusTests(unittest.TestCase):
         self.assertIsNone(self.call(exception=OSError("synthetic"))[0])
         self.assertIs(self.call(exception=ssl.SSLError("synthetic"))[0], False)
 
+    def test_interrupted_tls_is_unavailable_but_certificate_failure_stays_denied(self):
+        self.assertIsNone(self.call(exception=ssl.SSLEOFError("interrupted"))[0])
+        self.assertIs(self.call(exception=ssl.SSLCertVerificationError("identity"))[0], False)
+
 
 if __name__ == "__main__":
     unittest.main()

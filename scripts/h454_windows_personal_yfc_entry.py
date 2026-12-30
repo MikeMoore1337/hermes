@@ -29,6 +29,7 @@ REPARSE = 0x400
 WHEEL = "websockets-17.2-py3-none-any.whl"
 EXIT_OWNER_CHANGED = 20
 EXIT_ISOLATION_LOST = 21
+STARTUP_BACKOFF = (5, 15, 60)
 
 
 def _read_private(directory: Path, name: str, maximum: int) -> bytes:
@@ -58,11 +59,12 @@ def _read_private(directory: Path, name: str, maximum: int) -> bytes:
         raise ValueError("yfc_entry_denied") from None
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, checkpoint=lambda stage, retry=0: None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args != ["--run"] or os.name != "nt":
         return 2
     try:
+        checkpoint("configuration")
         app_data = os.environ.get("LOCALAPPDATA", "")
         if not os.path.isabs(app_data):
             raise ValueError()
@@ -72,39 +74,53 @@ def main(argv: list[str] | None = None) -> int:
         candidate = config.parse_config(raw)
         if candidate.profile not in ("yfc-dev", "owner-projects"):
             raise ValueError()
+        checkpoint("manifest")
         expected = _read_private(private, "release-manifest.json", bundle.MAX_MANIFEST)
+        checkpoint("ca")
         ca = load_ca(candidate.ca_sha256)
         # Verify the complete release before importing the bundled dependency.
+        checkpoint("bundle")
         bundle.verify(release, expected, candidate.bundle_sha256)
+        checkpoint("dependency")
         wheel = release / "deps" / WHEEL
         if not wheel.is_file():
             raise ValueError()
         sys.path.insert(0, str(wheel))
         from websockets.sync.client import connect
+        checkpoint("connector")
         relay = private_tls.PrivateRelay("windows", candidate.release_sha,
                                          private_tls.WINDOWS_LOOPBACK, ca)
         connector = private_tls.private_websocket_connector(relay, connect)
+        checkpoint("replay")
         replay = PersonalReplay(private)
         def status_factory(device_id: str, bearer: str):
             return lambda: status.bearer_state(relay, device_id=device_id, bearer=bearer)
         # The process must be dedicated: closing its job terminates all members.
+        checkpoint("job")
         attach_current_worker()
         previous_raw = None
+        startup_retries = 0
         while True:
             try:
+                checkpoint("runner")
                 outcome = run(raw, ca=ca, expected_manifest=expected, current_sid=current_sid,
                     connector=connector, status_factory=status_factory, claim_call=replay.claim, claim_exists=replay.contains,
-                    attach_job=lambda: None)
+                    attach_job=lambda: None, checkpoint=checkpoint)
+                if previous_raw is not None and outcome == "dispatcher_exited":
+                    # Preserve the existing checked rollback on a failed hot reload.
+                    raise ValueError()
             except Exception:
                 if previous_raw is None:
                     raise
                 # The new worker failed before reaching a session. Restore only
                 # if the on-disk config still equals exactly what was loaded.
+                checkpoint("reload_rollback")
                 commit_config(private, current_sid(), raw, previous_raw)
                 raw, previous_raw = previous_raw, None
                 time.sleep(1)
                 continue
             if outcome == 'reload_requested':
+                checkpoint("reload")
                 next_raw = _read_private(private, 'device.json', config.MAX_CONFIG_BYTES)
                 if next_raw == raw:
                     # A failed commit with an ambiguous response changed nothing.
@@ -128,12 +144,35 @@ def main(argv: list[str] | None = None) -> int:
                 return EXIT_OWNER_CHANGED
             if outcome == "isolation_lost":
                 return EXIT_ISOLATION_LOST
+            if outcome == "dispatcher_exited":
+                # The child exited before ready, without accepting any calls.
+                # Keep the job and durable claims. Rebuild only from unchanged
+                # inputs and let run() recheck the bundle, isolation and grant.
+                if startup_retries >= len(STARTUP_BACKOFF):
+                    checkpoint("dispatcher_exited")
+                    return 2
+                delay = STARTUP_BACKOFF[startup_retries]
+                startup_retries += 1
+                checkpoint("dispatcher_exited", startup_retries)
+                time.sleep(delay)
+                checkpoint("retry_state")
+                if current_sid() != candidate.owner_sid:
+                    return EXIT_OWNER_CHANGED
+                if (_read_private(private, "device.json", config.MAX_CONFIG_BYTES) != raw
+                    or _read_private(private, "release-manifest.json", bundle.MAX_MANIFEST) != expected
+                    or load_ca(candidate.ca_sha256) != ca):
+                    return 2
+                continue
             if outcome not in ("reconnect_exhausted", "dispatcher_failed"):
+                checkpoint("unknown_outcome")
                 return 2
+            checkpoint(outcome, 1)
             time.sleep(60)
     except Exception:
         return 2
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # The pinned bootstrap owns the local diagnostic sink. Standalone callers
+    # do not acquire a new file-writing capability.
+    raise SystemExit(main(checkpoint=globals().get("_h454_checkpoint", lambda *_: None)))
