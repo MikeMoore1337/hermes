@@ -322,8 +322,19 @@ class IncidentAdvisorTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, command.lower())
 
+    @patch("scripts.ops_incident_advisor.shutil.which", return_value=None)
     @patch("scripts.ops_incident_advisor.run_bounded")
-    def test_docker_runner_requires_one_mock_request(self, runner) -> None:
+    def test_no_docker_no_process(self, runner, which) -> None:
+        from scripts.ops_incident_advisor import _run_docker
+
+        with self.assertRaisesRegex(RuntimeError, "docker_unavailable"):
+            _run_docker(prepare_context(SCENARIOS["provider_http_429"]), "mock-image")
+        which.assert_called_once_with("docker")
+        runner.assert_not_called()
+
+    @patch("scripts.ops_incident_advisor.shutil.which", return_value="docker")
+    @patch("scripts.ops_incident_advisor.run_bounded")
+    def test_docker_runner_requires_one_mock_request(self, runner, _which) -> None:
         runner.return_value.returncode = 0
         runner.return_value.stdout = b'{}\n__MOCK_REQUESTS__:2\n'
         runner.return_value.stderr = b""
@@ -332,8 +343,9 @@ class IncidentAdvisorTests(unittest.TestCase):
 
             _run_docker(prepare_context(SCENARIOS["provider_http_429"]), "mock-image")
 
+    @patch("scripts.ops_incident_advisor.shutil.which", return_value="docker")
     @patch("scripts.ops_incident_advisor.run_bounded")
-    def test_docker_runner_exposes_only_sanitized_bounded_error(self, runner) -> None:
+    def test_docker_runner_exposes_only_sanitized_bounded_error(self, runner, _which) -> None:
         runner.side_effect = BoundedProcessError("output_limit_exceeded")
         from scripts.ops_incident_advisor import _run_docker
 
@@ -341,8 +353,9 @@ class IncidentAdvisorTests(unittest.TestCase):
             _run_docker(prepare_context(SCENARIOS["provider_http_429"]), "mock-image")
         self.assertNotIn("SECRET", str(caught.exception))
 
+    @patch("scripts.ops_incident_advisor.shutil.which", return_value="docker")
     @patch("scripts.ops_incident_advisor.run_bounded")
-    def test_docker_runner_passes_stdout_stderr_and_wall_clock_limits(self, runner) -> None:
+    def test_docker_runner_passes_stdout_stderr_and_wall_clock_limits(self, runner, _which) -> None:
         runner.return_value.returncode = 1
         runner.return_value.stdout = b'{}\n__MOCK_REQUESTS__:1\n'
         runner.return_value.stderr = b""

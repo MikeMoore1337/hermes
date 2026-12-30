@@ -95,3 +95,33 @@ def compare_scenarios(*, include_mock: bool = False) -> list[dict[str, Any]]:
             ),
         })
     return rows
+
+
+def compare_opening(episode: dict, run: dict, *, synthetic: bool) -> dict:
+    """Compare an existing H-01 reply against the rule for its exact opening.
+
+    Return only comparisons. The event, prompts, checks and answer stay local.
+    """
+    from .advisor_adapter import ADVISOR_CODES, _adapt, _timestamp
+
+    opening = episode["opening"]
+    opened = _timestamp(episode["opened_at"])
+    code = episode["code"]
+    if (type(opening) is not int or opening <= 0 or code not in ADVISOR_CODES
+            or episode.get("reserved") is not True or episode["analysis"] != "pass"
+            or type(run.get("event_id")) is not int or run["event_id"] != opening
+            or run.get("status") != "PASS" or run.get("quality") != "PASS"
+            or type(run.get("calls_today")) is not int or run["calls_today"] != 1
+            or type(run.get("result")) is not dict):
+        raise ValueError("unconfirmed_opening")
+    item = _adapt(dict(id=opening, created_at=opened, code=code, phase="new"), repeat_count=1,
+                  provenance="synthetic" if synthetic else "anonymized_copy")
+    context = prepare_context(item["event"])
+    comparison = compare_result(context, advisor_result=run["result"],
+                                execution="MOCK_ONLY" if synthetic else "LIVE_OBSERVED")
+    # A generic subset of matching evidence alone could describe another opening.
+    required = {fact for fact in context["evidence_catalog"]
+                if fact.startswith(("Время обнаружения:", "Метаданные active_codes:"))}
+    if len(required) != 2 or not required.issubset(run["result"]["evidence"]):
+        raise ValueError("unbound_advice")
+    return comparison["difference"]
