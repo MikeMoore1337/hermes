@@ -14,6 +14,7 @@ BOT_ID = "67890"
 BOT_NAME = "ha5_lab_bot"
 POLICY = HOME / "ha5-access.json"
 TRACE = HOME / "ha5-inbound"
+PAIR_TRACE = HOME / "ha5-pairing"
 QUESTION = "Как работает стенд?"
 REPLY = "Стенд отвечает"
 

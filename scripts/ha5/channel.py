@@ -80,9 +80,17 @@ def register(ctx):
             try:
                 recipient = await asyncio.to_thread(pairing.accept, update.message)
                 tg.owner_journal().bind(tg.BOT_ID, recipient)
+                decision = "confirmed"
+            except Denied:
+                decision = "refused"
             except Exception:
-                pass
-            raise ApplicationHandlerStop
+                decision = "failed"
+            try:
+                # Synthetic update number only. Never log the user, chat, input or exception.
+                with tg.PAIR_TRACE.open("a") as out:
+                    print(int(update.update_id), decision, file=out)
+            finally:
+                raise ApplicationHandlerStop from None
         try:
             tg.private_text(update.message, tg.current())
         except Exception:

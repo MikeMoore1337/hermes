@@ -60,6 +60,32 @@ class Terminal(unittest.TestCase):
             os.close(fd)
             os.close(master)
 
+    def test_gateway_error_still_scans_credentials_and_keeps_original_failure(self):
+        from collections import Counter
+        from contextlib import contextmanager
+        from scripts.ha5 import transport
+
+        @contextmanager
+        def failing(*args, **kwargs):
+            if at_start:
+                raise RuntimeError("interrupted_start")
+            yield "ready"
+
+        for at_start, marker in ((True, "token"), (False, "challenge")):
+            with self.subTest(at_start=at_start), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                peer = Record(token=secrets.token_urlsafe(27), challenge=secrets.token_urlsafe(24),
+                              calls=Counter())
+                (folder / "test.log").write_text(getattr(peer, marker))
+                with patch.object(transport, "gateway", failing), patch.object(transport, "HOME", folder), \
+                        patch.object(transport, "owner_journal", return_value=Journal(folder)), \
+                        self.assertRaises(ValueError) as caught:
+                    with transport.private_gateway({}, [], peer):
+                        raise RuntimeError("interrupted_run")
+                self.assertEqual(str(caught.exception), "token_on_disk" if at_start else "code_on_disk")
+                self.assertEqual(str(caught.exception.__context__),
+                                 "interrupted_start" if at_start else "interrupted_run")
+
     def test_declined_wrong_bot_and_malformed_input_fail_without_diagnostics(self):
         for inputs, reason in ((["no"], "authorization_declined"),
                                (["AUTH", "9:" + "x" * 36], "invalid_credential"),

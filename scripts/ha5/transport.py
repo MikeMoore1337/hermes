@@ -15,7 +15,7 @@ from scripts.ha1_probe import check, gateway
 from scripts.ha2.probe import HOME
 from .clients import wait_for
 from .journal import owner_journal
-from .telegram import BOT_ID, BOT_NAME, OWNER, POLICY, TRACE, QUESTION, REPLY
+from .telegram import BOT_ID, BOT_NAME, OWNER, PAIR_TRACE, POLICY, TRACE, QUESTION, REPLY
 
 BOT = dict(id=int(BOT_ID), is_bot=True, first_name="Lab", username=BOT_NAME)
 FOLLOW_UP = "А что я спрашивал в начале?"
@@ -159,6 +159,7 @@ def private_gateway(env, runs, peer, *, bind=False):
     if bind:
         child["HA5_BIND"] = "1"
     peer.awaiting, peer.confirm = threading.Event(), threading.Event()
+    peer.prompts = []
     stop, failed = threading.Event(), threading.Event()
 
     def operator():
@@ -181,6 +182,7 @@ def private_gateway(env, runs, peer, *, bind=False):
                         peer.challenge = line.split()[-1]
                         continue
                     elif bind and line.endswith(" CONFIRM " + OWNER.recipient):
+                        peer.prompts.append(peer.queue[-1]["update_id"])
                         peer.awaiting.set()
                         check(peer.confirm.wait(10), "owner_timeout")
                         answer = "CONFIRM " + OWNER.recipient
@@ -195,25 +197,34 @@ def private_gateway(env, runs, peer, *, bind=False):
     try:
         with gateway(child, runs, owner_tty=terminal) as instance:
             yield instance
-        check(not failed.is_set(), "terminal_failure")
-        check(not peer.calls["deletewebhook"] and not peer.calls["setmycommands"], "bot_mutation")
-        # Include the Gateway log, all rotated logs, chat history and SQLite files.
-        for directory in (HOME, owner_journal().directory):
-            for path in directory.rglob("*"):
-                if path.is_file() and not path.is_symlink():
-                    content = path.read_bytes()
-                    check(peer.token.encode() not in content, "token_on_disk")
-                    if hasattr(peer, "challenge"):
-                        check(peer.challenge.encode() not in content, "code_on_disk")
     finally:
         stop.set()
         peer.confirm.set()
         worker.join(2)
         os.close(master)
         os.close(terminal)
+        # Also audit a failed startup or an aborted run after the child has stopped.
+        # If both fail, Python preserves the original error in __context__.
+        audit_files(peer)
+        check(not failed.is_set() and not worker.is_alive(), "terminal_failure")
+        check(not peer.calls["deletewebhook"] and not peer.calls["setmycommands"], "bot_mutation")
+
+
+def audit_files(peer):
+    # Include the Gateway log, all rotated logs, chat history and SQLite files.
+    for directory in (HOME, owner_journal().directory):
+        for path in directory.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                content = path.read_bytes()
+                check(peer.token.encode() not in content, "token_on_disk")
+                if hasattr(peer, "challenge"):
+                    check(peer.challenge.encode() not in content, "code_on_disk")
 
 
 def pair(env, runs, peer, model):
+    def results():
+        return PAIR_TRACE.read_text().splitlines() if PAIR_TRACE.exists() else []
+
     with private_gateway(env, runs, peer, bind=True):
         wait_for(lambda: getattr(peer, "challenge", None) and peer.calls["getupdates"])
         for index, fields in enumerate((dict(text="/start"), dict(text="wrong"),
@@ -222,18 +233,26 @@ def pair(env, runs, peer, model):
                                         dict(text=peer.challenge, user=41002, chat=41002),
                                         dict(text=peer.challenge, chat=41002)), 1):
             peer.queue.append(update(index, **fields))
+            wait_for(lambda: peer.awaiting.is_set() or len(results()) >= index)
+            check(not peer.prompts and results()[-1] == f"{index} refused", "unexpected_prompt")
         peer.queue.append(update(7, text=peer.challenge))
         wait_for(peer.awaiting.is_set)
-        check(not owner_journal().path.exists() and not POLICY.exists(), "premature_binding")
+        check(peer.prompts == [7] and not owner_journal().path.exists() and not POLICY.exists(),
+              "premature_binding")
         peer.confirm.set()
-        wait_for(lambda: owner_journal().path.exists() and peer.offset > 7)
+        wait_for(lambda: len(results()) >= 7 and peer.offset > 7)
+        check(results()[-1] == "7 confirmed", "missing_binding")
         peer.queue.append(update(8, text=peer.challenge))
-        wait_for(lambda: peer.offset > 8)
+        wait_for(lambda: len(results()) >= 8 and peer.offset > 8)
+        check(peer.prompts == [7] and results() == [f"{i} refused" for i in range(1, 7)]
+              + ["7 confirmed", "8 refused"], "binding_replay")
     owner_journal().binding(BOT_ID, OWNER.recipient)
     check(not peer.targets and not model.posts and not POLICY.exists() and not TRACE.exists(), "binding_leak")
     peer.queue.clear()  # All eight synthetic events were acknowledged by the sole native poller.
-    return dict(updates=8, confirmed=1, model_calls=0, replies=0, manual_confirmation=True,
-                webhook_changes=0, terminal_echo=False, credential_on_disk=False, credential_in_env=False)
+    return dict(updates=len(results()), confirmation_prompts=peer.prompts, decisions=results(),
+                confirmed=sum(r.endswith(" confirmed") for r in results()), model_calls=model.posts,
+                replies=len(peer.targets), webhook_changes=peer.calls["deletewebhook"],
+                terminal_echo=False, credential_on_disk=False, credential_in_env=False)
 
 
 def decisions():
