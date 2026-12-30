@@ -62,7 +62,8 @@ def _sha(value, length=40):
 
 
 def _receipt(releases, sha):
-    raw = read_fixed(releases / ("main-" + sha) / ".deployment-receipt.txt", 4096,
+    # Match the strict size bound in h297_staged_window.
+    raw = read_fixed(releases / ("main-" + sha) / ".deployment-receipt.txt", 4096 - 1,
                      private=False, immutable=True)
     fields = unique([line.split("=", 1) for line in raw.decode().splitlines()])
     if (fields["SHA"] != sha or fields["RESIDENT_ACTIVATED"] != "no"

@@ -177,6 +177,16 @@ class HandoffTests(unittest.TestCase):
             current.chmod(0o444)
             self.assertTrue(self.release(NOW, marker=marker)["previous_available"])
 
+    def test_receipt_must_be_strictly_smaller_than_4096_bytes(self):
+        _, marker = self.decode(self.publish())
+        current = self.sources / self.current.name / ".deployment-receipt.txt"
+        prefix = current.read_bytes().rstrip(b"\n") + b"\nPADDING="
+        for size, expected in ((4095, SHA), (4096, None)):
+            current.chmod(0o600)
+            current.write_bytes(prefix.ljust(size, b"x"))
+            current.chmod(0o400)
+            self.assertEqual(self.release(NOW, marker=marker)["source_sha"], expected)
+
     def test_expired_ack_is_suppressed_without_losing_opening(self):
         import sqlite3
         from contextlib import closing
