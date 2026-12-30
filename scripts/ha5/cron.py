@@ -63,6 +63,8 @@ def fire(jobs, job, approval, book, grant, peer, now):
         d.validate(stored, approval, current())
 
     try:
+        # The provider's snapshot is what run_job executes, even if the stored row changes back.
+        d.validate(claimed, approval, current())
         recheck()
         text = summary(now)
         # No tool, address or credential in the model request. Never send model-selected text.

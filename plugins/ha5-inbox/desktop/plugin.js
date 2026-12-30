@@ -47,17 +47,31 @@ function present(data) {
       || issues.some(i => typeof i.reason !== 'string' || typeof i.action !== 'string')) {
     throw Error('unavailable')
   }
+  const checked = Date.parse(checked_at)
+  const {sources} = data
+  const release = sources.release
+  const deadlines = [checked + 60000]
+  for (const fact of [...Object.values(sources),...issues]) {
+    if (fact.freshness === 'fresh' && fact.expires_at) deadlines.push(Date.parse(fact.expires_at))
+  }
+  if (release.pair_freshness === 'fresh' && release.pair_expires_at) {
+    deadlines.push(Date.parse(release.pair_expires_at))
+  }
+  if (release.progress_expires_at) deadlines.push(Date.parse(release.progress_expires_at))
+  const until = Math.min(...deadlines)
+  const now = Date.now()
+  if (!(checked <= now && now < until)) throw Error('expired')
   const time = 'Проверено в ' + clock(checked_at) + ' МСК'
   const facts = 'Свежие данные ' + coverage.fresh + ' из ' + coverage.total
   if (status === 'ok') {
-    return {sign:'ok',color:'#5ee1b3',time,facts,
+    return {until,sign:'ok',color:'#5ee1b3',time,facts,
       title:recovered_at ? 'Работа восстановлена' : 'Всё в порядке',
       lines:[[recovered_at ? 'В ' + clock(recovered_at) + ' Ops Watch зафиксировал восстановление.'
                            : 'Открытых инцидентов нет.',
               recovered_at ? 'Открытых инцидентов нет. Действий не требуется.' : 'Действий не требуется.']]}
   }
   const incomplete = issues.every(i => !i.confirmed)
-  return {sign:'warn',color:incomplete ? '#ffcf80' : '#ffb676',time,facts,
+  return {until,sign:'warn',color:incomplete ? '#ffcf80' : '#ffb676',time,facts,
     title:incomplete ? 'Данные неполные' : 'Нужно вмешательство',
     lines:issues.map(i => [i.reason + (i.confirmed ? '' : ' · ' + i.label), i.action])}
 }
@@ -70,42 +84,47 @@ const unavailable = {sign:'error',color:'#ff978f',facts:'Данные устар
 function Card({ctx,connected}) {
   const [view,setView] = useState(loading)
   const pending = useRef(false)
-  const mounted = useRef(false)
+  const epoch = useRef(0)
   const last = useRef('Время проверки неизвестно')
   async function refresh() {
-    if (pending.current) return
+    if (pending.current || document.hidden) return
+    const request = epoch.current
     pending.current = true
     setView(loading)
     try {
       if (!connected) throw Error('offline')
       const next = present(await ctx.rest('/summary?revision=' + VERSION, {timeoutMs:8000}))
-      if (mounted.current) {
+      if (request === epoch.current && !document.hidden) {
         last.current = next.time.replace('Проверено','Последняя проверка')
         setView(next)
       }
     } catch {
-      if (mounted.current) setView({...unavailable,time:last.current,
+      if (request === epoch.current) setView({...unavailable,time:last.current,
         title:connected ? 'Сводка недоступна' : 'Gateway недоступен'})
     } finally {
       pending.current = false
     }
   }
   useEffect(() => {
-    mounted.current = true
-    refresh()
+    // Defer one task so React's development mount/unmount cycle cannot issue two reads.
+    const start = setTimeout(refresh,0)
     // One expiry, no timer-driven reads. A new read requires a user gesture or remount.
     const hide = () => {
-      if (document.hidden) setView({...unavailable,time:last.current})
+      if (document.hidden) {
+        epoch.current++
+        setView({...unavailable,time:last.current})
+      }
     }
     document.addEventListener('visibilitychange',hide)
     return () => {
-      mounted.current = false
+      clearTimeout(start)
+      epoch.current++
       document.removeEventListener('visibilitychange',hide)
     }
   },[])
   useEffect(() => {
     if (view === loading || view.sign === 'error') return
-    const id = setTimeout(() => setView({...unavailable,time:last.current}),60000)
+    const id = setTimeout(() => setView({...unavailable,time:last.current}),Math.max(0,view.until-Date.now()))
     return () => clearTimeout(id)
   },[view])
   return h('div',{className:'ha5-inbox',lang:'ru'},

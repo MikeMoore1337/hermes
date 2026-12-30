@@ -70,6 +70,8 @@ class Handler(BaseHTTPRequestHandler):
             result = {"url": "", "has_custom_certificate": False, "pending_update_count": 0}
         elif method not in ("deletewebhook", "setmycommands", "sendchataction", "setmessagereaction"):
             peer.unknown += 1
+            self.send_error(404)
+            return
         data = json.dumps(dict(ok=True, result=result)).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -129,7 +131,7 @@ def transport(env):
         finally:
             peer.shutdown()
             thread.join(2)
-        check(not thread.is_alive() and not peer.failed, "transport_error")
+        check(not thread.is_alive() and not peer.failed and not peer.unknown, "transport_error")
 
 
 def inbound(peer, model):
@@ -145,13 +147,22 @@ def inbound(peer, model):
     peer.push(forwarded=True)
     peer.push(chat=41002)
     peer.push(text="/status")
+    # The adapter filters the unknown sender before the hook. Check each subsequent fixture.
+    def decisions():
+        return TRACE.read_text().splitlines() if TRACE.exists() else []
+
+    wait_for(lambda: len(decisions()) >= 4)
+    denied = decisions()
+    check(sorted(denied) == ["101 skip", "102 skip", "103 skip", "104 skip"]
+          and not peer.targets and model.posts == before, "denied_before_read")
     peer.push()
     wait_for(lambda: REPLY in peer.messages, 10)
     permit(replace(OWNER, enabled=False))
     peer.push()
-    wait_for(lambda: TRACE.read_text().splitlines()[-1] == "skip")
-    decisions = TRACE.read_text().splitlines()
-    check(decisions.count("allow") == 1 and model.posts == before + 1 and not model.error, "telegram_gate")
+    wait_for(lambda: "106 skip" in decisions())
+    trace = decisions()
+    check(trace == denied + ["105 allow", "106 skip"] and model.posts == before + 1 and not model.error,
+          "telegram_gate")
     check(peer.messages == [REPLY] and peer.targets == [OWNER.recipient], "telegram_reply")
     return {"received": len(peer.queue), "admitted": 1, "refused": len(peer.queue)-1,
-            "hook_refused": decisions.count("skip"), "dialogue_delivered": len(peer.messages)}
+            "hook_refused": len(trace)-1, "denied_model_calls": 0, "dialogue_delivered": len(peer.messages)}

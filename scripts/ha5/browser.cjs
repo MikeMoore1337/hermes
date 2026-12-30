@@ -84,6 +84,8 @@ async function run(versions) {
       await ack.waitFor()
       report.sent = true
     } else await ack.waitFor()
+    // Same controlled clock as the independent panel and the server-side snapshots.
+    await page.clock.setFixedTime(new Date(snapshots.normal.diagnostics.checked_at))
     report.loader = [...calls]
     const nav = page.getByRole('button',{name:'Control Center',exact:true}).first()
     const card = page.locator('.ha5-inbox article')
@@ -170,6 +172,46 @@ async function run(versions) {
     await see('Всё в порядке')
     assert.equal(summaries.length,2)
     report.focus = true
+    // Finish a delayed, previously authorized read after the tab was hidden and shown.
+    let resume, notifyRead
+    const readComplete = new Promise(resolve => {notifyRead=resolve})
+    const late = new Promise(resolve => {resume=resolve})
+    await page.route(path,async route => {
+      const authorized = await route.fetch()
+      assert.equal(authorized.status(),200)
+      notifyRead()
+      await late
+      await route.fulfill({response:authorized})
+    },{times:1})
+    await refresh.click()
+    await see('Получаем сводку')
+    await readComplete
+    await page.evaluate(() => {
+      Object.defineProperty(document,'hidden',{value:true,configurable:true})
+      document.dispatchEvent(new Event('visibilitychange'))
+      delete document.hidden
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await see('Сводка недоступна')
+    const completed = page.waitForResponse(summary)
+    resume()
+    await (await completed).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await see('Сводка недоступна')
+    assert.equal(await card.getByText('Всё в порядке').count(),0)
+    report.late_response_hidden = true
+    // The pair deadline is earlier than the general one-minute maximum. No automatic GET.
+    await page.route(path,async route => {
+      const response = await route.fetch()
+      const json = await response.json()
+      json.sources.release.pair_expires_at = new Date(Date.parse(json.checked_at)+900).toISOString()
+      await route.fulfill({json})
+    },{times:1})
+    await refresh.click()
+    await see('Всё в порядке')
+    await see('Данные устарели')
+    assert.equal(summaries.length,4)
+    report.early_expiry = true
     const titles = {incident:'Нужно вмешательство',missing:'Данные неполные',stale:'Данные неполные',
                     partial:'Нужно вмешательство',recovery:'Работа восстановлена'}
     for(const [name,title] of Object.entries(titles)) {
@@ -219,7 +261,7 @@ async function run(versions) {
     assert.ok(await card.evaluate(c=>c.scrollWidth<=c.clientWidth && document.documentElement.scrollWidth<=innerWidth))
     report.narrow = true
     report.reads_before_version_check = summaries.length
-    assert.equal(summaries.length,8)
+    assert.equal(summaries.length,10)
     await size(1440)
     assert.equal(report.errors,0)
     stage("normal")

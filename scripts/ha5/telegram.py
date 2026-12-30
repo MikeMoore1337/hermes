@@ -60,7 +60,7 @@ def register(ctx):
             except Exception:
                 decision = "skip"
             with TRACE.open("a") as out:
-                print(decision, file=out)
+                print(event.raw_message.message_id, decision, file=out)
             return {"action": decision}
         except Exception:
             return {"action": "skip"}

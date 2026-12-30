@@ -21,13 +21,17 @@ def compact(source):
         raise ValueError("unavailable")
     recovered = [item["recovered_at"] for item in source["sources"]["ops"]["episodes"]
                  if item["recovered_at"]]
-    fields = ("source", "severity", "reason", "action", "freshness", "observed_at", "confirmed")
+    fields = ("source", "severity", "reason", "action", "freshness", "observed_at", "expires_at", "confirmed")
     issues = [dict(label=LABELS[row["source"]], **{k: row[k] for k in fields}) for row in source["issues"]]
+    sources = {name: {k: row[k] for k in ("status", "freshness", "observed_at", "expires_at")}
+               for name, row in source["sources"].items()}
+    release = source["sources"]["release"]
+    sources["release"].update({key: release.get(key) for key in
+                               ("pair_freshness", "pair_expires_at", "progress_expires_at")})
     return dict(recovered_at=max(recovered, default=None), schema=source["schema"],
                 status=source["status"], checked_at=source["checked_at"],
                 coverage={k: source["coverage"][k] for k in ("fresh", "total")}, issues=issues,
-                sources={name: {k: row[k] for k in ("status", "freshness", "observed_at", "expires_at")}
-                         for name, row in source["sources"].items()},
+                sources=sources,
                 truncated=source["truncated"], total=source["total"])
 
 

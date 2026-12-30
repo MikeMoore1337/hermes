@@ -2,6 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime
+import sys
 from pathlib import Path
 import tempfile
 from threading import Barrier
@@ -10,7 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts.ha2.budget import Budget, Denied, MODEL
-from scripts.ha5 import delivery as d, telegram as tg
+from scripts.ha5 import cron, delivery as d, telegram as tg
 from scripts.ha5.transport import OWNER
 
 SLOT = "2030-01-01T09:00:00+03:00"
@@ -18,7 +20,7 @@ NEXT = "2030-01-02T09:00:00+03:00"
 
 
 def direct():
-    raw = Record(chat=Record(id=int(OWNER.recipient), type="private"),
+    raw = Record(message_id=7, chat=Record(id=int(OWNER.recipient), type="private"),
                  from_user=Record(id=int(OWNER.recipient), is_bot=False), text=tg.QUESTION)
     source = Record(user_id=OWNER.recipient, chat_id=OWNER.recipient, chat_type="dm",
                     thread_id=None, is_bot=False, platform=Record(value="telegram"))
@@ -165,6 +167,25 @@ class ScheduledDelivery(unittest.TestCase):
         with self.assertRaisesRegex(Denied, d.UNKNOWN):
             self.deliver(NEXT)
         self.send.assert_called_once()
+
+    def test_claimed_execution_cannot_swap_the_prompt_while_the_stored_job_is_valid(self):
+        # The provider hands off a mutated snapshot, then the saved row is valid again.
+        saved = dict(self.job, next_run_at=SLOT, fire_claim={"by": "claim"})
+        jobs = Mock()
+        jobs.get_job.return_value = saved
+        provider = Mock()
+        provider.InProcessCronScheduler.return_value.claim_fire.return_value = dict(
+            saved, execution_id="run", _scheduled_instant=SLOT, prompt="unapproved")
+        scheduler = Mock()
+        modules = {"cron.executions": Mock(), "cron.occurrences": Record(scheduled_instant=lambda t: t),
+                   "cron.scheduler": scheduler, "cron.scheduler_provider": provider}
+        with patch.dict(sys.modules, modules), patch.object(cron, "current", return_value=OWNER), \
+                patch.object(cron, "summary") as read, patch.object(self.book, "preflight"), \
+                self.assertRaisesRegex(Denied, "invalid_job"):
+            cron.fire(jobs, saved, self.approved, self.book, None, {}, datetime.fromisoformat(SLOT))
+        read.assert_not_called()
+        scheduler.run_job.assert_not_called()
+        jobs.pause_job.assert_called_once()
 
     def test_changed_job_and_changed_destination_fail_before_transport(self):
         for change in ({"enabled": False}, {"id": "other"}, {"prompt": "send logs"},
