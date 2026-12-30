@@ -17,7 +17,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ops_watch.core import InputError, analyze, changes
+from ops_watch.core import DESKTOP_QUOTA_CODES, InputError, analyze, changes
+from ops_watch.diagnostic_evidence import read_private
 from ops_watch.infrastructure_alerts import ROOT as INFRASTRUCTURE_ROOT
 from ops_watch.device_fabric_alerts import DB as DEVICE_DB, OPT_IN as DEVICE_OPT_IN
 from ops_watch.device_fabric_alerts import observe as device_fabric_observe
@@ -33,6 +34,33 @@ SOURCE = Path("/var/lib/hermes/state.json")
 TARGET = Path("/var/lib/hermes-agent/ops-watch")
 SCHEMA = "hermes-ops-snapshot-v1"
 CODEX_OUTPUT = Path("/var/lib/hermes-codex-usage/usage.json")
+
+
+def _desktop_quota_paused(directory: Path) -> bool:
+    """Require private owner intent AND positive evidence for the two cloud units."""
+    timer = "hermes-desktop-commander.timer"
+    service = "hermes-desktop-commander.service"
+    try:
+        if (directory.lstat().st_uid != os.geteuid()
+                or read_private(directory / "desktop-quota.planned-off", 64)
+                != b"hermes-desktop-quota-planned-off-v1\n"):
+            return False
+        result = subprocess.run(
+            ["systemctl", "show", timer, service, "--no-pager",
+             "--property=Id,LoadState,UnitFileState,ActiveState,SubState,Result,MainPID"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=3, check=False,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode or len(result.stdout) > 2048:
+        return False
+    # Compare complete records, including duplicates. A failed, masked,
+    # missing or merely stopped timer must leave normal alerting enabled.
+    idle = ["LoadState=loaded", "ActiveState=inactive", "SubState=dead", "Result=success"]
+    expected = [sorted([*idle, "Id=" + timer, "UnitFileState=disabled"]),
+                sorted([*idle, "Id=" + service, "UnitFileState=static", "MainPID=0"])]
+    return [sorted(block.splitlines()) for block in result.stdout.rstrip("\n").split("\n\n")] == expected
 
 
 def _state(name: str, command: str) -> bool:
@@ -488,10 +516,15 @@ def once(source: Path = SOURCE, target: Path = TARGET, observed: datetime | None
                 "code": "ci_failed", "severity": "warning",
                 "fingerprint": "ops:ci_failed",
             })
+        # Validate all signals normally. Remove both cached samples and held
+        # incidents from the active view only after confirming owner intent.
+        desktop_paused = quota_paths is not None and _desktop_quota_paused(target)
+        if desktop_paused:
+            findings = [item for item in findings if item["code"] not in DESKTOP_QUOTA_CODES]
         delta, previews, queued = persist(
             target, findings,
             lambda: _read_previous(target / "findings.json"),
-            observed=now,
+            observed=now, desktop_paused=desktop_paused,
         )
         # Legacy JSON snapshots are recoverable derivatives of the DB.
         _atomic_json(target, "findings.json", findings)
@@ -499,6 +532,7 @@ def once(source: Path = SOURCE, target: Path = TARGET, observed: datetime | None
         return {
             "status": "ok", "active_codes": [f["code"] for f in findings],
             "changes": delta, "queued_incident_events": queued,
+            **({"desktop_quota": "planned_off"} if desktop_paused else {}),
         }
     except BlockingIOError as exc:
         raise InputError("collector_already_running") from exc
@@ -506,7 +540,7 @@ def once(source: Path = SOURCE, target: Path = TARGET, observed: datetime | None
         os.close(fd)
 
 
-def _publish_diagnostics(successful: bool) -> None:
+def _publish_diagnostics(successful: bool, *, desktop_paused: bool = False) -> None:
     # Never expand the interactive CLI response. Only publish to the service's
     # existing stdout journal stream. The reader verifies systemd attribution.
     if os.environ.get("HERMES_CC_DIAGNOSTICS", "1") != "1":
@@ -516,7 +550,8 @@ def _publish_diagnostics(successful: bool) -> None:
         if os.environ.get("JOURNAL_STREAM") != f"{stream.st_dev}:{stream.st_ino}":
             return
         from ops_watch.diagnostic_evidence import handoff
-        print(handoff(TARGET, datetime.now(UTC), successful=successful), flush=True)
+        print(handoff(TARGET, datetime.now(UTC), successful=successful,
+                      desktop_paused=desktop_paused), flush=True)
     except Exception:
         # A broken optional projection must not affect outbox success or log
         # private exception details. The latest status line fails closed.
@@ -555,7 +590,7 @@ def main() -> int:
         _publish_diagnostics(False)
         return 2
     print(json.dumps(result, sort_keys=True))
-    _publish_diagnostics(True)
+    _publish_diagnostics(True, desktop_paused=result.get("desktop_quota") == "planned_off")
     return 0
 
 

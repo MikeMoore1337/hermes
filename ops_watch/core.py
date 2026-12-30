@@ -6,6 +6,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping
 
 SCHEMA = "hermes-ops-snapshot-v1"
+DESKTOP_QUOTA_CODES = frozenset({
+    "quota_desktop_80", "quota_desktop_95", "quota_desktop_exhausted",
+    "quota_desktop_auth", "quota_desktop_stale",
+})
 INCIDENT_CODES = frozenset({
     "snapshot_stale", "timer_disabled", "timer_inactive", "discovery_stalled",
     "discovery_failures", "drain_failures", "outbox_backlog", "outbox_oldest",
@@ -19,8 +23,7 @@ INCIDENT_CODES = frozenset({
     "infra_hermes_ram_high", "infra_hermes_disk_high",
     "infra_yfc_unavailable", "infra_yfc_cpu_high",
     "infra_yfc_ram_high", "infra_yfc_disk_high",
-    "quota_desktop_80", "quota_desktop_95", "quota_desktop_exhausted",
-    "quota_desktop_auth", "quota_desktop_stale",
+    *DESKTOP_QUOTA_CODES,
     "quota_github_80", "quota_github_95", "quota_github_exhausted",
     "quota_github_auth", "quota_github_stale",
     "device_windows_pc_unavailable", "device_linux_vps_unavailable",

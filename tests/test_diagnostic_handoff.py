@@ -75,19 +75,127 @@ class HandoffTests(unittest.TestCase):
         self.release = partial(releases.collect_release, ui=self.ui, releases=self.sources,
                                root=self.root / "pair", audit=self.root / "absent")
 
-    def record(self, age, *codes):
+    def record(self, age, *codes, desktop_paused=False):
         rows = [dict(code=code, fingerprint="ops:" + code) for code in codes]
         when = timestamp(stamp(age))
-        persist(self.ops, rows, lambda: [], observed=when)
+        persist(self.ops, rows, lambda: [], observed=when, desktop_paused=desktop_paused)
         heartbeat = self.ops / "findings.json"
         private(heartbeat, json.dumps(rows))
         os.utime(heartbeat, (when.timestamp(), when.timestamp()))
 
-    def publish(self, age=0, successful=True):
-        return publisher.handoff(self.ops, timestamp(stamp(age)), marker=self.marker, successful=successful)
+    def publish(self, age=0, successful=True, *, desktop_paused=False):
+        return publisher.handoff(self.ops, timestamp(stamp(age)), marker=self.marker,
+                                 successful=successful, desktop_paused=desktop_paused)
 
     def decode(self, text):
         return reader.read_handoff(NOW, journal(envelope(text)))
+
+    def test_planned_pause_separates_held_opening_from_active_and_recovered_history(self):
+        stale, other = "quota_desktop_stale", "quota_github_auth"
+        self.record(600, stale)
+        self.record(540)
+        self.record(460, stale)
+        for ident in (1, 2, 3):
+            claim = claim_one(self.ops, now=timestamp(stamp(440)))
+            confirm_one(self.ops, event_id=ident, lease_token=claim["lease_token"],
+                        telegram_message_id=9000+ident, now=timestamp(stamp(430)))
+        # A pause assertion alone cannot override the collector's active heartbeat.
+        self.assertIsNone(self.decode(self.publish(desktop_paused=True))[0])
+        self.record(30, other, desktop_paused=True)
+        self.assertIsNone(self.decode(self.publish())[0])
+        line = self.publish(desktop_paused=True)
+        self.assertNotIn(stale, line)
+        self.assertNotIn(claim["lease_token"], line)
+        facts, marker = self.decode(line)
+        self.assertEqual(marker.sha, SHA)
+        self.assertEqual((facts["active"], facts["paused_desktop"]), ([other], [stale]))
+        self.assertEqual([row["phase"] for row in facts["events"]], ["new", "resolved", "new", "new"])
+        web = self.root / "panel"
+        web.mkdir()
+        write_case(web, "healthy")
+        path = web / "diagnostics.json"
+        private(path, json.dumps(dict(json.loads(path.read_bytes()), ops=facts)))
+        panel = read_owner_inbox(snapshot_path=web / "overview.json", brc_snapshot_path=web / "brc.json",
+                                 infrastructure_dir=web, now=NOW)["diagnostics"]
+        self.assertEqual([issue["key"] for issue in panel["issues"]], ["ops:quota_github_auth:4"])
+        ops = panel["sources"]["ops"]
+        self.assertTrue(ops["complete"])
+        self.assertEqual((ops["active"], ops["resolved"], ops["desktop_quota"]), (1, 1, "planned_off"))
+        held, = ops["paused_episodes"]
+        self.assertEqual((held["code"], held["opening"], held["acknowledged_at"]), (stale, 3, stamp(430)))
+        self.assertIsNone(held["recovered_at"])
+        self.assertIsNone(held["recovery_ack_at"])
+        self.assertEqual(ops["episodes"][1]["recovered_at"], stamp(540))
+        expired = history({"ops": facts}, NOW+timedelta(seconds=870))["ops"]
+        self.assertEqual(expired["freshness"], "stale")
+        self.assertNotIn("desktop_quota", expired)
+        self.assertNotIn("paused_episodes", expired)
+        self.record(10, stale, other)
+        resumed = history({"ops": self.decode(self.publish())[0]}, NOW)["ops"]
+        self.assertEqual((resumed["active"], resumed["resolved"]), (2, 1))
+        self.assertEqual(next(e for e in resumed["episodes"] if e["opening"] == 3), held)
+
+    def test_paused_opening_outside_window_never_creates_a_recovery_or_hides_other_gaps(self):
+        stale = "quota_desktop_stale"
+        self.record(100000, stale, "device_tls_expired")
+        for i in range(50):
+            self.record(99000-i, stale, "device_tls_expired", *(["ci_failed"] if i%2 == 0 else []))
+        self.record(5, "device_tls_expired", desktop_paused=True)
+        facts, _ = self.decode(self.publish(desktop_paused=True))
+        self.assertEqual(len(facts["events"]), 50)
+        ops = history({"ops": facts}, NOW)["ops"]
+        self.assertEqual((ops["active"], ops["resolved"], ops["complete"]), (1, 0, False))
+        self.assertEqual([e["code"] for e in ops["episodes"]], ["device_tls_expired"])
+        held, = ops["paused_episodes"]
+        self.assertEqual(held["code"], stale)
+        self.assertIsNone(held["opening"])
+        self.assertIsNone(held["recovered_at"])
+
+    def test_pause_must_be_disjoint_and_desktop_only_at_both_boundaries(self):
+        self.record(10, desktop_paused=True)
+        line = self.publish(desktop_paused=True)
+        facts, _ = self.decode(line)
+        self.assertEqual(facts["paused_desktop"], [])
+        self.assertEqual(history({"ops": facts}, NOW)["ops"]["desktop_quota"], "planned_off")
+        record = json.loads(line)
+        stale = "quota_desktop_stale"
+        wire = reader.CODES.index(stale)+1
+        other = "quota_github_stale"
+        for invalid, expanded in ((True, True), (None, None), ([True], [False]), ([0], ["unknown"]),
+                                  ([wire]*2, [stale]*2), ([reader.CODES.index(other)+1], [other])):
+            record["ops"]["paused_desktop"] = invalid
+            self.assertEqual(self.decode(json.dumps(record)), (None, reader.Marker(SHA, NOW)))
+            self.assertIsNone(history({"ops": dict(facts, paused_desktop=expanded)}, NOW)["ops"]["active"])
+        record["ops"].update(active=[wire], paused_desktop=[wire])
+        self.assertIsNone(self.decode(json.dumps(record))[0])
+        self.assertIsNone(history({"ops": dict(facts, active=[stale])}, NOW)["ops"]["active"])
+
+    def test_initial_import_during_pause_keeps_legacy_codes_and_never_queues_recovery(self):
+        codes = sorted(publisher.DESKTOP_QUOTA_CODES)
+        legacy = [dict(code=code, fingerprint="ops:" + code) for code in codes]
+        result = persist(self.ops, [], lambda: legacy, observed=NOW, desktop_paused=True)
+        self.assertEqual(result, ({"raised": [], "resolved": []}, [], 0))
+        self.record(0, desktop_paused=True)
+        facts, _ = self.decode(self.publish(desktop_paused=True))
+        self.assertEqual((facts["active"], facts["events"], facts["paused_desktop"]), ([], [], codes))
+        with self.assertRaisesRegex(ValueError, "invalid_desktop_pause"):
+            persist(self.ops, legacy, lambda: [], observed=NOW, desktop_paused=True)
+        self.record(0, *codes)
+        resumed, _ = self.decode(self.publish())
+        self.assertEqual((resumed["active"], resumed["events"]), (codes, []))
+        self.assertNotIn("paused_desktop", resumed)
+
+    def test_main_publishes_only_the_successful_collectors_pause_decision(self):
+        with patch.object(collector, "_ops_alert_timer_status", return_value={}), \
+                patch.object(collector, "_ops_alert_service_status", return_value={}), \
+                patch.object(collector.os, "umask"), patch.object(collector.sys, "stdout", io.StringIO()), \
+                patch.object(collector, "once", return_value={"desktop_quota": "planned_off"}) as run, \
+                patch.object(collector, "_publish_diagnostics") as send:
+            self.assertEqual(collector.main(), 0)
+            send.assert_called_once_with(True, desktop_paused=True)
+            run.side_effect = PermissionError()
+            self.assertEqual(collector.main(), 2)
+            send.assert_called_with(False)
 
     def test_outbox_to_panel_without_private_directory_access_or_raw_details(self):
         self.record(420, "drain_failures")
@@ -270,12 +378,19 @@ class HandoffTests(unittest.TestCase):
 
     def test_maximum_frame_fits_one_journal_field_and_vocabulary_matches(self):
         self.assertEqual(publisher.CODES, reader.CODES)
+        self.assertEqual(publisher.DESKTOP_QUOTA_CODES, reader.DESKTOP_QUOTA_CODES)
         self.assertEqual(publisher.LIMIT, reader.LIMIT)
         events = [dict(id=2**63-51+i, code=publisher.CODES[-1], phase="resolved", at=stamp(10),
                        ack=stamp(1)) for i in range(50)]
         ops = dict(observed_at=stamp(), events=events, active=publisher.CODES, more=True)
         with patch.object(publisher, "incidents", return_value=ops):
             line = self.publish()
+        self.assertLessEqual(len(line.encode()), 4000)
+        self.assertEqual(self.decode(line)[0], ops)
+        ops.update(active=sorted(set(publisher.CODES) - publisher.DESKTOP_QUOTA_CODES),
+                   paused_desktop=sorted(publisher.DESKTOP_QUOTA_CODES))
+        with patch.object(publisher, "incidents", return_value=ops):
+            line = self.publish(desktop_paused=True)
         self.assertLessEqual(len(line.encode()), 4000)
         self.assertEqual(self.decode(line)[0], ops)
 

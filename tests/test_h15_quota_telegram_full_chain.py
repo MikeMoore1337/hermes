@@ -9,18 +9,35 @@ from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from ops_watch import collector, quota_alerts, telegram_dispatch, telegram_sender
 from ops_watch.delivery_contract import stats
+from ops_watch.state_store import read_current
 
 TOKEN = "123456789:" + "A" * 35
 CHAT = "123456789"
 QUOTA_PATHS = {p: Path("/this-path-must-not-be-read") for p in (
     "codex", "desktop", "cloudflare", "github"
 )}
+OFF = """Id=hermes-desktop-commander.timer
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+Result=success
+UnitFileState=disabled
+
+Id=hermes-desktop-commander.service
+MainPID=0
+Result=success
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+UnitFileState=static
+"""
 
 
 def provider(id_: str, status: str, used: int | None) -> dict:
@@ -172,6 +189,92 @@ class QuotaTelegramFullChainTests(unittest.TestCase):
                             for message in self.messages))
         self.drain_using_actual_dispatch()
         self.assertEqual(len(self.messages), total["total"])
+
+    def plan_pause(self):
+        path = self.root / "desktop-quota.planned-off"
+        path.write_bytes(b"hermes-desktop-quota-planned-off-v1\n")
+        path.chmod(0o600)
+        return path
+
+    def test_planned_pause_holds_openings_and_acks_until_real_recovery(self):
+        github = ("ok", 5)
+        self.step(("exhausted", 100), github, 0)
+        self.step(("stale", None), github, 1)
+        self.drain_using_actual_dispatch()
+        self.assertEqual(self.delivered, [1, 2])
+        before = read_current(self.root)
+        marker = self.plan_pause()
+        with patch.object(collector.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0, OFF)) as show:
+            for idx, sample in enumerate([("stale", None), ("ok", 5), ("auth_required", None)]):
+                result = self.step(sample, github, idx+2)
+                self.assertEqual(result["desktop_quota"], "planned_off")
+                self.assertEqual(result["active_codes"], [])
+                self.assertEqual(result["changes"], {"raised": [], "resolved": []})
+                self.assertEqual(read_current(self.root), before)
+                for name in ("findings.json", "incident-preview.json"):
+                    self.assertEqual(json.loads((self.root / name).read_bytes()), [])
+                self.drain_using_actual_dispatch()
+                self.assertEqual(self.delivered, [1, 2])
+                self.assertEqual(stats(self.root)["acknowledged"], 2)
+            self.assertEqual(show.call_count, 3)
+            self.assertEqual(show.call_args.args[0][:4], [
+                "systemctl", "show", "hermes-desktop-commander.timer", "hermes-desktop-commander.service"])
+            self.assertEqual(show.call_args.kwargs["timeout"], 3)
+            self.assertFalse(show.call_args.kwargs.get("shell"))
+
+        marker.unlink()
+        for idx, state in enumerate(("unknown", "not_connected", "stale")):
+            resumed = self.step((state, None), github, idx+5)
+            self.assertEqual(resumed["changes"], {"raised": [], "resolved": []})
+            self.assertEqual(set(resumed["active_codes"]), {"quota_desktop_exhausted", "quota_desktop_stale"})
+        recovered = self.step(("ok", 4), github, 8)
+        self.assertEqual(recovered["changes"]["resolved"],
+                         ["ops:quota_desktop_exhausted", "ops:quota_desktop_stale"])
+        self.step(("ok", 4), github, 9)
+        self.drain_using_actual_dispatch()
+        self.assertEqual(self.delivered, [1, 2, 3, 4])
+        self.assertEqual(sum("Восстановлено" in message for message in self.messages), 2)
+
+    def test_pause_without_prior_incident_keeps_github_alerting(self):
+        self.plan_pause()
+        with patch.object(collector.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, OFF)):
+            result = self.step(("stale", None), ("exhausted", 100), 0)
+            self.assertEqual(result["active_codes"], ["quota_github_exhausted"])
+            self.assertEqual(result["changes"]["raised"], ["ops:quota_github_exhausted"])
+            again = self.step(("exhausted", 100), ("ok", 1), 1)
+            self.assertEqual(again["changes"], {"raised": [], "resolved": ["ops:quota_github_exhausted"]})
+
+    def test_no_pause_without_safe_intent_and_complete_stopped_unit_evidence(self):
+        with patch.object(collector.subprocess, "run") as show:
+            self.assertFalse(collector._desktop_quota_paused(self.root))
+            marker = self.plan_pause()
+            marker.chmod(0o644)
+            self.assertFalse(collector._desktop_quota_paused(self.root))
+            marker.chmod(0o600)
+            marker.write_bytes(b"unknown\n")
+            self.assertFalse(collector._desktop_quota_paused(self.root))
+            self.plan_pause()
+            marker.rename(self.root / "other")
+            marker.symlink_to(self.root / "other")
+            self.assertFalse(collector._desktop_quota_paused(self.root))
+            show.assert_not_called()
+            marker.unlink()
+            self.plan_pause()
+            for bad in ("", OFF.replace("disabled", "enabled"), OFF.replace("disabled", "masked"),
+                        OFF.replace("loaded", "not-found"), OFF.replace("inactive", "active"),
+                        OFF.replace("success", "exit-code"), OFF.replace("MainPID=0", "MainPID=5"),
+                        OFF.split("\n\n")[0], OFF + "Result=success\n", OFF + "x"*2049):
+                with self.subTest(data=bad[:120]):
+                    show.return_value = subprocess.CompletedProcess([], 0, bad)
+                    self.assertFalse(collector._desktop_quota_paused(self.root))
+            show.return_value = subprocess.CompletedProcess([], 1, OFF)
+            self.assertFalse(collector._desktop_quota_paused(self.root))
+            for error in (PermissionError, subprocess.TimeoutExpired("systemctl", 3)):
+                show.side_effect = error
+                result = self.step(("stale", None), ("ok", 1), 0)
+                self.assertNotIn("desktop_quota", result)
+                self.assertEqual(result["active_codes"], ["quota_desktop_stale"])
 
     def test_no_real_sender_or_cloud_api_in_offline_test(self):
         from ops_watch import telegram_sender as sender
