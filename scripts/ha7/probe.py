@@ -1,0 +1,107 @@
+"""Runs inside a fresh, verified Docker container. The only job is local and paused."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+
+from scripts import ha1_probe as ha1
+from scripts.ha1_probe import check
+from scripts.ha7 import storage
+
+HOME = Path("/tmp/upgrade")
+SESSION = "upgrade-lab"
+JOB = "ha7-offline"
+PREFERENCE = "Prefer lilac"
+INSTRUCTION = "Use short fictional labels."
+SKILL = "skills/lab-format/SKILL.md"
+
+
+def seed(token):
+    from cron import jobs
+    from hermes_state import SessionDB
+    from tools.memory_tool import MemoryStore
+
+    with closing(SessionDB()) as db:
+        db.create_session(SESSION, source="cli")
+        db.append_message(SESSION, "user", token)
+        db.append_message(SESSION, "assistant", "Saved")
+    memory = MemoryStore()
+    memory.load_from_disk()
+    check(memory.add("user", PREFERENCE)["success"], "memory_write")
+    path = HOME / SKILL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("---\nname: lab-format\ndescription: Format lab data\n---\n" + INSTRUCTION + "\n")
+    job = jobs.create_job("Synthetic summary", "0 9 * * *", name=JOB, deliver="local")
+    jobs.pause_job(job["id"], reason="owner")
+    (HOME / ".private-fixture").write_text("excluded")
+    return job["id"]
+
+
+def inspect_profile(token, job_id, stage):
+    from cron import jobs
+    from hermes_state import SessionDB
+    from tools.memory_tool import MemoryStore
+
+    with closing(SessionDB()) as db:
+        messages = db.get_messages_as_conversation(SESSION)
+        expected = [("user", token), ("assistant", "Saved")]
+        if stage == "restart":
+            expected.append(("user", "candidate-only"))
+        check([(m["role"], m["content"]) for m in messages] == expected, "history")
+        if stage == "migrate":
+            db.append_message(SESSION, "user", "candidate-only")
+    memory = MemoryStore()
+    memory.load_from_disk()
+    check(memory.user_entries == [PREFERENCE], "memory")
+    check(INSTRUCTION in (HOME / SKILL).read_text(), "skill")
+    if stage in ("migrate", "restart"):
+        from tools.skills_tool import skill_view
+        skill = json.loads(skill_view("lab-format", preprocess=False))
+        check(skill.get("success") and INSTRUCTION in skill["content"], "skill_unavailable")
+    job, = jobs.list_jobs(include_disabled=True)
+    check(job["id"] == job_id and job["name"] == JOB and job["enabled"] is False
+          and job["deliver"] == "local" and not jobs.get_due_jobs(), "job")
+    check(not jobs.claim_job_for_fire(job_id), "paused_job_claimed")
+    return {"messages": len(expected), "memory": True, "skill": True, "paused_jobs": 1,
+            "eligible_deliveries": 0, "schema": storage.schema(HOME)}
+
+
+def run(stage, source, target, token, job_id, packet, manifest):
+    candidate = stage in ("migrate", "restart")
+    if candidate:
+        ha1.sandbox()
+    else:
+        ha1.isolation()
+    os.umask(0o077)
+    env = ha1.profile("template", "http://127.0.0.1:9/v1")
+    template = Path(env["HERMES_HOME"])
+    config = (template / "config.yaml").read_bytes()
+    env["HERMES_HOME"] = str(HOME)
+    os.environ.clear()
+    os.environ.update(env)
+    if stage == "seed":
+        HOME.mkdir(mode=0o700)
+        (HOME / "config.yaml").write_bytes(config)
+        job_id = seed(token)
+    else:
+        storage.restore(HOME, packet, manifest, target if stage == "restart" else source)
+        check(not (HOME / ".private-fixture").exists(), "unexpected_data")
+    check((HOME / "config.yaml").read_bytes() == config, "settings_changed")
+    check(json.loads(Path("/opt/hermes/install-stamp.json").read_text())["commit"] ==
+          (target if candidate else source), "wrong_engine")
+    check((HOME / storage.JOB_FILE).is_file(), "job_storage")
+    facts = inspect_profile(token, job_id, stage)
+    if stage == "migrate":
+        runs = []
+        cli = ha1.client(env, "--version")
+        check(cli.returncode == 0 and "upstream " + target[:8] in cli.stdout, "candidate_cli")
+        with ha1.gateway(env, runs):
+            pass
+        check(not (HOME / "gateway.sock").exists(), "gateway_still_listening")
+        facts["gateway"] = runs
+        facts["cli"] = True
+    result = {"stage": stage, "facts": facts, "job": job_id}
+    if stage in ("seed", "migrate"):
+        result["packet"], result["manifest"] = storage.capture(HOME, target if candidate else source)
+    return result

@@ -28,3 +28,5 @@ jobs:
           persist-credentials: false
       - name: Verify the two pinned linux/amd64 images before any startup
         run: python3 -B -m scripts.ha7_lab prepare
+      - name: Test native profile migration, restart and cold rollback
+        run: python3 -B -m scripts.ha7_lab run

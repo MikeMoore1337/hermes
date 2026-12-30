@@ -3,11 +3,12 @@
 import argparse
 import json
 import signal
+import sys
 import time
 
 from scripts import ha1_candidate as candidate, ha1_lab as lab
 from scripts.ha1_candidate import require
-from scripts.ha7 import baseline
+from scripts.ha7 import baseline, runner
 
 BUILDS = (baseline, candidate)
 
@@ -32,7 +33,7 @@ def verify(artifact, *, prepare=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "verify"))
+    parser.add_argument("action", choices=("prepare", "verify", "run"))
     args = parser.parse_args()
     before = lab.checkout()
     require(not before[1], "commit the lab before collecting evidence")
@@ -40,8 +41,10 @@ def main():
     started = time.monotonic()
     report = {"project_sha": before[0], "action": args.action, "production_authorized": False}
     for name, artifact in zip(("baseline", "candidate"), BUILDS):
-        print(f"Checking {artifact.TAG}", flush=True)
+        print(f"Checking {artifact.TAG}", file=sys.stderr, flush=True)
         report[name] = verify(artifact, prepare=args.action == "prepare")
+    if args.action == "run":
+        report["migration"] = runner.exercise({baseline: report["baseline"], candidate: report["candidate"]})
     require(lab.checkout() == before, "checkout changed")
     report["elapsed_s"] = round(time.monotonic() - started, 3)
     print(json.dumps(report, indent=2, sort_keys=True))
