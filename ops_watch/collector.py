@@ -11,6 +11,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -505,6 +506,23 @@ def once(source: Path = SOURCE, target: Path = TARGET, observed: datetime | None
         os.close(fd)
 
 
+def _publish_diagnostics(successful: bool) -> None:
+    # Never expand the interactive CLI response. Only publish to the service's
+    # existing stdout journal stream. The reader verifies systemd attribution.
+    if os.environ.get("HERMES_CC_DIAGNOSTICS", "1") != "1":
+        return
+    try:
+        stream = os.fstat(sys.stdout.fileno())
+        if os.environ.get("JOURNAL_STREAM") != f"{stream.st_dev}:{stream.st_ino}":
+            return
+        from ops_watch.diagnostic_evidence import handoff
+        print(handoff(TARGET, datetime.now(UTC), successful=successful), flush=True)
+    except Exception:
+        # A broken optional projection must not affect outbox success or log
+        # private exception details. The latest status line fails closed.
+        return
+
+
 def main() -> int:
     os.umask(0o077)
     try:
@@ -534,8 +552,10 @@ def main() -> int:
         }:
             reason = "invalid_evidence"
         print(json.dumps({"status": "rejected", "reason": reason}))
+        _publish_diagnostics(False)
         return 2
     print(json.dumps(result, sort_keys=True))
+    _publish_diagnostics(True)
     return 0
 
 

@@ -43,7 +43,7 @@ def unique(pairs):
     return obj
 
 
-def read_fixed(path, limit, *, private=True):
+def read_fixed(path, limit, *, private=True, immutable=False):
     """Check both sides of open, including metadata on hosts without O_NOFOLLOW."""
     if any(p.is_symlink() for p in path.parents):
         raise ValueError("indirect source")
@@ -55,11 +55,14 @@ def read_fixed(path, limit, *, private=True):
         info = os.fstat(stream.fileno())
         if (not os.path.samestat(before, info) or info.st_nlink != 1
                 or not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit
+                or (immutable and os.name == "posix" and stat.S_IMODE(info.st_mode) not in (0o400, 0o440, 0o444))
                 or (os.name == "posix" and (info.st_uid not in (0, os.geteuid())
                     or info.st_mode & (0o077 if private else 0o022)))):
             raise ValueError("unsafe metadata")
         raw = stream.read(limit + 1)
-        if len(raw) != info.st_size:
+        if (len(raw) != info.st_size or (immutable and
+                (os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns
+                 or not os.path.samestat(info, path.lstat())))):
             raise ValueError("changed file")
         return raw
 

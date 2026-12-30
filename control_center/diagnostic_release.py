@@ -2,19 +2,20 @@
 from datetime import timedelta
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
 from control_center.brc_snapshot import SnapshotRejected
 from control_center.brc_source_check import CONFIRMED_PLAN, source_check
 from control_center.diagnostic_data import INVALID, iso, read_fixed, source, timestamp, unique
+from control_center.diagnostic_handoff import MAX_AGE, Marker
 from control_center.infrastructure import hosts, STALE_AFTER
 
-MARKER = Path("/var/lib/hermes-main-deploy/last-success.sha")
 RELEASES = Path("/opt/hermes-agent-owner/releases")
 UI = Path("/opt/hermes-control-center/releases")
 PAIR = Path("/var/lib/hermes-h454-wss-sidecar")
-AUDIT = MARKER.parent / "h297-audit.json"
+AUDIT = Path("/var/lib/hermes-main-deploy/h297-audit.json")
 RESERVE = 5 * 1024**3
 
 
@@ -61,7 +62,9 @@ def _sha(value, length=40):
 
 
 def _receipt(releases, sha):
-    raw = read_fixed(releases / ("main-" + sha) / ".deployment-receipt.txt", 4096, private=False)
+    # Match the strict size bound in h297_staged_window.
+    raw = read_fixed(releases / ("main-" + sha) / ".deployment-receipt.txt", 4096 - 1,
+                     private=False, immutable=True)
     fields = unique([line.split("=", 1) for line in raw.decode().splitlines()])
     if (fields["SHA"] != sha or fields["RESIDENT_ACTIVATED"] != "no"
             or fields["GC_MODE"] not in ("source", "owner_disabled_pinned")):
@@ -144,18 +147,33 @@ def _versions(raw):
                 expected_wss=_version(raw.get("expected_wss"), 64), restore_verified=verified)
 
 
-def collect_release(now, *, marker=MARKER, releases=RELEASES, ui=UI, root=PAIR, audit=AUDIT):
-    """Existing root snapshot only. Optional reduced owner proof, never Docker."""
+def _current(ui, sha):
+    # A previous Ops Watch observation must never survive a UI switch.
+    link = ui.parent / "current"
+    target = ui / ("main-" + sha)
+    before = link.lstat()
+    if (not link.is_symlink() or link.readlink() != target or not target.is_dir()
+            or target.resolve() != target or not os.path.samestat(before, link.lstat())
+            or (os.name == "posix" and before.st_uid != os.geteuid())):
+        raise ValueError("unconfirmed release")
+    return before
+
+
+def collect_release(now, *, marker: Marker | None, releases=RELEASES, ui=UI, root=PAIR, audit=AUDIT):
+    """Revalidate the immutable release and rollback on each panel snapshot."""
     result = dict(observed_at=iso(now), source_sha=None, previous_available=None)
     try:
-        sha = _sha(read_fixed(marker, 128).decode().strip())
+        if type(marker) is not Marker or not now - MAX_AGE < marker.observed <= now:
+            raise ValueError("missing marker")
+        sha = _sha(marker.sha)
+        current = _current(ui, sha)
         fields = _receipt(releases, sha)
         try:
             previous = _previous(fields, releases, ui)
         except INVALID:
             previous = None
-        if read_fixed(marker, 128).decode().strip() == sha:
-            result.update(source_sha=sha, previous_available=previous)
+        if os.path.samestat(current, _current(ui, sha)) and fields == _receipt(releases, sha):
+            result.update(source_sha=sha, previous_available=previous, marker_observed_at=iso(marker.observed))
     except INVALID:
         pass
     try:
@@ -182,6 +200,14 @@ def release(raw, now):
                  pair_freshness="missing", pair_observed_at=None, pair_expires_at=None, **_versions({}))
     try:
         result = source(now, raw["observed_at"], **empty)
+        if raw.get("source_sha") is not None:
+            seen = timestamp(raw["marker_observed_at"])
+            if seen > timestamp(raw["observed_at"]):
+                raise ValueError("marker after receipt")
+            until = min(timestamp(result["expires_at"]), seen + MAX_AGE)
+            result["expires_at"] = iso(until)
+            if now >= until:
+                result["freshness"] = "stale"
         if result["freshness"] == "fresh":
             sha = _sha(raw["source_sha"])
             previous = raw.get("previous_available")
