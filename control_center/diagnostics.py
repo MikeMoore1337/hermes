@@ -3,7 +3,8 @@ import os
 
 from control_center.diagnostic_data import evidence, iso, source, timestamp
 from control_center.diagnostic_history import CRITICAL, TITLES, history
-from control_center.diagnostic_release import commander, disk, release
+from control_center.diagnostic_release import commander, release
+from control_center.disk_forecast import project as disk
 from control_center.github_observe_view import MAX_AGE
 
 MAX_ISSUES = 12
@@ -23,8 +24,10 @@ def enabled():
 
 def inputs(path, brc, infra, now):
     private = evidence(path)
+    deployed = release(private.get("release"), now)
     return {**history(private, now), "commander": commander(brc, now),
-            "release": release(private.get("release"), now), "disk": disk(infra, now)}
+            "release": deployed, "disk": disk(infra, now, plan=private.get("release_peak"),
+                                            source_sha=deployed["source_sha"])}
 
 
 def summarize(now, sources, overview, github, coverage, events):
@@ -103,10 +106,26 @@ def summarize(now, sources, overview, github, coverage, events):
             f"Обязательных подключений {brc['required_online']} из {brc['required']}. "
             f"Не найдены — {len(brc['missing'])}, вне плана — {len(brc['unexpected'])}.",
             "Сверить отклонения с подтверждённым планом Commander.", critical=bool(brc["lost"]))
+    trend = space.get("forecast", {})
+    impact = space.get("release_impact", {})
     if space["status"] == "low":
         free = f"{(space['free_bytes'] * 100 // 2**30) / 100:.2f}".replace(".", ",")
         add("disk:reserve", "disk", f"Свободно {free} ГиБ при резерве 5 ГиБ",
             "Проверить, что занимает место на сервере.", critical=True)
+    elif impact.get("status") == "insufficient":
+        deficit = -impact["remaining_bytes"]
+        add("disk:reserve", "disk",
+            f"Для выпуска {impact['target_sha'][:8]} с резервом 5 ГиБ не хватает {deficit} байт",
+            "Проверить пиковый расход по плану выпуска.", at=impact["observed_at"])
+        issues["disk:reserve"]["expires_at"] = min(
+            space["expires_at"], impact["expires_at"], sources["release"]["expires_at"], key=timestamp)
+    elif trend.get("status") == "risk":
+        minutes = (trend["seconds_to_reserve"] + 59) // 60
+        add("disk:reserve", "disk", f"При текущем расходе до порога 5 ГиБ около {minutes} мин.",
+            "Проверить рост данных до следующего выпуска.")
+    elif trend.get("unresolved_warning"):
+        add("disk:reserve", "disk", "Пока нет данных для снятия предупреждения о резерве 5 ГиБ",
+            "Сверить новые замеры диска.", confirmed=False)
     if deploy["status"] in ("incomplete", "mismatch"):
         add("release:" + deploy["status"], "release",
             "Подготовка пары без подтверждённого переключения" if deploy["phase"] == "staged" else
