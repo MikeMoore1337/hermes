@@ -1,10 +1,29 @@
 """HA-7.2. Offline checks never pull images or use a real profile."""
 import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from scripts import ha1_candidate as candidate, ha1_lab as lab, ha7_lab as upgrade
 from scripts.ha7 import baseline
+
+
+class ExtensionTests(unittest.TestCase):
+    def test_isolated_ha4_bundle_imports_without_the_host_checkout(self):
+        from scripts.ha4_lab import bundle
+
+        with TemporaryDirectory() as root:
+            for name, contents in bundle().items():
+                path = Path(root) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents, encoding="utf-8")
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                    "import scripts.ha4.probe, control_center.operator_inbox")
+            subprocess.run([sys.executable, "-IBS", "-c", code, root], cwd=root,
+                           check=True, timeout=15)
 
 
 class BuildPairTests(unittest.TestCase):

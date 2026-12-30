@@ -7,7 +7,7 @@ from pathlib import Path
 
 from scripts import ha1_probe as ha1
 from scripts.ha1_probe import check
-from scripts.ha7 import storage
+from scripts.ha7 import faults, storage
 
 HOME = Path("/tmp/upgrade")
 SESSION = "upgrade-lab"
@@ -67,7 +67,18 @@ def inspect_profile(token, job_id, stage):
             "eligible_deliveries": 0, "schema": storage.schema(HOME)}
 
 
+def interfaces(env):
+    help_text = ha1.client(env, "--help")
+    check(help_text.returncode == 0, "cli_help")
+    advertised = help_text.stdout.lower()
+    return {"cli": True, "gateway": (ha1.ROOT / "gateway/run.py").is_file(),
+            "mcp": (ha1.ROOT / "tools/mcp.py").is_file() or "mcp" in advertised,
+            "plugins": (ha1.ROOT / "plugins").is_dir(),
+            "webapp": (ha1.ROOT / "apps/desktop/dist-webapp/index.html").is_file()}
+
+
 def run(stage, source, target, token, job_id, packet, manifest):
+    check(stage in ("seed", "migrate", "restart", "rollback"), "unknown_stage")
     candidate = stage in ("migrate", "restart")
     if candidate:
         ha1.sandbox()
@@ -80,6 +91,8 @@ def run(stage, source, target, token, job_id, packet, manifest):
     env["HERMES_HOME"] = str(HOME)
     os.environ.clear()
     os.environ.update(env)
+    if stage == "migrate":
+        failures = faults.exercise(packet, manifest, source)
     if stage == "seed":
         HOME.mkdir(mode=0o700)
         (HOME / "config.yaml").write_bytes(config)
@@ -92,15 +105,21 @@ def run(stage, source, target, token, job_id, packet, manifest):
           (target if candidate else source), "wrong_engine")
     check((HOME / storage.JOB_FILE).is_file(), "job_storage")
     facts = inspect_profile(token, job_id, stage)
+    if stage in ("seed", "migrate"):
+        facts["interfaces"] = interfaces(env)
+        check((HOME / "config.yaml").read_bytes() == config, "cli_changed_settings")
     if stage == "migrate":
         runs = []
         cli = ha1.client(env, "--version")
         check(cli.returncode == 0 and "upstream " + target[:8] in cli.stdout, "candidate_cli")
-        with ha1.gateway(env, runs):
-            pass
+        with ha1.gateway(env, runs) as instance:
+            facts["readiness"] = ha1.lifecycle(ha1.profile("fault-launch", "http://127.0.0.1:9/v1"),
+                                               (env, instance))
+        facts["interruptions"] = failures
         check(not (HOME / "gateway.sock").exists(), "gateway_still_listening")
         facts["gateway"] = runs
         facts["cli"] = True
+        facts["first_install_stopped"] = runs[0]["exit"] == 0
     result = {"stage": stage, "facts": facts, "job": job_id}
     if stage in ("seed", "migrate"):
         result["packet"], result["manifest"] = storage.capture(HOME, target if candidate else source)

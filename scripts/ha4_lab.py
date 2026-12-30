@@ -16,6 +16,7 @@ MODULES = {
     "tests": "commander_cases diagnostics_cases",
     "control_center": ("engineering_view github_observe_view github_projects_view infrastructure "
                        "brc_snapshot brc_source_check diagnostic_data diagnostic_history diagnostic_release "
+                       "diagnostic_handoff disk_forecast yfc_polling "
                        "diagnostics diagnostic_mcp operator_inbox snapshot"),
     "qa_advisor": ("ci_snapshot watch_once public_project_observe "
                    "core deppilot engineering_feed github_event_observe github_observe_feed "
@@ -25,13 +26,18 @@ MODULES = {
 }
 
 
-def payload():
+def bundle():
     files = [f"{folder}/{name}.py" for folder, names in MODULES.items() for name in names.split()]
     files += ["scripts/ha4/skill/SKILL.md", "plugins/cloudflare-workers-ai-free/__init__.py",
               "plugins/cloudflare-workers-ai-free/plugin.yaml"]
     data = {path: (ROOT / path).read_text(encoding="utf-8") for path in files}
     data["control_center/commander_catalog.json"] = (ROOT / "control_center/commander_catalog.json").read_text()
     data["tests/__init__.py"] = ""
+    return data
+
+
+def payload():
+    data = bundle()
     return f"""
 import json, os, sys, signal, logging
 from pathlib import Path
