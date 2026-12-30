@@ -329,13 +329,26 @@ def _clear_transaction(paths: RotationPaths) -> None:
     _sync_dir(paths.root)
 
 
+def _check_rollback_target(paths: RotationPaths, name: str, *, now: dt.datetime | None) -> None:
+    # Historical trust can explain an expired active leaf, but cannot make
+    # that leaf a working rollback destination at the time of recovery.
+    generation = paths.generations / name
+    try:
+        check(paths.ca, generation / "cert.pem", generation / "key.pem",
+              min_valid_days=0, now=now, key_group_readable=True)
+    except PreflightError as exc:
+        raise RotationError("ROLLBACK_TARGET_INVALID_OWNER_REVIEW_REQUIRED") from exc
+
+
 def recover(paths: RotationPaths, *, gid: int, unit: str = SERVICE,
             restart: Callable[[str], bool] = _restart,
-            probe: Callable[..., bool] = _probe) -> str:
+            probe: Callable[..., bool] = _probe,
+            now: dt.datetime | None = None) -> str:
     _validate_layout(paths, gid=gid)
     old = _transaction(paths, gid=gid)
     if old is None:
         return "ROTATION=NO_PENDING_RECOVERY"
+    _check_rollback_target(paths, old, now=now)
     _switch(paths, old)
     try:
         if not restart(unit) or not probe(ca=paths.ca, leaf=paths.generations / old / "cert.pem"):
@@ -402,6 +415,7 @@ def activate(paths: RotationPaths, name: str, *, gid: int, unit: str = SERVICE,
     _switch(paths, old)
     recovered = False
     try:
+        _check_rollback_target(paths, old, now=now)
         recovered = restart(unit) and probe(ca=paths.ca, leaf=paths.generations / old / "cert.pem")
     except Exception:
         pass
@@ -445,7 +459,7 @@ def auto(paths: RotationPaths, *, gid: int,
          now: dt.datetime | None = None) -> str:
     _validate_layout(paths, gid=gid)
     if _transaction(paths, gid=gid) is not None:
-        return recover(paths, gid=gid, restart=restart, probe=probe)
+        return recover(paths, gid=gid, restart=restart, probe=probe, now=now)
     old = _active_name(paths, gid=gid)
     if old is None:
         raise RotationError("INITIAL_MIGRATION_REQUIRED")

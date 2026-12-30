@@ -103,8 +103,11 @@ while writing the temporary marker leaves no incomplete live marker. If the
 old leaf has already expired, auto permits recovery only when the old cert/key,
 CA chain, SAN and EKU revalidate at its historical valid time; the fresh
 pending leaf must still pass all present-time checks and the real TLS probe.
-Rollback to an expired leaf is reported as HEALTH_UNVERIFIED unless real TLS
-health is proven. Old generations remain for rollback, not automatically pruned. Device TLS expiry and offline/recovery Ops Watch
+If promotion fails, restoring the old pointer alone cannot prove recovery.
+An invalid old leaf blocks its restart and leaves the rollback marker in
+place. Subsequent recovery checks the target at the current time **before**
+changing the active pointer. Old generations are retained for review.
+Device TLS expiry and offline/recovery Ops Watch
 alerts remain required. Local TLS success is NOT device heartbeat acceptance.
 
 ## Release gate
@@ -284,9 +287,19 @@ rollback generation have passed after the primary switch, install and
 enable the old `hermes-device-fabric-tls-rotation.timer` simultaneously.
 Never enable either timer until the archive passes admission.
 
+Both rotation oneshots must be independent of the pilot they restart.
+[systemd propagates an explicit restart through Requires=](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Requires=).
+That can terminate the ongoing transaction before the exact TLS probe.
+Check the effective unit including drop-ins when installing a release.
+
 Use `python3 -B -m scripts.h346_presigned_batch check` to inspect the
-next step before enabling the owner-approved timer. `check` selects the
-next approved candidate but does not stage/promote it. The daily timer
+next step before enabling the owner-approved timer. Under the rotation
+lock, `check` verifies the next slot's time window and certificate/key
+preflight, including an existing pending generation. It does not stage or
+promote. A recovery marker takes priority. Its target must belong to the
+pinned batch and pass current-time preflight. An invalid target or missed
+slot needs [owner recovery review](H-15-DEVICE-FABRIC-FUTURE-02.md).
+The daily timer
 runs `auto` at 04:00 UTC, with persistent catch-up after reboot.
 It uses the existing single-pointer stage/activate, restart, strict
 loopback TLS and fail-closed rollback. If a previously published candidate

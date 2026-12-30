@@ -1,8 +1,8 @@
 [Unit]
 Description=Hermes device presence staged offline-CA TLS rotation
 Documentation=https://github.com/MikeMoore1337/hermes/issues/346
-Requires=hermes-device-fabric-pilot.service
-After=hermes-device-fabric-pilot.service
+# The oneshot restarts the pilot itself. A Requires= edge would restart
+# this transaction too, interrupting its TLS probe and rollback journal.
 
 [Service]
 Type=oneshot

@@ -268,6 +268,7 @@ class RotationTests(unittest.TestCase):
         with self.assertRaisesRegex(RotationError, "ROLLBACK_HEALTH_UNVERIFIED"):
             auto(self.paths, gid=self.gid, now=at,
                  restart=restart, probe=lambda **kw: False)
+        self.assertEqual(restarts, ["hermes-device-fabric-pilot.service"])
         self.assertEqual(_active_name(self.paths, gid=self.gid), old)
         self.assertTrue((self.paths.root / ".rollback-target").exists())
 
