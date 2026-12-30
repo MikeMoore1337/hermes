@@ -1,12 +1,11 @@
 """Only inside the HA-1 sandbox."""
 
-from contextlib import nullcontext
 import os
 
 from scripts.ha1_probe import check, gateway, sandbox
 from scripts.ha2.peer import account
 from scripts.ha4 import probe as ha4
-from . import clients, cron, summary, transport
+from . import clients, cron, pilot, summary, transport
 
 
 def run(neighbor):
@@ -17,14 +16,20 @@ def run(neighbor):
         if not neighbor:
             summary.install()
         env = dict(os.environ, PYTHONPATH="/tmp/bundle", HA4_LAB_CLIENT=identity["client"])
-        with (nullcontext() if neighbor else transport.transport(env)) as peer:
+        with transport.transport(env, install=not neighbor) as peer:
+            if not neighbor:
+                approval = pilot.prepare(env, model, peer)
             with gateway(env, report["gateways"]) as instance:
                 if not neighbor:
+                    report["pilot"] = pilot.observe(approval, peer, model)
                     report["telegram"] = transport.inbound(peer, model)
-                    initial_decisions = transport.TRACE.read_bytes()
+                    initial_decisions = transport.decisions()
                 result, jars = clients.exercise(env, instance, model, password, neighbor)
             report["protocol"] = result
-            if not neighbor:
+            if neighbor:
+                check(not peer.calls and not peer.targets and not model.posts, "unguarded_adapter")
+                report["missing_plugin_blocked"] = True
+            else:
                 import httpx
 
                 # Only the disposable container holds the two cookie jars. Never serialize them.
@@ -36,15 +41,18 @@ def run(neighbor):
                                                         jars, result["logout"]))
                     check(model.posts == posts_before_restart + result["webapp"]["posts"], "restart_posts")
                     report["parity"] = summary.compare(model, env, identity, password)
+                    report["telegram"].update(transport.after_restart(peer, model, initial_decisions))
+                    pilot.after_restart(approval)
+                    report["pilot"]["restart_blocked"] = True
+                    # Explicit fresh synthetic grant for separate fault-injection jobs only.
+                    transport.permit(transport.OWNER)
+                    report["schedule"] = cron.exercise(model, peer)
                 try:
                     httpx.get(clients.ORIGIN + summary.ROUTE, timeout=2, trust_env=False)
                 except httpx.ConnectError:
                     report["offline"] = "unavailable"
                 else:
                     raise ValueError("listener_after_shutdown")
-                check(transport.TRACE.read_bytes() == initial_decisions, "telegram_replayed_on_restart")
-                check(peer.messages == [transport.REPLY], "unexpected_background_message")
-                report["schedule"] = cron.exercise(model, peer)
         budget = model.budget.report()
         check(model.posts == budget["local_attempts"] and all(
             row["outcome"] == "ok" for row in budget["receipts"]), "unexpected_budget")

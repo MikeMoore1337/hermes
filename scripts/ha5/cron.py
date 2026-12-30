@@ -4,7 +4,6 @@ import asyncio
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
-import re
 import subprocess
 import sys
 import time
@@ -15,8 +14,8 @@ from scripts.ha2.budget import Budget, Denied, MODEL, Snapshot
 from scripts.ha2.schedule import ZONE
 from scripts.ha4 import diagnostics as diag, fixtures, inbox
 from . import delivery as d
-from .telegram import current
-from .transport import OWNER, permit
+from .telegram import OWNER, current, local_url
+from .transport import permit
 
 
 def summary(now):
@@ -32,7 +31,7 @@ def summary(now):
 async def send(peer, target, text, recheck):
     from plugins.platforms.telegram.standalone import _send_telegram_message_with_retry, _telegram_bot
 
-    check(re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", peer["url"]), "not_local")
+    local_url(peer["url"])
     check(0 < len(text.encode("utf-16-le")) <= 2 * 4096, "outbound_size")
     async with _telegram_bot(peer["token"], {"base_url": peer["url"]}) as bot:
         recheck()
@@ -46,9 +45,9 @@ def fire(jobs, job, approval, book, grant, peer, now):
     from cron.scheduler import run_job
     from cron.scheduler_provider import InProcessCronScheduler
 
+    d.validate(job, approval, current())
     slot = job["next_run_at"]
     check(d.instant(slot) == int(now.timestamp()), "moscow_time")
-    d.validate(job, approval, current())
     d.check_slot(book, approval, slot)
     book.preflight("schedule", MODEL, grant, int(time.time()))
     claimed = InProcessCronScheduler().claim_fire(job["id"], occurrence=slot)
@@ -121,6 +120,8 @@ def stage(name, peer, grant, verified=False):
                 permit(policy)
                 refused("telegram_denied", fire, jobs, due, approval, book, grant, peer, now)
             permit(OWNER)
+            for changed in (dict(due, catch_up=True), dict(due, jitter_seconds=60)):
+                refused("invalid_job", fire, jobs, changed, approval, book, grant, peer, now)
             fire(jobs, due, approval, book, grant, peer, now)
             return
         if name == "lost_ack":
@@ -154,8 +155,7 @@ def stage(name, peer, grant, verified=False):
             raise ValueError("missing_ambiguity")
 
 
-def exercise(model, peer):
-    before = model.posts
+def respond_with_summary(model, peer):
     model.source = "schedule"
 
     def respond(body):
@@ -165,7 +165,12 @@ def exercise(model, peer):
         return 200, {"content": content}
 
     model.respond = respond
-    permit(OWNER)
+
+
+def exercise(model, peer):
+    before = model.posts
+    respond_with_summary(model, peer)
+    current().check(OWNER.recipient, scheduled=True)
     program = """import json, sys
 sys.path[:0] = ['/tmp/bundle', '/opt/hermes']
 from scripts.ha5.cron import stage, Snapshot
@@ -194,5 +199,6 @@ stage(args["name"], args["peer"], Snapshot(**args["grant"]), args["verified"])
         counters[name] = {"attempts": actual[0], "delivered": actual[1]}
     check(peer.targets[initial:] == [OWNER.recipient] * 3 and model.posts - before == 3, "cron_totals")
     return {"by_stage": counters, "scheduled_attempts": 3, "scheduled_deliveries": 2,
-            "acknowledged": 1, "unknown_paused": 2, "reconciled": 1, "refused_before_read": 3,
+            "acknowledged": 1, "unknown_paused": 2, "reconciled": 1, "refused_before_read": 5,
+            "policy_refusals": 3, "schedule_refusals": 2,
             "restarts_between_stages": 4, "zone": ZONE, "hour": 9, "active_jobs": 0}

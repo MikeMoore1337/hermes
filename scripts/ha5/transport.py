@@ -13,15 +13,17 @@ from urllib.parse import parse_qs
 from scripts.ha1_probe import check
 from scripts.ha2.probe import HOME
 from .clients import wait_for
-from .telegram import Grant, POLICY, TRACE, QUESTION, REPLY
+from .telegram import OWNER, POLICY, TRACE, QUESTION, REPLY
 
 BOT = dict(id=67890, is_bot=True, first_name="Lab", username="ha5_lab_bot")
-OWNER = Grant("41001")
+FOLLOW_UP = "А что я спрашивал в начале?"
+SECOND_REPLY = "Вы спрашивали о работе стенда"
+IN_FLIGHT = "Сколько всего вопросов я задал?"
 
 
 def permit(grant):
     stage = POLICY.with_suffix(".new")
-    stage.write_text(json.dumps(asdict(grant)))
+    stage.write_text(json.dumps(asdict(replace(grant, revision=secrets.token_hex(16)))))
     stage.replace(POLICY)
 
 
@@ -97,7 +99,7 @@ class Peer(ThreadingHTTPServer):
 
 
 @contextmanager
-def transport(env):
+def transport(env, *, install=True):
     with Peer(("127.0.0.1", 0), Handler) as peer:
         peer.calls = Counter()
         peer.mode = "normal"
@@ -107,15 +109,18 @@ def transport(env):
         peer.queue, peer.targets, peer.messages = [], [], []
         peer.url = f"http://127.0.0.1:{peer.server_port}"
         name = "ha5-private"
-        package = HOME / "plugins" / name
-        package.mkdir()
-        (package / "plugin.yaml").write_text(
-            f'name: {name}\nversion: "1.0.0"\ndescription: Check private fixture messages\n')
-        (package / "__init__.py").write_text("from scripts.ha5.telegram import register\n")
         path = HOME / "config.yaml"
         cfg = json.loads(path.read_text())
-        cfg["plugins"]["enabled"].append(name)
-        cfg["platforms"] = {"telegram": {"enabled": True, "extra": {
+        if install:
+            package = HOME / "plugins" / name
+            package.mkdir()
+            (package / "plugin.yaml").write_text(
+                f'name: {name}\nversion: "1.0.0"\ndescription: Check private fixture messages\n')
+            (package / "__init__.py").write_text("from scripts.ha5.channel import register\n")
+            cfg["plugins"]["enabled"].append(name)
+        else:
+            peer.queue.append(update(100))
+        cfg["platforms"] = {"telegram": {"enabled": True, "gateway_restart_notification": False, "extra": {
             "base_url": peer.url, "unauthorized_dm_behavior": "ignore", "reactions": False}}}
         cfg["telegram"] = {"allow_from": [OWNER.recipient], "require_mention": False,
                            "reactions": False, "unauthorized_dm_behavior": "ignore"}
@@ -123,7 +128,7 @@ def transport(env):
         cfg["sessions"] = {"auto_prune": False}
         cfg["streaming"] = {"enabled": False}
         path.write_text(json.dumps(cfg))
-        env.update(TELEGRAM_BOT_TOKEN=peer.token, TELEGRAM_ALLOWED_USERS=OWNER.recipient,
+        env.update(HA5_PEER_SECRET=peer.token, HA5_PEER_URL=peer.url, TELEGRAM_ALLOWED_USERS=OWNER.recipient,
                    HERMES_TELEGRAM_DISABLE_FALLBACK_IPS="true", HERMES_TELEGRAM_TEXT_BATCH_DELAY_SECONDS="0.05")
         permit(OWNER)
         thread = threading.Thread(target=peer.serve_forever)
@@ -138,35 +143,77 @@ def transport(env):
         check(not peer.unknown, "transport_unknown_method")
 
 
+def decisions():
+    trace = TRACE.read_text().splitlines() if TRACE.exists() else []
+    return [entry for entry in trace if entry != "0 no_turn"]
+
+
 def inbound(peer, model):
-    wait_for(lambda: peer.calls["getupdates"] and (HOME / "ha5-ready").exists())
+    wait_for(lambda: peer.calls["getupdates"])
     before = model.posts
+    initial = len(peer.targets)
+    digest = peer.messages[0]
 
     def answer(body):
-        check(not body.get("tools") and QUESTION in body["messages"][-1]["content"], "telegram_scope")
+        messages = body["messages"]
+        last = messages[-1]["content"]
+        check(not body.get("tools") and peer.token not in json.dumps(body)
+              and digest not in json.dumps(messages, ensure_ascii=False), "telegram_scope")
+        if IN_FLIGHT in last:
+            # Revocation between admission and the native adapter's reply.
+            permit(replace(OWNER, enabled=False))
+            return 200, {"content": "Этот ответ должен остаться на стенде"}
+        if FOLLOW_UP in last:
+            history = json.dumps(messages[:-1], ensure_ascii=False)
+            check(QUESTION in history and REPLY in history, "missing_history")
+            return 200, {"content": SECOND_REPLY}
+        check(QUESTION in last, "question")
         return 200, {"content": REPLY}
+
     model.respond = answer
     peer.push(user=41002, chat=41002)
     peer.push(chat=-100, kind="group")
     peer.push(forwarded=True)
     peer.push(chat=41002)
     peer.push(text="/status")
-    # The adapter filters the unknown sender before the hook. Check each subsequent fixture.
-    def decisions():
-        return TRACE.read_text().splitlines() if TRACE.exists() else []
-
-    wait_for(lambda: len(decisions()) >= 4)
-    denied = decisions()
-    check(sorted(denied) == ["101 skip", "102 skip", "103 skip", "104 skip"]
-          and not peer.targets and model.posts == before, "denied_before_read")
+    wait_for(lambda: len(decisions()) == 5)
+    POLICY.unlink()
     peer.push()
-    wait_for(lambda: REPLY in peer.messages, 10)
-    permit(replace(OWNER, enabled=False))
+    wait_for(lambda: "105 skip" in decisions())
+    POLICY.write_text("{}")
     peer.push()
     wait_for(lambda: "106 skip" in decisions())
-    trace = decisions()
-    check(trace == denied + ["105 allow", "106 skip"] and model.posts == before + 1 and not model.error,
-          "telegram_gate")
-    check(peer.messages == [REPLY] and peer.targets == [OWNER.recipient], "telegram_reply")
-    return {"received": len(peer.queue), "admitted": 1, "refused": len(peer.queue)-1,
-            "hook_refused": len(trace)-1, "denied_model_calls": 0, "dialogue_delivered": len(peer.messages)}
+    check(sorted(decisions()) == [f"{i} skip" for i in range(100, 107)]
+          and len(peer.targets) == initial and model.posts == before, "denied_before_read")
+    permit(OWNER)
+    peer.push()
+    wait_for(lambda: REPLY in peer.messages, 12)
+    permit(replace(OWNER, delivery=False))
+    peer.push(text=FOLLOW_UP)
+    wait_for(lambda: SECOND_REPLY in peer.messages, 12)
+    peer.push(text=IN_FLIGHT)
+    # v1.1.2 also tries a plain-text fallback. Both must stop before the wire.
+    wait_for(lambda: decisions().count("0 reply_denied") == 2, 12)
+    peer.push()
+    wait_for(lambda: "110 skip" in decisions())
+    check(decisions()[7:] == ["107 allow", "108 allow", "109 allow",
+                              "0 reply_denied", "0 reply_denied", "110 skip"]
+          and model.posts == before + 3 and not model.error, "telegram_gate")
+    check(peer.messages[initial:] == [REPLY, SECOND_REPLY]
+          and peer.targets[initial:] == [OWNER.recipient] * 2, "telegram_reply")
+    return {"received": len(peer.queue), "admitted": 3, "refused": len(peer.queue) - 3,
+            "denied_model_calls": 0, "dialogue_delivered": 2, "in_flight_refused": 1,
+            "reply_attempts_blocked": decisions().count("0 reply_denied"),
+            "context_kept": True, "delivery_off_chat": True}
+
+
+def after_restart(peer, model, prior):
+    wait_for(lambda: peer.calls["getupdates"] and peer.offset >= 111)
+    check(decisions() == prior, "telegram_replayed_on_restart")
+    before = model.posts
+    peer.push(text="Сохранился ли отзыв?")
+    wait_for(lambda: "111 skip" in decisions())
+    check(len(peer.targets) == 3 and model.posts == before and decisions() == prior + ["111 skip"],
+          "revocation_not_retained")
+    return dict(received=len(peer.queue), refused=sum(row.endswith(" skip") for row in decisions()),
+                revoked_after_restart=True, unbound_sends_blocked=TRACE.read_text().count("0 no_turn"))

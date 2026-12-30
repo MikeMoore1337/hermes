@@ -2,10 +2,11 @@
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from io import BytesIO
 import json
+import os
 import sys
 from pathlib import Path
 import tempfile
@@ -14,8 +15,8 @@ from types import SimpleNamespace as Record
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts.ha2.budget import Budget, Denied, MODEL
-from scripts.ha5 import cron, delivery as d, telegram as tg
+from scripts.ha2.budget import Budget, Denied, MODEL, Snapshot
+from scripts.ha5 import channel, cron, delivery as d, pilot, telegram as tg
 from scripts.ha5.transport import Handler, OWNER
 
 SLOT = "2030-01-01T09:00:00+03:00"
@@ -61,6 +62,51 @@ class TelegramAccess(unittest.TestCase):
             self.assertEqual(poll(b"offset=101"), [])
             peer.queue.append({"update_id": 101})
             self.assertEqual(poll(b""), [{"update_id": 101}])
+
+    def test_conversation_accepts_plain_text_without_turning_it_into_commands(self):
+        for text in ("Добрый день", "Расскажи о расписании", "Почему?\nЧто дальше?", "🙂" * 2048):
+            event = direct()
+            event.text = event.raw_message.text = text
+            tg.authorize(event, OWNER)
+        for text in ("", "  ", "\u200b/status", " ／status", "!команда", "/reset", "🙂" * 2049):
+            event = direct()
+            event.text = event.raw_message.text = text
+            with self.subTest(text=text[:12]), self.assertRaises(Denied):
+                tg.authorize(event, OWNER)
+        for field, value in (("entities", [Record(type="bot_command")]), ("edit_date", 1),
+                             ("message_thread_id", 9), ("quote", "quoted")):
+            event = direct()
+            setattr(event.raw_message, field, value)
+            with self.subTest(field=field), self.assertRaises(Denied):
+                tg.authorize(event, OWNER)
+
+    def test_swapping_both_the_policy_and_the_chat_does_not_move_the_owner(self):
+        event = direct()
+        event.source.user_id = event.source.chat_id = "41002"
+        event.raw_message.from_user.id = event.raw_message.chat.id = 41002
+        with self.assertRaises(Denied):
+            tg.authorize(event, replace(OWNER, recipient="41002"))
+
+    def test_the_last_mile_rechecks_each_attempt_and_never_uses_an_external_peer(self):
+        fields = {"chat_id": OWNER.recipient, "text": "Добрый день"}
+        original = replace(OWNER, delivery=False, revision="a" * 32)
+        with patch.object(tg, "current", return_value=original) as read:
+            with self.assertRaisesRegex(Denied, "no_current_turn"):
+                channel.outbound("sendmessage", fields)
+            self.addCleanup(channel.reply_grant.reset, channel.reply_grant.set(original))
+            channel.outbound("sendmessage", fields)
+            with self.assertRaises(Denied):
+                channel.outbound("sendmessage", dict(fields, chat_id=41002))
+            read.return_value = replace(original, revision="b" * 32)
+            with self.assertRaisesRegex(Denied, "no_current_turn"):
+                channel.outbound("sendmessage", fields)
+            read.return_value = replace(OWNER, enabled=False)
+            for method in ("sendmessage", "sendchataction", "senddocument", "forwardmessage"):
+                with self.assertRaises(Denied):
+                    channel.outbound(method, fields)
+        for url in ("http://127.0.0.1:65536", "http://127.0.0.1:0", "https://example.invalid", "http://127.0.0.1:42/path", "http://localhost:42"):
+            with self.assertRaisesRegex(Denied, "not_local"):
+                tg.local_url(url)
 
     def test_only_a_direct_message_from_the_current_owner_enters(self):
         tg.authorize(direct(), OWNER)
@@ -116,7 +162,8 @@ class ScheduledDelivery(unittest.TestCase):
         d.provision(self.book, self.approved)
         self.job = dict(name=d.NAME, enabled=True, id="fixed", prompt=d.PROMPT, timezone=d.ZONE,
                         schedule={"kind": "cron", "expr": d.SCHEDULE}, model=MODEL,
-                        provider="workers-ai", deliver="local", enabled_toolsets=[])
+                        provider="workers-ai", deliver="local", enabled_toolsets=[],
+                        catch_up=False, jitter_seconds=0)
         self.access = OWNER
         self.send = Mock(return_value=Record(chat=Record(id=int(OWNER.recipient)), message_id=1))
 
@@ -125,6 +172,111 @@ class ScheduledDelivery(unittest.TestCase):
 
     def deliver(self, slot=SLOT, guard=None):
         d.deliver(self.book, self.approved, slot, guard or self.guard, self.send)
+
+    def test_no_inherited_catch_up_or_jitter_even_on_a_valid_destination(self):
+        del self.job["jitter_seconds"]  # Stored representation of zero in Hermes v1.1.2.
+        self.guard()
+        for field, variants in (("catch_up", (True, None, 0, "false")),
+                                ("jitter_seconds", (60, -1, None, False, 0.0, "0"))):
+            for value in variants:
+                job = self.job.copy()
+                if field == "catch_up" and value is None:
+                    del job[field]
+                else:
+                    job[field] = value
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(Denied, "invalid_job"):
+                    d.validate(job, self.approved, OWNER)
+
+    def test_pilot_cannot_expand_a_single_slot_after_reopening_the_ledger(self):
+        book = Budget(self.book.path.with_name("pilot.db"))
+        book.provision()
+        approval = replace(self.approved, occurrence=SLOT)
+        d.provision(book, approval)
+        self.job["repeat"] = {"times": 1, "completed": 0}
+        d.validate(self.job, approval, OWNER)
+        d.check_slot(book, approval, "2030-01-01T06:00:00+00:00")
+        for changed in (approval, self.approved, replace(approval, occurrence=NEXT)):
+            with self.assertRaises(Denied):
+                d.deliver(Budget(book.path), changed, NEXT, self.guard, self.send)
+        for value in ("2030-01-01T09:00:00.001+03:00", "2030-01-01T09:00:01+03:00"):
+            with self.assertRaises(Denied):
+                d.check_slot(book, approval, value)
+        self.job["repeat"]["times"] = 2
+        with self.assertRaises(Denied):
+            d.validate(self.job, approval, OWNER)
+        self.send.assert_not_called()
+
+    def test_gateway_only_accepts_a_native_run_matching_one_approved_instant(self):
+        approval = replace(self.approved, occurrence=SLOT)
+        self.job["repeat"] = {"times": 1, "completed": 0}
+        fields = dict(source="builtin", job_id=approval.job, job_name=d.NAME,
+                      scheduled_instant="2030-01-01T06:00:00+00:00", execution_id="run")
+        now = d.instant(SLOT)
+        with patch.object(pilot, "current", return_value=OWNER):
+            pilot.validate_execution(Record(**fields), approval, self.job, now, OWNER.revision)
+            for change in (dict(source="direct"), dict(job_id="other"), dict(job_name="other"),
+                           dict(execution_id=""), dict(scheduled_instant=NEXT), dict(scheduled_instant=None)):
+                with self.subTest(change=change), self.assertRaisesRegex(Denied, "unconfirmed_execution"):
+                    pilot.validate_execution(Record(**{**fields, **change}), approval, self.job, now, OWNER.revision)
+            for moment in (now - 1, now + 120):
+                with self.assertRaises(Denied):
+                    pilot.validate_execution(Record(**fields), approval, self.job, moment, OWNER.revision)
+
+    def test_pilot_needs_both_hooks_same_run_fresh_access_and_unchanged_summary(self):
+        ctx = Mock()
+        hooks = {}
+        ctx.register_hook.side_effect = hooks.__setitem__
+        ctx.cron_delivery_platforms.return_value = ()
+        approval = replace(self.approved, occurrence=SLOT)
+        run = Record(source="builtin", job_id=approval.job, job_name=d.NAME,
+                     execution_id="run", scheduled_instant=SLOT)
+        ctx.current_cron_execution.return_value = run
+        jobs = Mock()
+        jobs.get_job.return_value = self.job
+        self.job["repeat"] = {"times": 1, "completed": 0}
+        ledger = Budget(self.book.path.with_name("pilot.db"))
+        ledger.provision()
+        d.provision(ledger, approval)
+        now = d.instant(SLOT)
+        config = dict(approval=asdict(approval), access_revision=OWNER.revision,
+                      grant=asdict(Snapshot(now, 5, 10, 0, 1, True)))
+        env = dict(HA5_PILOT=json.dumps(config), HA5_PEER_URL="http://127.0.0.1:42", HA5_PEER_SECRET="fixture")
+        ready = Mock(return_value=True)
+        with patch.dict(os.environ, env), patch.dict(sys.modules, {"cron": Record(jobs=jobs)}), \
+                patch.object(pilot, "RECEIPTS", ledger.path), patch.object(pilot.time, "time", return_value=now), \
+                patch.object(Budget, "preflight"), patch.object(cron, "summary", return_value="summary") as read, \
+                patch.object(pilot, "current", return_value=OWNER) as access, patch.object(cron, "send") as send:
+            pilot.register(ctx, ready)
+            before, after = hooks["pre_llm_call"], hooks["post_llm_call"]
+            after("missing", "summary")
+            ready.return_value = False
+            self.assertEqual(before("missing", d.PROMPT)["action"], "block")
+            ready.return_value = True
+            ctx.cron_delivery_platforms.return_value = ("telegram",)
+            self.assertEqual(before("extra", d.PROMPT)["action"], "block")
+            ctx.cron_delivery_platforms.return_value = ()
+            self.assertEqual(before("extra", "modified")["action"], "block")
+            for key, bad in (("jitter_seconds", 60), ("catch_up", True)):
+                with patch.dict(self.job, {key: bad}):
+                    self.assertEqual(before("changed", d.PROMPT)["action"], "block")
+            access.return_value = replace(OWNER, revision="b" * 32)
+            self.assertEqual(before("reissued", d.PROMPT)["action"], "block")
+            access.return_value = OWNER
+            read.assert_not_called()
+            self.assertIn("context", before("one", d.PROMPT))
+            after("one", "raw log")
+            after("one", "summary")
+            self.assertIn("context", before("two", d.PROMPT))
+            run.execution_id = "another"
+            after("two", "summary")
+            run.execution_id = "run"
+            with patch.dict(self.job, jitter_seconds=60), self.assertRaisesRegex(Denied, "invalid_job"):
+                after("two", "summary")
+            self.assertIn("context", before("three", d.PROMPT))
+            access.return_value = replace(OWNER, enabled=False)
+            with self.assertRaisesRegex(Denied, "telegram_denied"):
+                after("three", "summary")
+            send.assert_not_called()
 
     def test_ack_is_durable_and_an_equivalent_utc_slot_is_not_resent(self):
         self.deliver()

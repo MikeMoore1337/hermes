@@ -17,24 +17,42 @@ class Approval:
     """Bound by the synthetic owner outside the conversation, never from a model parameter."""
     job: str
     recipient: str
+    # The Gateway pilot permits exactly one UTC minute. Fault fixtures use the daily schedule.
+    occurrence: str | None = None
+
+    @property
+    def expression(self):
+        if self.occurrence is None:
+            return SCHEDULE
+        # The lab confirms local wall time with the Europe/Moscow offset at creation.
+        at = datetime.fromisoformat(self.occurrence)
+        return f"{at.minute} {at.hour} * * *"
 
 
 def validate(job, approval, grant):
     grant.check(approval.recipient, scheduled=True)
+    if not isinstance(job, dict) or not isinstance(job.get("schedule"), dict):
+        raise Denied("invalid_job")
+    # v1.1.2 normalizes zero jitter to an absent key (cron/jobs_time.py).
+    jitter = job.get("jitter_seconds", 0)
     if (job.get("id") != approval.job or job.get("enabled") is not True
             or job.get("name") != NAME or job.get("prompt") != PROMPT
             or job.get("timezone") != ZONE or job.get("deliver") != "local"
             or job.get("model") != MODEL or job.get("provider") != "workers-ai"
-            or job.get("enabled_toolsets") != [] or job.get("schedule", {}).get("kind") != "cron"
-            or job.get("schedule", {}).get("expr") != SCHEDULE
+            or job.get("enabled_toolsets") != [] or job["schedule"].get("kind") != "cron"
+            or job["schedule"].get("expr") != approval.expression
+            or job.get("catch_up") is not False
+            or type(jitter) is not int or jitter != 0
+            or (approval.occurrence is not None and job.get("repeat") != {"times": 1, "completed": 0})
             or any(job.get(key) for key in ("base_url", "script", "skills", "monitor_script", "origin",
-                                            "monitor_url", "workdir", "context_from", "no_agent"))):
+                                            "monitor_url", "workdir", "context_from", "no_agent",
+                                            "failure_deliver", "attach_to_session"))):
         raise Denied("invalid_job")
 
 
 def instant(occurrence):
     at = datetime.fromisoformat(occurrence)
-    if at.utcoffset() is None:
+    if at.utcoffset() is None or at.second or at.microsecond:
         raise Denied("clock")
     return int(at.timestamp())
 
@@ -42,16 +60,19 @@ def instant(occurrence):
 def provision(book, approval):
     # Explicit, one-time commissioning. A missing receipt table cannot reset itself on restart.
     with book.transaction() as db:
-        db.execute("CREATE TABLE destination(job TEXT PRIMARY KEY, recipient TEXT NOT NULL)")
-        db.execute("INSERT INTO destination VALUES(?,?)", (approval.job, approval.recipient))
+        db.execute("CREATE TABLE destination(job TEXT PRIMARY KEY, recipient TEXT NOT NULL, occurrence TEXT)")
+        db.execute("INSERT INTO destination VALUES(?,?,?)", (approval.job, approval.recipient, approval.occurrence))
         db.execute("CREATE TABLE deliveries(slot INTEGER PRIMARY KEY, status TEXT NOT NULL)")
 
 
 def admit(db, approval, slot):
-    if db.execute("SELECT * FROM destination").fetchall() != [(approval.job, approval.recipient)]:
+    if db.execute("SELECT * FROM destination").fetchall() != [
+            (approval.job, approval.recipient, approval.occurrence)]:
         raise Denied("unconfirmed_destination")
     if db.execute("SELECT 1 FROM deliveries WHERE status != 'sent'").fetchone():
         raise Denied(UNKNOWN)
+    if approval.occurrence is not None and slot != instant(approval.occurrence):
+        raise Denied("unconfirmed_slot")
     if db.execute("SELECT 1 FROM deliveries WHERE slot=?", (slot,)).fetchone():
         raise Denied("duplicate_slot")
 
