@@ -89,7 +89,7 @@ async function run(versions) {
     report.loader = [...calls]
     const nav = page.getByRole('button',{name:'Control Center',exact:true}).first()
     const card = page.locator('.ha5-inbox article')
-    const refresh = card.locator('button'), details = card.locator('a')
+    const refresh = card.locator('button'), details = card.getByRole('link',{name:'Во «Входящие»'})
     const see = s => card.getByText(s,{exact:true}).first().waitFor()
     const size = width => page.setViewportSize({width,height:900})
     async function capture(name) {
@@ -106,6 +106,62 @@ async function run(versions) {
         report.screens[width+'-'+name]=(await card.screenshot({animations:'disabled'})).toString('base64')
       }
       await size(1440)
+    }
+
+    async function checkDetails(reason) {
+      // A bare target=_blank also works in Chromium, but Desktop denies it.
+      // Observe calls at the Webapp end of ctx.os.openExternal.
+      const external = await page.evaluateHandle(() => {
+        const bridge = window.hermesDesktop
+        const open = bridge.openExternal
+        const state = {calls:[],unavailable:false,restore:()=>{bridge.openExternal=open}}
+        bridge.openExternal = async (...args) => {
+          state.calls.push(args)
+          if(state.unavailable) throw Error('fixture unavailable')
+          return open.apply(bridge,args)
+        }
+        return state
+      })
+      const target = panel+'/#inbox'
+      const opened = {}
+      let tabs = 0
+      const count = () => tabs++
+      ctx.on('page',count)
+      try {
+        for(const [action,activate] of [['click',()=>details.click()],['enter',()=>details.press('Enter')]]) {
+          owner=true
+          const before = inboxReads, previous = tabs
+          const [child] = await Promise.all([ctx.waitForEvent('page',{timeout:8000}),activate()])
+          await child.locator('.oi-diag').waitFor({timeout:8000})
+          assert.equal(child.url(),target)
+          assert.equal(await child.evaluate(()=>Boolean(window.opener)),false)
+          assert.ok((await child.locator('.oi-diag').innerText()).includes(reason))
+          owner=false
+          await child.reload()
+          await child.locator('.orbit-github-cta').first().waitFor({timeout:8000})
+          assert.equal(await child.locator('.oi-diag').count(),0)
+          assert.equal(leak,false)
+          assert.equal(inboxReads,before+1)
+          opened[action] = tabs-previous
+          await child.close()
+          await page.bringToFront()
+          await card.waitFor()
+        }
+        const previous = tabs
+        await external.evaluate(state=>{state.unavailable=true})
+        await details.click()
+        await page.getByText('Не удалось открыть «Входящие».',{exact:true}).first().waitFor()
+        opened.unavailable = tabs-previous
+        assert.deepEqual(opened,{click:1,enter:1,unavailable:0})
+        assert.deepEqual(await external.evaluate(state=>state.calls),[[target],[target],[target]])
+        assert.equal(ctx.pages().length,1)
+        report.details = 'owner_then_signed_out'
+        report.details_opened = opened
+      } finally {
+        ctx.off('page',count)
+        await external.evaluate(state=>state.restore())
+        await external.dispose()
+      }
     }
 
     await nav.click()
@@ -238,23 +294,7 @@ async function run(versions) {
       }
       await capture(name)
       assert.equal(summaries.length,before+1)
-      if(name === 'incident') {
-        const [child] = await Promise.all([ctx.waitForEvent('page'),details.click()])
-        await child.locator('.oi-diag').waitFor({timeout:8000})
-        assert.equal(child.url(),panel+'/#inbox')
-        assert.equal(await child.evaluate(()=>Boolean(window.opener)),false)
-        assert.ok((await child.locator('.oi-diag').innerText()).includes(source.issues[0].reason))
-        owner=false
-        await child.reload()
-        await child.locator('.orbit-github-cta').first().waitFor({timeout:8000})
-        assert.equal(await child.locator('.oi-diag').count(),0)
-        assert.equal(leak,false)
-        assert.equal(inboxReads,1)
-        await child.close()
-        await page.bringToFront()
-        await card.waitFor()
-        report.details = 'owner_then_signed_out'
-      }
+      if(name === 'incident') await checkDetails(source.issues[0].reason)
     }
     await size(320)
     await card.locator('.step').evaluate(x=>x.textContent='Подробности проверки последнего подтверждённого переключения компонентов и восстановления доступа к журналу оператора'.repeat(3))

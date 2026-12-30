@@ -86,6 +86,13 @@ function Card({ctx,connected}) {
   const pending = useRef(false)
   const epoch = useRef(0)
   const last = useRef('Время проверки неизвестно')
+  async function openInbox(event) {
+    // Desktop denies new windows. The SDK also opens the Webapp tab, so cancel the link first.
+    event.preventDefault()
+    if (!await ctx.os.openExternal(DETAILS)) {
+      host.notify({kind:'error',message:'Не удалось открыть «Входящие».'})
+    }
+  }
   async function refresh() {
     if (pending.current || document.hidden) return
     const request = epoch.current
@@ -137,7 +144,8 @@ function Card({ctx,connected}) {
       h('footer',null,
         h('button',{type:'button',onClick:refresh,'aria-disabled':view === loading},
           icon('refresh'),view === loading ? 'Обновляем' : 'Обновить'),
-        h('a',{href:DETAILS,target:'_blank',rel:'noopener noreferrer'},'Во «Входящие»',icon('open')))))
+        h('a',{href:DETAILS,target:'_blank',rel:'noopener noreferrer',onClick:openInbox},
+          'Во «Входящие»',icon('open')))))
 }
 
 function Summary({ctx}) {
