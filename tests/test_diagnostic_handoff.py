@@ -135,11 +135,53 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual((resumed["active"], resumed["resolved"]), (2, 1))
         self.assertEqual(next(e for e in resumed["episodes"] if e["opening"] == 3), held)
 
-    def test_paused_opening_outside_window_never_creates_a_recovery_or_hides_other_gaps(self):
-        stale = "quota_desktop_stale"
-        self.record(100000, stale, "device_tls_expired")
+    def old_traffic(self, *codes):
         for i in range(50):
-            self.record(99000-i, stale, "device_tls_expired", *(["ci_failed"] if i%2 == 0 else []))
+            self.record(99000-i, *codes, *(["ci_failed"] if i%2 == 0 else []))
+
+    def test_long_lived_active_and_paused_openings_reach_inbox_without_fake_history_gap(self):
+        tls, stale = "device_tls_expired", "quota_desktop_stale"
+        self.record(100000, tls, stale)
+        for ident in (1, 2):
+            item = claim_one(self.ops, now=timestamp(stamp(99990)))
+            confirm_one(self.ops, event_id=ident, lease_token=item["lease_token"],
+                        telegram_message_id=7000+ident, now=timestamp(stamp(99980)))
+        self.old_traffic(tls, stale)
+        self.record(5, tls, desktop_paused=True)
+        db = self.ops / "incidents.sqlite3"
+        before = db.read_bytes()
+        line = self.publish(desktop_paused=True)
+        self.assertEqual(self.publish(desktop_paused=True), line)
+        self.assertEqual(db.read_bytes(), before)
+        self.assertLessEqual(len(line.encode()), 4000)
+        self.assertNotIn(item["lease_token"], line)
+        facts, _ = self.decode(line)
+        ids = [row["id"] for row in facts["events"]]
+        self.assertEqual(ids, [1, 2, *range(5, 53)])
+        web = self.root / "panel"
+        web.mkdir()
+        write_case(web, "healthy")
+        path = web / "diagnostics.json"
+        private(path, json.dumps(dict(json.loads(path.read_bytes()), ops=facts)))
+        panel = read_owner_inbox(snapshot_path=web / "overview.json", brc_snapshot_path=web / "brc.json",
+                                 infrastructure_dir=web, now=NOW)["diagnostics"]
+        self.assertEqual([i["key"] for i in panel["issues"]], ["ops:device_tls_expired:1"])
+        ops = panel["sources"]["ops"]
+        self.assertEqual((ops["active"], ops["resolved"], ops["complete"]), (1, 0, True))
+        self.assertEqual(ops["desktop_quota"], "planned_off")
+        for episode, ident, code in ((ops["episodes"][0], 1, tls), (ops["paused_episodes"][0], 2, stale)):
+            self.assertEqual((episode["opening"], episode["code"]), (ident, code))
+            self.assertEqual(episode["opened_at"], stamp(100000))
+            self.assertEqual(episode["acknowledged_at"], stamp(99980))
+            self.assertIsNone(episode["recovered_at"])
+            self.assertIsNone(episode["recovery_ack_at"])
+
+    def test_missing_paused_opening_never_creates_a_recovery_or_hides_other_gaps(self):
+        stale = "quota_desktop_stale"
+        # A legacy import can have canonical codes with no opening anywhere.
+        legacy = [dict(code=c, fingerprint="ops:"+c) for c in (stale, "device_tls_expired")]
+        persist(self.ops, legacy, lambda: legacy, observed=timestamp(stamp(100000)))
+        self.old_traffic(stale, "device_tls_expired")
         self.record(5, "device_tls_expired", desktop_paused=True)
         facts, _ = self.decode(self.publish(desktop_paused=True))
         self.assertEqual(len(facts["events"]), 50)

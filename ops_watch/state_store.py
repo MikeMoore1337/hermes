@@ -96,6 +96,9 @@ def persist(
                 "severity TEXT NOT NULL, title TEXT NOT NULL, "
                 "action TEXT NOT NULL, created_at TEXT NOT NULL)"
             )
+            # The read-only diagnostic projection seeks the previous transition
+            # for a code even when its opening predates thousands of other rows.
+            db.execute("CREATE INDEX IF NOT EXISTS events_fingerprint_id ON events(fingerprint,id)")
             row = db.execute("SELECT findings_json FROM state WHERE id=1").fetchone()
             if row is None:
                 previous = _safe_findings(legacy_loader())
