@@ -263,6 +263,8 @@ def main() -> int:
     group.add_argument("--input", type=Path)
     group.add_argument("--all", action="store_true")
     group.add_argument("--compare", action="store_true")
+    group.add_argument("--outcomes-stdin", action="store_true",
+                       help="Aggregate existing anonymized H-01 outcomes. No model or DB access.")
     group.add_argument("--ops-watch-db", type=Path)
     parser.add_argument("--engine", choices=("docker", "offline"), default="docker")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
@@ -275,6 +277,9 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
 
+    if args.outcomes_stdin:
+        from ops_watch.advisor_outcomes import report_stdin
+        return report_stdin(sys.stdin.buffer)
     if args.compare:
         rows = compare_scenarios(include_mock=args.engine == "offline")
         if args.as_json:
