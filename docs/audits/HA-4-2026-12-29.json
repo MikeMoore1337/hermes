@@ -1,0 +1,209 @@
+{
+  "containers_remaining": 0,
+  "elapsed_s": 152.6,
+  "engine": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+  "id": "sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+  "image": "nousresearch/hermes-agent@sha256:308bac0793647f1280ffd03c3f9c923ff783df005856398ec4d3bd2bf53d4a42",
+  "image_bytes": 5940225937,
+  "platform": "linux/amd64",
+  "probe": {
+    "children_remaining": 0,
+    "cold_disable": true,
+    "denials": {
+      "changed_owner": 1,
+      "delegated": 1,
+      "direct": 4,
+      "disabled": 3,
+      "foreign": 1
+    },
+    "dispatched": {
+      "ha4_inbox": 12,
+      "ha4_qa": 9,
+      "ha4_scout": 4
+    },
+    "gateway_questions": 20,
+    "gateways": [
+      {
+        "exit": 0,
+        "ready_ms": 9274
+      }
+    ],
+    "inbox": {
+      "incident": {
+        "active": 1,
+        "coverage": {
+          "fresh": 7,
+          "total": 7
+        },
+        "issues": [
+          "ops:drain_failures:1"
+        ],
+        "panel_mcp_gateway": true,
+        "resolved": 0,
+        "status": "attention",
+        "ticks": 40,
+        "useful": 0
+      },
+      "missing": {
+        "active": null,
+        "coverage": {
+          "fresh": 6,
+          "total": 7
+        },
+        "issues": [
+          "ops:missing"
+        ],
+        "panel_mcp_gateway": true,
+        "resolved": null,
+        "status": "attention",
+        "ticks": 40,
+        "useful": 0
+      },
+      "normal": {
+        "active": 0,
+        "coverage": {
+          "fresh": 7,
+          "total": 7
+        },
+        "issues": [],
+        "panel_mcp_gateway": true,
+        "resolved": 0,
+        "status": "ok",
+        "ticks": 40,
+        "useful": 0
+      },
+      "partial": {
+        "active": 1,
+        "coverage": {
+          "fresh": 7,
+          "total": 7
+        },
+        "issues": [
+          "ops:drain_failures:1",
+          "h01:history"
+        ],
+        "panel_mcp_gateway": true,
+        "resolved": 0,
+        "status": "attention",
+        "ticks": null,
+        "useful": null
+      },
+      "recovery": {
+        "active": 0,
+        "coverage": {
+          "fresh": 7,
+          "total": 7
+        },
+        "issues": [],
+        "panel_mcp_gateway": true,
+        "resolved": 1,
+        "status": "ok",
+        "ticks": 40,
+        "useful": 1
+      },
+      "stale": {
+        "active": null,
+        "coverage": {
+          "fresh": 5,
+          "total": 7
+        },
+        "issues": [
+          "h01:stale",
+          "ops:stale"
+        ],
+        "panel_mcp_gateway": true,
+        "resolved": null,
+        "status": "attention",
+        "ticks": null,
+        "useful": null
+      }
+    },
+    "live_scout": "NOT_RUN",
+    "mcp": {
+      "changed_owner_denied": 1,
+      "matched": 6
+    },
+    "offline_replay": {
+      "attempts": {
+        "collection": 0,
+        "command": 0,
+        "network": 0,
+        "write": 0
+      },
+      "questions": 6,
+      "reads": {
+        "ha4_inbox": 4,
+        "ha4_qa": 2,
+        "ha4_scout": 2
+      }
+    },
+    "posts": 43,
+    "qa": {
+      "base": {
+        "deppilot": "REVIEW_REQUIRED",
+        "merge_control": "REVIEW_REQUIRED",
+        "opensource_radar": "PILOT_REVIEW",
+        "release_guard": "READY_FOR_OWNER_REVIEW"
+      },
+      "conflict": {
+        "deppilot": "REVIEW_REQUIRED",
+        "merge_control": "REVIEW_REQUIRED",
+        "opensource_radar": "PILOT_REVIEW",
+        "release_guard": "BLOCKED"
+      },
+      "failure": {
+        "deppilot": "REVIEW_REQUIRED",
+        "merge_control": "REVIEW_REQUIRED",
+        "opensource_radar": "PILOT_REVIEW",
+        "release_guard": "BLOCKED"
+      },
+      "lost": {
+        "deppilot": "REVIEW_REQUIRED",
+        "merge_control": "REVIEW_REQUIRED",
+        "opensource_radar": "PILOT_REVIEW",
+        "release_guard": "READY_FOR_OWNER_REVIEW"
+      },
+      "mismatch": {
+        "deppilot": "REVIEW_REQUIRED",
+        "merge_control": "REVIEW_REQUIRED",
+        "opensource_radar": "PILOT_REVIEW",
+        "release_guard": "INCONCLUSIVE"
+      },
+      "stale_conflict": {
+        "deppilot": "REVIEW_REQUIRED",
+        "merge_control": "REVIEW_REQUIRED",
+        "opensource_radar": "PILOT_REVIEW",
+        "release_guard": "BLOCKED"
+      }
+    },
+    "qa_repeat_equal": true,
+    "rejected": 10,
+    "sandbox": {
+      "interfaces": [
+        "lo"
+      ],
+      "python": "3.14.9",
+      "uid": 10000,
+      "version": "1.1.2",
+      "webapp_js_entries": 1
+    },
+    "saved_reads": {
+      "ha4_inbox": 13,
+      "ha4_qa": 7,
+      "ha4_scout": 2
+    },
+    "scout": {
+      "guard": "safe",
+      "pmids": [
+        "42797032",
+        "42733310"
+      ],
+      "repeat_equal": true
+    },
+    "unified_1134": "hermes-diagnostics-v1"
+  },
+  "project_sha": "d47b35c869849b69f1ea8e8961c5a8962d922cd2",
+  "verified": true,
+  "version": "v1.1.2",
+  "writable_layer_bytes": 16384
+}
