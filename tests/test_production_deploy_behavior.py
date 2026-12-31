@@ -152,17 +152,20 @@ else:
 if "--write-out" in args:
     print(code, end="")
 """)
-        executable(self.bin / "df", """#!/usr/bin/env python3
-import os, pathlib
-p = pathlib.Path(os.environ["MOCK_DISK_COUNT"])
-n = int(p.read_text()) + 1 if p.exists() else 1
-p.write_text(str(n))
-drop_at = int(os.environ["MOCK_DISK_DROP_AT"])
-value = os.environ["MOCK_DISK_AVAILABLE"]
-if drop_at and n >= drop_at:
-    value = str(5 * 1024**3)
-print("Avail")
-print(value)
+        # Every disk guard invokes df on several paths. Keep one real process
+        # per call but avoid starting a Python interpreter for a counter.
+        executable(self.bin / "df", """#!/bin/sh
+set -eu
+n=0
+if [ -f "$MOCK_DISK_COUNT" ]; then n=$(cat "$MOCK_DISK_COUNT"); fi
+n=$((n + 1))
+printf %s "$n" > "$MOCK_DISK_COUNT"
+value=$MOCK_DISK_AVAILABLE
+if [ "$MOCK_DISK_DROP_AT" -gt 0 ] && [ "$n" -ge "$MOCK_DISK_DROP_AT" ]; then
+    value=5368709120
+fi
+echo Avail
+echo "$value"
 """)
         executable(self.bin / "systemctl", """#!/usr/bin/env python3
 import json, os, pathlib, sys
