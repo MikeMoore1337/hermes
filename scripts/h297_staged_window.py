@@ -18,6 +18,9 @@ from scripts import h297_observer_rollout as first
 from scripts.h297_observer_rollout import gc, host, legacy, pair, plan, require, rotation, tx, v2
 
 ORIGINAL = "b5b6befd814f7c0ed46798c72b508df893f352cb"
+# Reviewed source revision of the second window. Never infer an approved
+# release from the journal being checked.
+WINDOW_RELEASE = "65f951dac4f223392619e03b0b0b0c97050bd0e8"
 INTENT = "e07524117cde3128cc7f7d623420cfff0e42564c7c28230ca2c0aa0280c3ca8c"
 STAGED_INVENTORY = "32b746e099366c1c3ff01ec966bcf8d28b558ca72ee1d1dc523346cc3172a0a2"
 STATE = pair.ROOT / "h297-staged-window"
@@ -118,11 +121,14 @@ def document(release, record, start):
                 reconnect_seconds=SETTLE, security_qa_approved=True, authorize_switch_and_rollback=True)
 
 
-def decision(release, record, *, recovery=False):
+def decision(release, record, *, recovery=False, historical=False):
     gc.private_dir(STATE, mode=0o700)
     doc = gc.private_json(OWNER, mode=0o600)
     start = doc["start_utc"]
-    require(type(start) is int and start > 0 and v2.encode(doc) == v2.encode(document(release, record, start)),
+    if historical:
+        require(recovery, "AUDIT_ONLY")
+    expected = WINDOW_RELEASE if historical and doc.get("release") != release else release
+    require(type(start) is int and start > 0 and v2.encode(doc) == v2.encode(document(expected, record, start)),
             "DECISION_DRIFT")
     release_gate(release)
     if not recovery:
@@ -147,8 +153,9 @@ def authorize(release, record):
     return dict(status="H297_AUTHORIZED", start_utc=start, end_utc=start + 3600)
 
 
-def load_checkpoint(release, record, terminal=None):
-    approval = decision(release, record, recovery=True)
+def load_checkpoint(release, record, terminal=None, *, historical=False):
+    require(not historical or terminal == "committed", "AUDIT_ONLY")
+    approval = decision(release, record, recovery=True, historical=historical)
     expected = {"decision", "prepared"}
     if terminal:
         require(terminal in ("restored", "committed"), "UNKNOWN_TERMINAL")
@@ -232,10 +239,10 @@ def switch(release, reader):
         raise ValueError("COMMITTED_AUDIT_REQUIRED") from None
 
 
-def audit(release):
+def audit(release, *, historical=False):
     record = source()
     terminal = "restored" if rotation.present(STATE / "restored") else "committed"
-    check = load_checkpoint(release, record, terminal)
+    check = load_checkpoint(release, record, terminal, historical=historical)
     plan.artifacts()
     first.verify(check, staged=False)
     committed = terminal == "committed"
@@ -282,8 +289,13 @@ def status(release):
     record = source()
     if not rotation.present(STATE):
         return dict(status="H297_UNUSED")
-    decision(release, record, recovery=True)
+    gc.private_dir(STATE, mode=0o700)
     names = {p.name for p in STATE.iterdir()}
+    if names == {"decision", "prepared", "committed"}:
+        # Only the read-only status path may distinguish the installed
+        # source release from the release that authorized the committed pair.
+        return audit(release, historical=True)
+    decision(release, record, recovery=True)
     if names == {"decision"}:
         return dict(status="H297_DECISION_ONLY")
     if names == {"decision", "prepared"}:

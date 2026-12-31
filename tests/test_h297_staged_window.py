@@ -99,6 +99,70 @@ class Window(unittest.TestCase):
             verify.assert_not_called()
 
 
+    def _committed(self, release):
+        record = op.source()
+        op.STATE.mkdir()
+        doc = op.document(release, record, 1000)
+        op.OWNER.write_bytes(v2.encode(doc))
+        saved = dict(record, window=v2.fingerprint(doc), backup="relay-another.sqlite3")
+        for name in ("prepared", "committed"):
+            (op.STATE / name).write_bytes(v2.encode(saved))
+        return record
+
+    def test_committed_audit_after_source_delivery(self):
+        record = self._committed(op.WINDOW_RELEASE)
+        objects = {}
+        for name, active, spare in zip(pair.NAMES, record["new"], record["old"], strict=True):
+            objects[name] = dict(Id=active, State=dict(Status="running"))
+            objects[name + first.PARKED] = dict(Id=spare, State=dict(Status="exited"))
+        with (patch.object(plan, "owner_host"), patch.object(gc, "locked") as lock,
+              patch.object(plan, "artifacts"), patch.object(first, "verify") as verify,
+              patch.object(host, "inspect", side_effect=objects.__getitem__),
+              patch.object(plan, "probe_wss", return_value=True) as probe,
+              patch.object(legacy, "devices", return_value=9),
+              patch.object(op, "observation", return_value=123),
+              patch.object(plan, "capacity", return_value=6 << 30),
+              patch.object(tx, "connected_owner") as owner):
+            result = op.execute("--audit", self.release)
+            self.assertEqual(result["status"], "H297_COMMITTED")
+            lock.assert_called_once_with(apply=False)
+            owner.assert_not_called()
+            verify.assert_called_once()
+            probe.assert_called_once_with(tuple(record["new"]))
+            self.assertTrue(all(c.args == (self.release,) for c in op.release_gate.call_args_list))
+            op.release_gate.assert_called_with(self.release)
+            probe.return_value = False
+            with self.assertRaisesRegex(ValueError, "TERMINAL_HEALTH"):
+                op.status(self.release)
+            objects[pair.NAMES[1] + first.PARKED]["State"]["Status"] = "running"
+            with self.assertRaisesRegex(ValueError, "TERMINAL_PAIR"):
+                op.status(self.release)
+            with self.assertRaisesRegex(ValueError, "DECISION_DRIFT"):
+                op.audit(self.release)
+
+    def test_unapproved_or_changed_historical_decision_rejected(self):
+        self._committed("a" * 40)
+        with self.assertRaisesRegex(ValueError, "DECISION_DRIFT"):
+            op.status(self.release)
+        doc = json.loads(op.OWNER.read_bytes())
+        doc["release"] = op.WINDOW_RELEASE
+        op.OWNER.write_bytes(v2.encode(doc))
+        with self.assertRaisesRegex(ValueError, "CHECKPOINT_DRIFT"):
+            op.status(self.release)
+
+    def test_history_never_authorizes_recovery_switch_or_incomplete_state(self):
+        record = self._committed(op.WINDOW_RELEASE)
+        for recovery in (True, False):
+            with self.assertRaisesRegex(ValueError, "DECISION_DRIFT"):
+                op.decision(self.release, record, recovery=recovery)
+        (op.STATE / "committed").rename(op.STATE / "restored")
+        for name in ("restored", "prepared"):
+            with self.assertRaisesRegex(ValueError, "DECISION_DRIFT"):
+                op.status(self.release)
+            (op.STATE / name).unlink()
+        with self.assertRaisesRegex(ValueError, "DECISION_DRIFT"):
+            op.status(self.release)
+
     def test_incomplete_states_have_read_only_diagnostics(self):
         with (patch.object(plan, "owner_host"), patch.object(gc, "locked") as lock,
               patch.object(tx, "connected_owner") as owner, patch.object(op, "delivery") as delivery):
