@@ -170,9 +170,77 @@ elif [[ "$gc_present" == yes && "$gc_mode" == source ]]; then
   die "GC baseline unavailable"
 fi
 
+# #1135. Only trusted handler code runs here. Never import the uploaded tree.
+panel_proof() {
+  /usr/bin/python3 -I -B - "$1" "$2" <<'PY' 2>/dev/null
+import hashlib, os, stat, subprocess, sys
+from pathlib import Path
+
+def fingerprint(root):
+    result = hashlib.sha256()
+    for module in ("control_center", "research_scout"):
+        folder = root / module
+        if not folder.is_dir():
+            raise ValueError()
+        for path in [folder, *sorted(folder.rglob("*"))]:
+            st = path.lstat()
+            if st.st_uid or st.st_mode & 0o022 or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+                raise ValueError()
+            result.update(os.fsencode(path.relative_to(root)) + b"\0")
+            result.update(str(st.st_mode & ~0o200).encode() + b"\0")
+            if path.is_file():
+                result.update(hashlib.sha256(path.read_bytes()).digest())
+    return result.digest()
+
+candidate, live = map(Path, sys.argv[1:])
+digest = fingerprint(live)
+if live.resolve(strict=True) != live or digest != fingerprint(candidate):
+    raise ValueError()
+unit = "hermes-control-center.service"
+def show(key):
+    return subprocess.check_output(["/usr/bin/systemctl", "show", unit, "-p", key, "--value"],
+                                   timeout=3).strip()
+invocation = show("InvocationID")
+pid = int(show("MainPID"))
+if (not invocation or pid <= 1 or show("ActiveState") != b"active"
+        or show("NeedDaemonReload") != b"no" or show("EnvironmentFiles")
+        or Path(f"/proc/{pid}/cwd").resolve(strict=True) != live):
+    raise ValueError()
+proof = hashlib.sha256(digest + invocation)
+if show("WorkingDirectory") != os.fsencode(live.parents[1] / "current") or show("User") != b"hermes-control":
+    raise ValueError()
+if Path(f"/proc/{pid}/exe").resolve(strict=True) != Path("/usr/bin/python3").resolve(strict=True):
+    raise ValueError()
+for key in ("ExecStart", "WorkingDirectory", "User", "Group", "FragmentPath", "DropInPaths"):
+    proof.update(show(key) + b"\0")
+for path in ("/usr/bin/python3", "/var/lib/dpkg/status"):
+    proof.update(hashlib.sha256(Path(path).read_bytes()).digest())
+# Invalidate on changes to local packages too, including replacements in place.
+for root in (Path("/usr/local/lib") / ("python%d.%d" % sys.version_info[:2]) / "dist-packages",
+             Path("/usr/lib/python3/dist-packages")):
+    for folder, dirs, files in os.walk(root, onerror=lambda e: sys.exit(1)) if root.exists() else ():
+        dirs.sort()
+        for name in sorted(dirs + files):
+            path = Path(folder) / name
+            st = path.lstat()
+            proof.update(repr((str(path), st.st_ino, st.st_ctime_ns, st.st_size)).encode())
+if show("InvocationID") != invocation or int(show("MainPID")) != pid:
+    raise ValueError()
+print(proof.hexdigest())
+PY
+}
+prior_ui=${old_sha:-}
+prior_proof=""
+if [[ "$gc_prior_checked" == yes ]] && grep -q '^UI_SHA=' "$old_receipt"; then
+  prior_ui=$(sed -n 's/^UI_SHA=//p' "$old_receipt")
+  prior_proof=$(sed -n 's/^UI_PROOF=//p' "$old_receipt")
+  [[ "$prior_ui" =~ ^[0-9a-f]{40}$ && "$(readlink -f "$ui/current")" == "$ui/releases/main-$prior_ui" ]] ||
+    die "panel receipt mismatch"
+fi
+
 if [[ -r "$state" && "$(cat "$state")" == "$sha" && \
       -r "$base/releases/main-$sha/.deployment-receipt.txt" && \
-      "$(readlink -f "$ui/current")" == "$ui/releases/main-$sha" ]] && \
+      "$(readlink -f "$ui/current")" == "$ui/releases/main-$prior_ui" ]] && \
       grep -Fxq "SHA=$sha" "$base/releases/main-$sha/.deployment-receipt.txt" && \
       systemctl is-active --quiet hermes-control-center.service && \
       [[ "$(curl -fsS --max-time 5 --noproxy '*' --max-redirs 0 --write-out '%{http_code}' http://127.0.0.1:9133/healthz 2>/dev/null)" == ok200 ]]; then
@@ -182,6 +250,11 @@ if [[ -r "$state" && "$(cat "$state")" == "$sha" && \
   verify_gc_dir "$base/scripts"
   verify_gc_file "$gc_path"
   [[ "$(gc_hash "$gc_path")" == "$gc_before" ]] || die "GC state changed during check"
+  if [[ "$prior_ui" != "$sha" ]]; then
+    [[ "$prior_proof" =~ ^[a-f0-9]{64}$ &&
+       "$(panel_proof "$old_release" "$ui/releases/main-$prior_ui" || true)" == "$prior_proof" ]] ||
+      die "shared panel drift"
+  fi
   # A previous receipt cannot vouch for the current unscoped service state.
   systemctl is-active --quiet hermes-agent-sandbox.service && die "unscoped gateway unexpectedly active"
   echo "ALREADY_DEPLOYED=$sha"
@@ -447,6 +520,26 @@ for i in "${!modules[@]}"; do
   mv -T -- "$base/.incoming-$short-$m" "$base/$m"
 done
 disk_guard "$ui_budget"
+ui_old=$(readlink -f "$ui/current")
+actual_ui=$sha
+reuse=no
+if [[ ! -e /var/lib/hermes-main-deploy/force-full-ui && ! -L /var/lib/hermes-main-deploy/force-full-ui &&
+      "$prior_proof" =~ ^[a-f0-9]{64}$ && "$ui_old" == "$ui/releases/main-$prior_ui" &&
+      "$prior_ui" != "$sha" ]]; then
+  prior_distinct=$(sed -n 's/^PREVIOUS_UI=//p' "$old_receipt")
+  panel_backup=$(sed -n 's/^BACKUP=//p' "$base/releases/main-$prior_ui/.deployment-receipt.txt")
+  if [[ "$panel_backup" =~ ^"$base/releases/.backup-${prior_ui:0:12}-"[0-9]{8}T[0-9]{6}Z$ &&
+        -d "$panel_backup/scripts" && ! -L "$panel_backup" &&
+        "$prior_distinct" =~ ^"$ui/releases/main-"[a-f0-9]{40}$ && "$prior_distinct" != "$ui_old" &&
+        -d "$prior_distinct" && ! -L "$prior_distinct" && -d "$base/releases/${prior_distinct##*/}" &&
+        -d "$base/releases/main-$prior_ui" &&
+        "$(panel_proof "$release" "$ui_old" || true)" == "$prior_proof" ]]; then
+    actual_ui=$prior_ui
+    ui_old=$prior_distinct
+    reuse=yes
+  fi
+fi
+if [[ "$reuse" == no ]]; then
 mkdir -m 0755 "$ui_release"
 ui_created=yes
 cp -a -- "$release/control_center" "$ui_release/"
@@ -458,11 +551,11 @@ chmod -R a+rX,go-w "$ui_release"
 # Verify imports exactly as the UI service starts: cwd-based python -m,
 # without the PYTHONPATH override which previously concealed missing siblings.
 runuser -u hermes-control -- sh -c 'cd "$1" && /usr/bin/python3 -c "import control_center.server; import research_scout.report_view"' sh "$ui_release"
-ui_old=$(readlink -f "$ui/current")
 ln -s -- "$ui_release" "$ui/.incoming-$short"
 mv -Tf -- "$ui/.incoming-$short" "$ui/current"
 ui_switched=yes
 systemctl restart hermes-control-center.service
+fi
 wait_for_control_center_health
 for u in hermes-discovery.timer hermes-ops-watch.timer hermes-ops-alerts.timer hermes-qa-watch.timer hermes-research-scout.timer hermes-control-center-snapshot.timer; do
   systemctl is-active --quiet "$u" || die "timer unhealthy: $u"
@@ -487,6 +580,12 @@ else
 fi
 disk_guard 0
 printf 'SHA=%s\nARCHIVE_SHA256=%s\nPREVIOUS_UI=%s\nBACKUP=%s\nRESIDENT_ACTIVATED=no\nGC_MODE=%s\n' "$sha" "$digest" "$ui_old" "$backup" "$gc_mode" > "$release/.deployment-receipt.txt"
+[[ "$(readlink -f "$ui/current")" == "$ui/releases/main-$actual_ui" ]] || die "panel link drift"
+proof=$(panel_proof "$release" "$ui/releases/main-$actual_ui" || echo unavailable)
+disk_guard 0
+if [[ "$reuse" == yes && "$proof" != "$prior_proof" ]]; then die "panel changed during reuse"; fi
+printf 'UI_SHA=%s\nUI_PROOF=%s\nUI_REUSED=%s\nPREVIOUS_SOURCE=%s\n' "$actual_ui" "$proof" "$reuse" "${old_sha:-}" >> "$release/.deployment-receipt.txt"
+echo "PANEL_SHA=$actual_ui REUSED=$reuse UI_COPY_BUDGET=$ui_budget"
 chmod -R a-w "$release"
 printf '%s\n' "$sha" > "$work/last-success.sha"
 install -m 0600 "$work/last-success.sha" "$state"

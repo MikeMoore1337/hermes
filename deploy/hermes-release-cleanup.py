@@ -150,22 +150,28 @@ def main() -> int:
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("invalid current SHA")
         current = (UI.parent / "current").resolve(strict=True)
-        if current != UI / ("main-" + sha):
-            raise RuntimeError("current release mismatch")
         receipt = AGENT / ("main-" + sha) / ".deployment-receipt.txt"
         receipt_at_start = receipt.read_text()
         fields = dict(
             line.split("=", 1) for line in receipt_at_start.splitlines()
             if "=" in line
         )
+        panel = fields.get("UI_SHA", sha)
+        prior_source = fields.get("PREVIOUS_SOURCE") or sha
+        if (len(fields) != len(receipt_at_start.splitlines())
+                or not all(re.fullmatch("[0-9a-f]{40}", value) for value in (panel, prior_source))
+                or current != UI / ("main-" + panel)
+                or not (AGENT / current.name).is_dir()):
+            raise RuntimeError("current release mismatch")
         previous = Path(fields.get("PREVIOUS_UI", ""))
         backup = Path(fields.get("BACKUP", ""))
-        if (fields.get("SHA") != sha or previous.parent != UI
+        if (fields.get("SHA") != sha or previous.parent != UI or previous == current
+                or previous.is_symlink() or backup.is_symlink()
                 or not MAIN.fullmatch(previous.name) or not previous.is_dir()
                 or backup.parent != AGENT or not BACKUP.fullmatch(backup.name)
                 or not backup.is_dir()):
             raise RuntimeError("rollback references invalid")
-        protected = protected_release_shas(sha, previous.name[5:])
+        protected = protected_release_shas(sha, previous.name[5:]) | {panel, prior_source}
         paths, keep_count = candidates_for(AGENT, UI, protected, backup)
         print("PROTECTED_RELEASE_SHAS=", keep_count)
         print("CANDIDATE_DIRECTORIES=", len(paths))
@@ -192,7 +198,7 @@ def main() -> int:
             raise RuntimeError("active release changed")
         if receipt.read_text() != receipt_at_start:
             raise RuntimeError("active release receipt changed")
-        latest_pins = protected_release_shas(sha, previous.name[5:])
+        latest_pins = protected_release_shas(sha, previous.name[5:]) | {panel, prior_source}
         next_paths, _ = candidates_for(AGENT, UI, latest_pins, backup)
         if paths != next_paths:
             raise RuntimeError("cleanup candidates changed")

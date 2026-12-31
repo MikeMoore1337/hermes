@@ -673,6 +673,41 @@ if "unittest" in sys.argv:
         self.assertEqual(no_mount.returncode, 1)
         self.assertIn("FULL_SUITE_SCRATCH_INVALID", no_mount.stderr)
 
+    def test_shared_panel_chain_retry_failure_and_drift(self):
+        # Exercise the real tree comparison, replacing only host-specific observations.
+        source = self.script.read_text().replace("if st.st_uid or st.st_mode", "if st.st_mode")
+        start = source.index('unit = "hermes-control-center.service"')
+        end = source.index("\nPY\n", start)
+        self.script.write_text(source[:start] + "print(digest.hex())" + source[end:])
+        self._deploy_with_owner_disabled()
+        repo = self.dir / "fixture"
+
+        def change(module, value, **kw):
+            (repo / module / "fixture.txt").write_text(value)
+            subprocess.run(["git", "-C", str(repo), "commit", "-qam", value], check=True)
+            sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            data = subprocess.check_output(["git", "-C", str(repo), "archive", "--format=tar.gz", sha])
+            args = dict(sha=sha, data=data, digest=hashlib.sha256(data).hexdigest())
+            result = self.deploy(**args, **kw)
+            self.assertEqual(result.returncode == 0, not kw, result.stderr.decode())
+            return args
+
+        panel = change("control_center", "second")["sha"]
+        for value in ("third", "fourth"):
+            args = change("ops_watch", value)
+            name = "main-" + args["sha"]
+            self.assertFalse((self.ui / "releases" / name).exists())
+            receipt = (self.base / "releases" / name / ".deployment-receipt.txt").read_text()
+            self.assertIn("UI_SHA=" + panel, receipt)
+            self.assertIn("PREVIOUS_UI=" + str(self.ui / "releases" / ("main-" + self.sha)), receipt)
+            self.assertIn(b"ALREADY_DEPLOYED", self.deploy(**args).stdout)
+        change("ops_watch", "failed", http="ERR")
+        self.assertEqual(self.state.read_text().strip(), args["sha"])
+        self.assertEqual((self.ui / "current").resolve().name, "main-" + panel)
+        self.assertEqual((self.dir / "restart-count").read_text(), "2")
+        change("research_scout", "different")
+        self.assertEqual((self.dir / "restart-count").read_text(), "3")
+
     def test_immediate_ready_and_exact_receipt(self):
         r = self.deploy()
         self.assertEqual(r.returncode, 0, r.stderr.decode())

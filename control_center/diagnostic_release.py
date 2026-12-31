@@ -195,8 +195,9 @@ def collect_release(now, *, marker: Marker | None, releases=RELEASES, ui=UI, roo
         if type(marker) is not Marker or not now - MAX_AGE < marker.observed <= now:
             raise ValueError("missing marker")
         sha = _sha(marker.sha)
-        current = _current(ui, sha)
         fields = _receipt(releases, sha)
+        panel_sha = _sha(fields.get("UI_SHA", sha))
+        current = _current(ui, panel_sha)
         try:
             previous = _previous(fields, releases, ui)
         except INVALID:
@@ -214,7 +215,7 @@ def collect_release(now, *, marker: Marker | None, releases=RELEASES, ui=UI, roo
         except INVALID:
             pass
         # A switch during either read invalidates both proofs, not journal progress.
-        if os.path.samestat(current, _current(ui, sha)) and fields == _receipt(releases, sha):
+        if os.path.samestat(current, _current(ui, panel_sha)) and fields == _receipt(releases, sha):
             result.update(bound)
     except INVALID:
         pass

@@ -109,6 +109,27 @@ class ReleaseCleanupContractTests(unittest.TestCase):
             with patch("builtins.open", return_value=io.BytesIO(b"DELETE 582\n")):
                 self.assertFalse(HELPER.ask(581))
 
+    def test_shared_panel_pins_old_sources_and_backups(self):
+        current, panel, previous, prior = self.shas[-1], *self.shas[:3]
+        (self.ui.parent / "current").symlink_to(self.ui / ("main-" + panel), target_is_directory=True)
+        state = self.root / "state"
+        state.write_text(current)
+        receipt = self.agent / ("main-" + current) / ".deployment-receipt.txt"
+        receipt.write_text(f"SHA={current}\nUI_SHA={panel}\nPREVIOUS_SOURCE={prior}\n"
+                           f"PREVIOUS_UI={self.ui / ('main-' + previous)}\nBACKUP={self.backup}\n")
+        with (
+            patch.multiple(HELPER, AGENT=self.agent, UI=self.ui, STATE=state, LOCK=self.root / "lock",
+                           config_pins=set, live_pins=set, ask=lambda n: True),
+            patch.object(HELPER.os, "geteuid", return_value=0),
+            patch.object(HELPER.os, "uname", return_value=types.SimpleNamespace(nodename="vps1777112993")),
+            patch.object(HELPER.sys, "argv", ["cleanup.py", "--apply"]),
+            patch.object(HELPER.shutil, "rmtree") as delete,
+        ):
+            self.assertEqual(HELPER.main(), 0)
+            self.assertTrue(delete.called)
+            for call in delete.call_args_list:
+                self.assertFalse(any(sha[:12] in call.args[0].name for sha in (panel, previous, prior, current)))
+
     def test_default_dry_run_and_denied_apply_never_delete(self):
         current = self.shas[-1]
         (self.ui.parent / "current").symlink_to(
