@@ -259,6 +259,18 @@ def _insert_history(directory: Path, host: str, snapshot: dict, *, group: str | 
                            (host, snapshot["observed_at"],
                             metrics["cpu_used_percent"], metrics["ram_used_percent"],
                             metrics["disk_used_percent"]))
+        if host == "hermes":
+            # The standalone YFC emitter ships without the Control Center.
+            from control_center.disk_forecast import record
+            connection.execute("SAVEPOINT exact_capacity")
+            try:
+                record(connection, snapshot["observed_at"], metrics["disk_total_bytes"],
+                       metrics["disk_total_bytes"] - metrics["disk_used_bytes"])
+            except (sqlite3.Error, ValueError, OverflowError):
+                # The existing percentage alerts must survive an unreadable
+                # extension. A mismatched byte history cannot prove a trend.
+                connection.execute("ROLLBACK TO exact_capacity")
+            connection.execute("RELEASE exact_capacity")
         cutoff = (dt.datetime.now(dt.timezone.utc) -
                   dt.timedelta(days=RETENTION_DAYS)).isoformat().replace("+00:00", "Z")
         connection.execute("DELETE FROM samples WHERE observed_at < ?", (cutoff,))

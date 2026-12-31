@@ -33,7 +33,7 @@ def milliseconds(start):
     return round((time.monotonic() - start) * 1000)
 
 
-def sandbox(*, pids=160):
+def isolation(*, pids=160):
     check(os.getuid() == os.getgid() == 10000 and not Path("/var/run/docker.sock").exists(), "identity")
     check([name for _, name in socket.if_nameindex()] == ["lo"], "network")
     check(os.statvfs("/").f_flag & os.ST_RDONLY, "writable_root")
@@ -42,6 +42,10 @@ def sandbox(*, pids=160):
           and pids in (160, 320) and (CGROUP / "pids.max").read_text().strip() == str(pids)
           and (CGROUP / "cpu.max").read_text().strip() == "200000 100000", "limits")
     check(sys.version_info[:2] == (3, 14), "python")
+
+
+def sandbox(*, pids=160):
+    isolation(pids=pids)
     from hermes_cli.version_info import get_version_info
 
     info = get_version_info()

@@ -49,13 +49,15 @@ def disk(directory, now):
     try:
         info = next(item for item in hosts(directory, now)["hosts"] if item["host"] == "hermes")
         metrics = info["metrics"]
-        free = metrics["disk_total_bytes"] - metrics["disk_used_bytes"]
+        total = metrics["disk_total_bytes"]
+        free = total - metrics["disk_used_bytes"]
         result = source(now, info["observed_at"], STALE_AFTER.total_seconds(),
                         status="low" if free < RESERVE else "ok", reserve_bytes=RESERVE)
         result["free_bytes"] = free if result["freshness"] == "fresh" else None
+        result["total_bytes"] = total if result["freshness"] == "fresh" else None
         return result
     except INVALID + (StopIteration,):
-        return source(now, free_bytes=None, reserve_bytes=RESERVE)
+        return source(now, free_bytes=None, total_bytes=None, reserve_bytes=RESERVE)
 
 
 def _sha(value, length=40):
