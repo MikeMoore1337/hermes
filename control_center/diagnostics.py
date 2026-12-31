@@ -60,8 +60,14 @@ def summarize(now, sources, overview, github, coverage, events):
         # A fresh transition survives an expired source or runtime receipt.
         progress = key == "release:incomplete" and src.get("progress_at")
         freshness = "fresh" if progress else src["freshness"]
+        expires = src.get("progress_expires_at") if progress else src["expires_at"]
+        if key in ("release:rollback", "release:versions", "release:mismatch"):
+            proof = "restore" if key == "release:rollback" else "pair"
+            if src[proof + "_freshness"] == "fresh":
+                expires = min(expires, src[proof + "_expires_at"], key=timestamp)
+                at = src[proof + "_observed_at"]
         item = dict(key=key, source=origin, observed_at=at or src["observed_at"],
-                    expires_at=src.get("progress_expires_at") if progress else src["expires_at"],
+                    expires_at=expires,
                     freshness=freshness, confirmed=confirmed and freshness == "fresh",
                     severity="critical" if critical else "warning", reason=reason, action=action)
         if key not in issues or (critical and issues[key]["severity"] != "critical"):

@@ -8,7 +8,7 @@ import re
 
 from control_center.brc_snapshot import SnapshotRejected
 from control_center.brc_source_check import CONFIRMED_PLAN, source_check
-from control_center.diagnostic_data import INVALID, iso, read_fixed, source, timestamp, unique
+from control_center.diagnostic_data import EVIDENCE, INVALID, iso, read_fixed, source, timestamp, unique
 from control_center.diagnostic_handoff import MAX_AGE, Marker
 from control_center.infrastructure import hosts, STALE_AFTER
 
@@ -16,6 +16,9 @@ RELEASES = Path("/opt/hermes-agent-owner/releases")
 UI = Path("/opt/hermes-control-center/releases")
 PAIR = Path("/var/lib/hermes-h454-wss-sidecar")
 AUDIT = Path("/var/lib/hermes-main-deploy/h297-audit.json")
+RESTORE_AUDIT = EVIDENCE.with_name("restore-audit.json")
+PAIR_TTL = 180
+RESTORE_TTL = 24 * 60 * 60
 RESERVE = 5 * 1024**3
 
 
@@ -141,12 +144,9 @@ def _version(value, size):
 
 
 def _versions(raw):
-    verified = raw.get("restore_verified")
-    if verified is not None and type(verified) is not bool:
-        raise ValueError("restore")
     return dict(brc=_version(raw.get("brc"), 40), wss=_version(raw.get("wss"), 64),
                 expected_brc=_version(raw.get("expected_brc"), 40),
-                expected_wss=_version(raw.get("expected_wss"), 64), restore_verified=verified)
+                expected_wss=_version(raw.get("expected_wss"), 64))
 
 
 def _current(ui, sha):
@@ -161,9 +161,36 @@ def _current(ui, sha):
     return before
 
 
-def collect_release(now, *, marker: Marker | None, releases=RELEASES, ui=UI, root=PAIR, audit=AUDIT):
+def _read_pair(progress, audit, sha):
+    proof = json.loads(read_fixed(audit, 4096), object_pairs_hook=unique)
+    if (proof["schema"] != "h297-runtime-v1" or proof["phase"] != progress["phase"]
+            or proof["source_sha"] != sha):
+        raise ValueError("pair binding")
+    versions = _versions(proof)
+    if progress["phase"] == "committed" and any(
+            progress[k] != versions[k] for k in ("expected_brc", "expected_wss") if k in progress):
+        raise ValueError("pair plan")
+    # A legacy restore_verified in a runtime observation never attests a restore.
+    return dict(versions, source_sha=sha, observed_at=iso(timestamp(proof["observed_at"])))
+
+
+def _read_restore(path, sha, previous_sha):
+    proof = json.loads(read_fixed(path, 4096), object_pairs_hook=unique)
+    if (proof["schema"] != "hermes-release-restore-v1" or proof["source_sha"] != sha
+            or proof["previous_sha"] != previous_sha or type(proof["restore_verified"]) is not bool):
+        raise ValueError("restore binding")
+    return dict(source_sha=sha, previous_sha=previous_sha, observed_at=iso(timestamp(proof["observed_at"])),
+                restore_verified=proof["restore_verified"])
+
+
+def collect_release(now, *, marker: Marker | None, releases=RELEASES, ui=UI, root=PAIR, audit=AUDIT,
+                    restore_audit=RESTORE_AUDIT):
     """Revalidate the immutable release and rollback on each panel snapshot."""
     result = dict(observed_at=iso(now), source_sha=None, previous_available=None)
+    try:
+        result["pair"] = dict(progress_at=iso(now), **_phase(root))
+    except INVALID:
+        pass
     try:
         if type(marker) is not Marker or not now - MAX_AGE < marker.observed <= now:
             raise ValueError("missing marker")
@@ -174,31 +201,39 @@ def collect_release(now, *, marker: Marker | None, releases=RELEASES, ui=UI, roo
             previous = _previous(fields, releases, ui)
         except INVALID:
             previous = None
+        bound = dict(source_sha=sha, previous_available=previous, marker_observed_at=iso(marker.observed))
+        if previous:
+            bound["previous_sha"] = Path(fields["PREVIOUS_UI"]).name.removeprefix("main-")
+            try:
+                bound["restore"] = _read_restore(restore_audit, sha, bound["previous_sha"])
+            except INVALID:
+                pass
+        try:
+            progress = result["pair"]
+            bound["pair"] = dict(progress, **_read_pair(progress, audit, sha))
+        except INVALID:
+            pass
+        # A switch during either read invalidates both proofs, not journal progress.
         if os.path.samestat(current, _current(ui, sha)) and fields == _receipt(releases, sha):
-            result.update(source_sha=sha, previous_available=previous, marker_observed_at=iso(marker.observed))
-    except INVALID:
-        pass
-    try:
-        progress = _phase(root)
-        result["pair"] = dict(progress_at=iso(now), **progress)
-        # A separate, dated proof is required for actual runtime versions.
-        # Neither the source receipt nor rollback=true in H297 proves these.
-        proof = json.loads(read_fixed(audit, 4096), object_pairs_hook=unique)
-        if (proof["schema"] != "h297-runtime-v1" or proof["phase"] != progress["phase"]
-                or not result["source_sha"] or proof["source_sha"] != result["source_sha"]):
-            return result
-        versions = _versions(proof)
-        if progress["phase"] == "committed" and any(
-                progress[k] != versions[k] for k in ("expected_brc", "expected_wss") if k in progress):
-            return result
-        result["pair"].update(versions, observed_at=iso(timestamp(proof["observed_at"])))
+            result.update(bound)
     except INVALID:
         pass
     return result
 
 
+def _observation(raw, proof, sha, now, ttl):
+    if not sha or proof["source_sha"] != sha:
+        raise ValueError("release binding")
+    check = source(now, proof["observed_at"], ttl)
+    if timestamp(proof["observed_at"]) > timestamp(raw["observed_at"]):
+        # Never let a future proof become valid as an old snapshot ages.
+        check.update(freshness="future", expires_at=None)
+    return check
+
+
 def release(raw, now):
     empty = dict(source_sha=None, previous_available=None, phase="unknown",
+                 restore_verified=None, restore_freshness="missing", restore_observed_at=None, restore_expires_at=None,
                  pair_freshness="missing", pair_observed_at=None, pair_expires_at=None, **_versions({}))
     try:
         result = source(now, raw["observed_at"], **empty)
@@ -213,18 +248,29 @@ def release(raw, now):
         if result["freshness"] == "fresh":
             sha = _sha(raw["source_sha"])
             previous = raw.get("previous_available")
-            result.update(source_sha=sha, previous_available=previous if type(previous) is bool else None)
+            result.update(source_sha=sha, previous_available=previous if type(previous) is bool else None,
+                          status="partial")
     except INVALID:
         result = source(now, **empty)
     try:
+        if result["previous_available"] is True:
+            proof = raw["restore"]
+            previous = _sha(raw["previous_sha"])
+            if (previous != result["source_sha"] and proof["previous_sha"] == previous
+                    and type(proof["restore_verified"]) is bool):
+                check = _observation(raw, proof, result["source_sha"], now, RESTORE_TTL)
+                result.update(restore_freshness=check["freshness"], restore_observed_at=check["observed_at"],
+                              restore_expires_at=check["expires_at"])
+                if check["freshness"] == "fresh":
+                    result["restore_verified"] = proof["restore_verified"]
+    except INVALID:
+        pass
+    try:
         pair = raw["pair"]
         progress = source(now, pair.get("progress_at", pair.get("observed_at")))
-        check = source(now, pair.get("observed_at"))
         phase = pair["phase"]
         if phase not in ("source_only", "staged", "prepared", "committed", "restored"):
             return result
-        result.update(pair_freshness=check["freshness"], pair_observed_at=check["observed_at"],
-                      pair_expires_at=check["expires_at"])
         if progress["freshness"] != "fresh":
             return result
         result["phase"] = phase
@@ -232,20 +278,19 @@ def release(raw, now):
         result["progress_expires_at"] = progress["expires_at"]
         if phase in ("staged", "prepared"):
             result["status"] = "incomplete"
-        elif result["source_sha"]:
-            result["status"] = "partial"
+        check = _observation(raw, pair, result["source_sha"], now, PAIR_TTL)
+        versions = _versions(pair)
+        result.update(pair_freshness=check["freshness"], pair_observed_at=check["observed_at"],
+                      pair_expires_at=check["expires_at"])
         if check["freshness"] != "fresh":
             return result
-        versions = _versions(pair)
         result.update(versions)
         if phase in ("staged", "prepared"):
             return result
         if any(versions[key] and versions["expected_" + key]
                and versions[key] != versions["expected_" + key] for key in ("brc", "wss")):
             result["status"] = "mismatch"
-        elif not result["source_sha"]:
-            result["status"] = "unknown"
-        elif not all(versions.values()) or result["previous_available"] is not True:
+        elif not all(versions.values()) or result["restore_verified"] is not True:
             result["status"] = "partial"
         else:
             result["status"] = "ok"

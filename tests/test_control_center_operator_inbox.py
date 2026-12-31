@@ -38,6 +38,36 @@ def scheduler(counts=None, *, queue_state="available"):
 
 
 class InboxTests(unittest.TestCase):
+    def test_release_findings_have_separate_evidence_and_deadlines(self):
+        from tests.diagnostics_cases import NOW as clock, evidence, stamp, write_case
+        from control_center.operator_inbox import read_owner_inbox
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_case(root, "healthy")
+
+            def findings(data):
+                (root / "diagnostics.json").write_text(json.dumps(data))
+                report = read_owner_inbox(snapshot_path=root / "overview.json", infrastructure_dir=root,
+                                          brc_snapshot_path=root / "brc.json", now=clock)["diagnostics"]
+                return {i["key"]: i for i in report["issues"]}
+
+            data = evidence()
+            release = data["release"]
+            release["pair"]["observed_at"] = stamp(180)
+            self.assertEqual(set(findings(data)), {"release:versions"})
+            release["restore"]["observed_at"] = stamp(86400)
+            self.assertEqual(set(findings(data)), {"release:rollback", "release:versions"})
+            release["pair"]["observed_at"] = stamp(175)
+            self.assertEqual(set(findings(data)), {"release:rollback"})
+            release["restore"].update(observed_at=stamp(86390), restore_verified=False)
+            release["pair"]["wss"] = "e"*64
+            items = findings(data)
+            self.assertEqual(set(items), {"release:rollback", "release:mismatch"})
+            self.assertEqual(items["release:rollback"]["expires_at"], stamp(-10))
+            self.assertEqual(items["release:mismatch"]["expires_at"], stamp(-5))
+            self.assertTrue(items["release:mismatch"]["confirmed"])
+            self.assertFalse(items["release:rollback"]["confirmed"])
+
     def test_source_failures_do_not_hide_critical_items_or_repeat_disk_warning(self):
         from control_center.operator_inbox import read_owner_inbox
         from tests.diagnostics_cases import NOW as clock, write_case, evidence, stamp

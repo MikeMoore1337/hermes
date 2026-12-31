@@ -258,6 +258,9 @@ test("owner diagnostics expire locally without extra polling or stale readiness"
  await expect(group).toContainText("9 из 9");
  await page.clock.fastForward(6000);
  await expect(group).not.toContainText("9 из 9");
+ const facts=group.locator("details").filter({hasText:"Версия WSS"}).locator("dl div");
+ await expect(facts.filter({hasText:"Версия BRC"}).locator("dd")).toHaveText("Неизвестно");
+ await expect(facts.filter({hasText:"Восстановление проверено"}).locator("dd")).toHaveText("Да");
  await expect(group).not.toContainText("вмешательство не требуется");
  await expect(group).toContainText("Снимок устарел");
  await group.locator(".oi-diag-coverage summary").click();
@@ -265,4 +268,25 @@ test("owner diagnostics expire locally without extra polling or stale readiness"
  await expect(releaseRow).toContainText("Снимок устарел");
  await expect(releaseRow).not.toContainText("В норме");
  expect(requests).toEqual(["GET"]);expect(leaks).toEqual([]);
+});
+
+test("owner diagnostics expire only the restore proof while versions stay fresh",async({page})=>{
+ const data=structuredClone(views.healthy);
+ const start=new Date(data.diagnostics.checked_at);
+ const release=data.diagnostics.sources.release;
+ release.restore_expires_at=new Date(+start+5000).toISOString();
+ await page.clock.install({time:start});
+ const leaks=await safeSynthetic(page,data);
+ await openInbox(page);
+ const group=page.getByRole("region",{name:"Самодиагностика"});
+ const details=group.locator("details").filter({hasText:"Версия WSS"});
+ await details.locator("summary").click();
+ const value=label=>details.locator("dl div").filter({hasText:label}).locator("dd");
+ await expect(value("Восстановление проверено")).toHaveText("Да");
+ await page.clock.fastForward(6000);
+ await expect(value("Восстановление проверено")).toHaveText("Неизвестно");
+ await expect(value("Версия BRC")).toHaveText(release.brc);
+ await expect(value("Версия WSS")).toHaveText(release.wss);
+ await expect(group).not.toContainText("вмешательство не требуется");
+ expect(leaks).toEqual([]);
 });

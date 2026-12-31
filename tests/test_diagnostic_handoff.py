@@ -73,7 +73,8 @@ class HandoffTests(unittest.TestCase):
                     f"BACKUP={self.backup}\nRESIDENT_ACTIVATED=no\nGC_MODE=source\n")
             (directory / ".deployment-receipt.txt").chmod(0o400)
         self.release = partial(releases.collect_release, ui=self.ui, releases=self.sources,
-                               root=self.root / "pair", audit=self.root / "absent")
+                               root=self.root / "pair", audit=self.root / "absent",
+                               restore_audit=self.root / "restore")
 
     def record(self, age, *codes, desktop_paused=False):
         rows = [dict(code=code, fingerprint="ops:" + code) for code in codes]
@@ -286,6 +287,30 @@ class HandoffTests(unittest.TestCase):
         self.assertIsNone(release["brc"])
         self.assertIsNone(release["wss"])
         self.assertNotIn(str(self.root), json.dumps(panel))
+
+    def test_restore_proof_requires_both_revisions_a_valid_backup_and_a_stable_link(self):
+        _, marker = self.decode(self.publish())
+        proof = dict(schema="hermes-release-restore-v1", source_sha=SHA, previous_sha="d"*40,
+                     observed_at=stamp(600), restore_verified=True, private_detail="PRIVATE")
+        path = self.root / "restore"
+
+        def read():
+            return releases.release(self.release(NOW, marker=marker), NOW)
+
+        for change in (dict(source_sha="e"*40), dict(previous_sha="e"*40), dict(restore_verified=1),
+                       dict(schema="h297-runtime-v1"), dict(observed_at="yesterday")):
+            with self.subTest(change=change):
+                private(path, json.dumps(dict(proof, **change)))
+                self.assertIsNone(read()["restore_verified"])
+        private(path, json.dumps(proof))
+        saved = self.release(NOW, marker=marker)
+        self.assertNotIn("PRIVATE", json.dumps(saved))
+        self.assertTrue(read()["restore_verified"])
+        (self.backup / "scripts").rmdir()
+        self.assertIsNone(read()["restore_verified"])
+        (self.backup / "scripts").mkdir()
+        with patch.object(releases, "_read_restore", side_effect=self.switch_during_read):
+            self.assertIsNone(read()["source_sha"])
 
     def test_current_link_receipts_and_backup_are_checked_again_every_time(self):
         _, marker = self.decode(self.publish())
