@@ -283,7 +283,8 @@ class WindowsHostSession:
                 "stdout": parts[0], "stderr": parts[1]}
 
     def relay_call(self, channel: object, tool: str, args: dict, *,
-                   local_grant: bytes | None = None) -> dict:
+                   local_grant: bytes | None = None,
+                   request_grant: Callable[[bytes], bytes] | None = None) -> dict:
         """Map the four BRC actions to this channel only, never to an OS PID.
 
         The trusted worker obtains local_grant separately for the exact payload.
@@ -303,6 +304,15 @@ class WindowsHostSession:
             pid = clean.pop("pid", None)
             if type(pid) is not int or pid != self._alias:
                 raise SessionDenied()
+        if request_grant is not None:
+            if local_grant is not None or not callable(request_grant):
+                raise SessionDenied()
+            if tool in (START, INPUT):
+                # Validate the channel, PID alias, state and exact command
+                # before contacting the separate owner decision service.
+                if (tool == START) != (self._terminal is None) or self._inactive():
+                    raise SessionDenied()
+                local_grant = request_grant(self.payload(tool, clean))
         result = self.dispatch(channel, self.session, tool, clean, local_grant)
         result.pop("session")
         return {"pid": self._alias, **result}

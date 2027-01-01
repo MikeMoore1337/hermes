@@ -48,7 +48,7 @@ class NewOwnerNativePairing(unittest.TestCase):
     def _create(self, target):
         self.db.execute("DELETE FROM device_codes")
         self.db.execute("INSERT INTO device_codes VALUES (?,?,?,?,?,?,?,?,?)", (
-            "synthetic-code-secret", CODE, NAME[target], None, 0, 0,
+            "synthetic-code-secret", CODE, operator.NAME[target], None, 0, 0,
             None, NOW + 180_000, NOW))
 
     def _snapshot(self):
@@ -60,7 +60,7 @@ class NewOwnerNativePairing(unittest.TestCase):
         }
 
     def test_new_win_and_both_linux_are_approved_without_any_existing_device_change(self):
-        for target in ("windows", "hermes-vps", "yfc-vps"):
+        for target in ("windows", "hermes-vps", "yfc-vps", "hc2", "hc4"):
             with self.subTest(target=target):
                 self._create(target)
                 before = self._snapshot()

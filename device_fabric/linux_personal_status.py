@@ -25,6 +25,12 @@ def bearer_state(config: private.PrivateRelay, *, target: str, device_id: str,
             TOKEN.fullmatch(bearer) is None or type(timeout) not in (int, float) or
             not 1 <= timeout <= 12):
         return False
+    return _query_status(config, device_id, bearer, timeout)
+
+
+def _query_status(config: private.PrivateRelay, device_id: str, bearer: str,
+                  timeout: float) -> bool | None:
+    # Called only after profile-specific target, identity and token validation.
     try:
         with private._connection(config, timeout) as secure:
             secure.settimeout(timeout)

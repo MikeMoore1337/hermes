@@ -1,0 +1,121 @@
+"""Opt-in BRC host identities. Credentials and approvals never travel in tool args."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+import json
+import re
+import socket
+import time
+
+from device_fabric.native_effect_grants import MAX_ENVELOPE_BYTES
+
+PROFILES = {
+    "hc2": (re.compile(r"hc2-lin-[0-9a-f]{32}\Z"), "HC-2 Hermes VPS host",
+            "linux", None, "hc2-hermes"),
+    "hc4": (re.compile(r"hc4-win-[0-9a-f]{32}\Z"), "HC-4 Windows host",
+            "win32", "x64", "hc4-hermes"),
+}
+OPERATIONS = {
+    "hc2": frozenset({"read_file", "get_file_info", "start_search", "edit_block", "start_process"}),
+    "hc4": frozenset({"start_process", "read_process_output", "interact_with_process", "force_terminate"}),
+}
+
+
+def tools(target: str) -> list[dict]:
+    # The relay publishes its pinned BRC schemas. These are the narrower agent schemas.
+    fields = {
+        "read_file": ("path",), "get_file_info": ("path",),
+        "start_search": ("path", "searchType", "pattern"),
+        "edit_block": ("file_path", "old_string", "new_string", "expected_replacements"),
+        "start_process": ("command", "timeout_ms") if target == "hc2"
+                         else ("shell", "command", "timeout_ms"),
+        "interact_with_process": ("pid", "input", "timeout_ms"),
+        "read_process_output": ("pid", "timeout_ms"), "force_terminate": ("pid",),
+    }
+    optional = {"expected_replacements"} if target == "hc2" else {"timeout_ms"}
+    integers = {"pid", "timeout_ms", "expected_replacements"}
+    return [{"name": name, "description": PROFILES[target][1] + " " + name,
+             "inputSchema": {"type": "object", "additionalProperties": False,
+                             "required": sorted(set(fields[name]) - optional),
+                             "properties": {k: {"type": "integer" if k in integers else "string"}
+                                            for k in fields[name]}}}
+            for name in sorted(OPERATIONS[target])]
+
+
+@dataclass(frozen=True, repr=False)
+class OwnerPipe:
+    """One local inherited socketpair endpoint, never a network listener.
+
+    The other endpoint belongs to the protected owner decision broker. The broker
+    must match an independent approval. The worker has no automatic grant path.
+    Any ambiguous exchange is fatal to the channel and is never retried.
+    """
+    channel: socket.socket
+
+    def request(self, device: str, action: str, relative: str, payload: bytes) -> bytes:
+        sock = self.channel
+        try:
+            frame = json.dumps({"schema": "hermes-host-decision-v1", "device": device,
+                                "project": "hermes", "action": action, "relative": relative,
+                                "payload": base64.b64encode(payload).decode("ascii")},
+                               separators=(",", ":")).encode("ascii")
+            if len(frame) > 65536:
+                raise ValueError()
+            until = time.monotonic() + 5
+            sock.settimeout(5)
+            sock.sendall(len(frame).to_bytes(4, "big") + frame)
+
+            return _receive(sock, until, MAX_ENVELOPE_BYTES)
+        except Exception:
+            sock.close()
+            raise ValueError("host_decision_denied") from None
+
+
+def _receive(sock, until: float, maximum: int) -> bytes:
+    def read(size: int) -> bytes:
+        result = bytearray()
+        while len(result) < size:
+            sock.settimeout(max(0, until - time.monotonic()))
+            part = sock.recv(size - len(result))
+            if not part:
+                raise ValueError()
+            result.extend(part)
+        return bytes(result)
+
+    size = int.from_bytes(read(4), "big")
+    if not 0 < size <= maximum:
+        raise ValueError()
+    return read(size)
+
+
+def serve_decision(sock, *, device: str, lookup_ticket, issuer) -> None:
+    """One exchange in the separate protected owner broker, never the agent.
+
+    lookup_ticket may return only an independently approved owner ticket.
+    No approval or automatic signing based on a network call is implemented here.
+    """
+    from device_fabric.native_brc_enrollment import _unique
+    from device_fabric.native_owner_issuer import NativeOwnerGrantIssuer
+    try:
+        raw = _receive(sock, time.monotonic() + 60, 65536)
+        request = json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
+        if (type(issuer) is not NativeOwnerGrantIssuer or type(request) is not dict
+                or set(request) != {"schema", "device", "project", "action", "relative", "payload"}
+                or request["schema"] != "hermes-host-decision-v1" or request["device"] != device
+                or request["project"] != "hermes"):
+            raise ValueError()
+        action, relative = request["action"], request["relative"]
+        if not ((action == "process_run" and relative == "" and
+                 any(p[0].fullmatch(device) for p in PROFILES.values()))
+                or (action == "file_edit" and relative == "hc2-probe.txt"
+                    and PROFILES["hc2"][0].fullmatch(device))):
+            raise ValueError()
+        payload = base64.b64decode(request["payload"], validate=True)
+        ticket = lookup_ticket(device, action, relative, payload)
+        grant = issuer.issue(ticket, payload)
+        sock.settimeout(1)
+        sock.sendall(len(grant).to_bytes(4, "big") + grant)
+    except Exception:
+        sock.close()
+        raise ValueError("host_approval_denied") from None

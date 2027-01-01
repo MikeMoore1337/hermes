@@ -17,6 +17,10 @@ ANCHOR = "    const deviceId = device_id || row.device_id || "
 BLOCK = """    // H454: native ID comes from the authenticated owner's bound device
     // code, NEVER from agent-controlled device_id or a spoofed name.
     const nativeProfile = [
+      { name: 'HC-2 Hermes VPS host', platform: 'linux',
+        id: /^hc2-lin-[0-9a-f]{32}$/ },
+      { name: 'HC-4 Windows host', platform: 'win32',
+        id: /^hc4-win-[0-9a-f]{32}$/ },
       { name: 'H454 Windows SCM read-only', platform: 'win32',
         id: /^h454-win-scm-[0-9a-f]{32}$/ },
       { name: 'H454 Windows native read-only', platform: 'win32',
@@ -33,6 +37,9 @@ BLOCK = """    // H454: native ID comes from the authenticated owner's bound dev
         id: /^h454-linux-personal-yfc-[0-9a-f]{32}$/ },
     ].find(p => p.name === row.client_name);
     const nativeReserved = !!nativeProfile
+      || /^(?:hc2-|hc4-)/.test(row.device_id ?? '')
+      || (typeof device_id === 'string' && /^(?:hc2-|hc4-)/.test(device_id))
+      || name?.startsWith('HC-2 ') || name?.startsWith('HC-4 ')
       || row.device_id?.startsWith('h454-')
       || (typeof device_id === 'string' && device_id.startsWith('h454-'))
       || name?.startsWith('H454 ');

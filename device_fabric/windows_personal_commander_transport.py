@@ -193,7 +193,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 config_release_sha: str | None = None,
                 config_bundle_sha256: str | None = None,
                 session_settings: Any | None = None,
-                active_terminal_sessions: int | None = None) -> str:
+                active_terminal_sessions: int | None = None,
+                host_client: str | None = None) -> str:
     """Run one authenticated session with durable pre-dispatch call claims.
 
     The owner-status callback, local target and claim journal must be
@@ -209,6 +210,18 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
             'yfc-vps': (re.compile(r'h454-linux-personal-yfc-[0-9a-f]{32}\Z'),
                 'H454 YFC VPS personal Commander', 'linux', None, 'personal-yfc'),
         }
+        host = target in ('hc2', 'hc4')
+        if host:
+            # Keep the optional host code out of the signed Personal bundle.
+            from device_fabric.host_protocol import PROFILES, OPERATIONS
+            if (type(host_client) is not str or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', host_client)
+                    or any(v is not None for v in (reload_pending, result_cache, config_roots,
+                        config_original_roots, config_limits, config_release_sha, config_bundle_sha256,
+                        session_settings, active_terminal_sessions))):
+                raise ValueError()
+            profiles.update(PROFILES)
+        elif host_client is not None:
+            raise ValueError()
         if type(target) is not str or target not in profiles:
             raise ValueError()
         pattern, device_name, system, arch, hostname = profiles[target]
@@ -217,6 +230,8 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                     'arm64': 'arm64'}.get(platform.machine().lower())
         allowed_tool_sets = (ADAPTER_TOOLS, TOOLS, ALIASED_TOOLS, ALIASED_IMPORT_TOOLS,
                              PROCESS_LIST_TOOLS, PROCESS_LIST_IMPORT_TOOLS)
+        if host:
+            allowed_tool_sets = (OPERATIONS[target],)
         if target == 'windows':
             base = allowed_tool_sets
             allowed_tool_sets += tuple(group | extra for group in base for extra in (
@@ -369,6 +384,12 @@ def run_session(*, device_id: str, bearer: str, tools: list[dict[str, Any]],
                 if (type(ident) is not str or ID.fullmatch(ident) is None
                     or type(name) is not str or name not in {tool['name'] for tool in tools} or type(args) is not dict):
                     raise ValueError()
+                if host:
+                    client = message.get('client')
+                    if (type(client) is not dict or client.get('name') != host_client
+                            or set(client) - {'name', 'version'}
+                            or ('version' in client and client['version'] != RECOVERABLE_CALL_VERSION)):
+                        raise ValueError()
                 if ident in seen:
                     raise ValueError()
                 # Reserve before any filesystem/process effect, including one

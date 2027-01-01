@@ -25,7 +25,16 @@ NATIVE_CALL = """    if (name === 'native_file_read' || name === 'native_file_st
 NATIVE_LIST = "      LIST_WORKSPACES_TOOL, RESOLVE_WORKSPACE_TOOL, CONNECT_SANDBOX_TOOL, IMPORT_PUBLIC_TOOL, CONNECT_ORIGINAL_VPS_TOOL, CONNECT_ORIGINAL_WINDOWS_TOOL, ...NATIVE_TOOLS] };"
 INVOKE_ANCHOR = "  const started = Date.now();"
 NATIVE_GENERIC_GUARD = """  // Stored classification and live platform use different Linux formats.
+  const hostIdentity = /^hc2-lin-[0-9a-f]{32}$/.test(deviceId)
+    ? { name: 'HC-2 Hermes VPS host', platform: 'linux' }
+    : /^hc4-win-[0-9a-f]{32}$/.test(deviceId)
+      ? { name: 'HC-4 Windows host', platform: 'win32' } : undefined;
+  const validHost = !!hostIdentity && grant.name === hostIdentity.name
+    && grant.platform === hostIdentity.platform && dev.info.name === grant.name
+    && dev.info.platform === grant.platform && typeof dev.info.arch === 'string'
+    && /^(?:x64|arm64)$/.test(dev.info.arch);
   const validLinuxSandbox = !deviceId.startsWith('h454-') && dev.info.platform === 'linux'
+    && !/^(?:hc2-|hc4-)/.test(deviceId)
     && typeof dev.info.arch === 'string' && /^(?:x64|arm64)$/.test(dev.info.arch)
     && (grant.platform === 'linux/docker' || grant.platform === `linux/${dev.info.arch}`);
   // A separate owner-bound identity opts into personal Windows permissions.
@@ -44,7 +53,7 @@ NATIVE_GENERIC_GUARD = """  // Stored classification and live platform use diffe
     && dev.info.platform === 'linux'
     && typeof dev.info.arch === 'string' && /^(?:x64|arm64)$/.test(dev.info.arch);
   if (grant.device_id !== deviceId || dev.info.deviceId !== deviceId
-      || (!validLinuxSandbox && !validPersonalWindows && !validPersonalLinux)) {
+      || (!validLinuxSandbox && !validPersonalWindows && !validPersonalLinux && !validHost)) {
     return { ok: false, status: 403, message: 'HERMES_NATIVE_GENERIC_TOOL_DENIED' };
   }
 """

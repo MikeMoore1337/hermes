@@ -210,6 +210,30 @@ grant = {...personalGrant, device_id:readOnlyId, name:'H454 Windows native read-
 device.info = {...personalInfo, deviceId:readOnlyId, name:'H454 Windows native read-only'};
 if ((await invokeTool(hub, store, ctx, 'start_process', {deviceId:readOnlyId})).ok)
   throw Error('READ_ONLY_WINDOWS_GRANTED_PROCESS');
+// Check the compiled generic invoke path, including the final platform guard.
+for (const [prefix,name,platform,args] of [
+  ['hc2-lin-', 'HC-2 Hermes VPS host', 'linux', {command:'hermes-test',timeout_ms:4000}],
+  ['hc4-win-', 'HC-4 Windows host', 'win32', {command:'echo fixture',shell:'cmd'}],
+]) {
+  const deviceId=prefix+'4'.repeat(32);
+  hub.get=id=>id===deviceId?device:undefined;
+  hub.resolveDefault=()=>deviceId;
+  grant={...validGrant,device_id:deviceId,name,platform};
+  device.info={deviceId,name,platform,arch:'x64'};
+  const before=forwarded;
+  const invoke=payload=>invokeTool(hub,store,ctx,'start_process',{...payload});
+  if (!(await invoke({...args,deviceId})).ok || forwarded!==before+1)
+    throw Error('HOST_ROUTE_UNAVAILABLE:'+prefix);
+  for (const payload of [args,{...args,deviceId,grant:'forged'},{...args,deviceId,cwd:'.'}]) {
+    if ((await invoke(payload)).ok) throw Error('HOST_OVERRIDE_ACCEPTED');
+  }
+  grant.platform='linux/docker';
+  device.info.platform='linux';
+  if ((await invoke({...args,deviceId})).ok || forwarded!==before+1)
+    throw Error('HOST_AS_SANDBOX');
+}
+hub.resolveDefault=previousDefault;
+console.log('HC2_HC4_EXPLICIT_HOST_ROUTES=PASS');
 hub.get = oldHubGet;
 console.log('H454_PERSONAL_WINDOWS_OWNER_SCOPED_GENERIC_ROUTE=PASS');
 

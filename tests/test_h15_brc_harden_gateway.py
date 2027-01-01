@@ -163,6 +163,25 @@ function selected(tool,rawArgs,deviceId) {
   return true;
 }
 const targets=[host.deviceId,'hc4-win-'+'b'.repeat(32),linux.deviceId,windows.deviceId,undefined];
+const hc2='hc2-lin-'+'2'.repeat(32);
+const exercise={command:'hermes-test',timeout_ms:4000};
+const actions=[['start_process',exercise],['read_file',{path:'hc2-probe.txt'}],
+  ['get_file_info',{path:'hc2-probe.txt'}],
+  ['edit_block',{file_path:'hc2-probe.txt',old_string:'before',new_string:'after'}],
+  ['start_search',{path:'.',pattern:'after',searchType:'content'}]];
+for (const [tool,payload] of actions) {
+  assert.equal(selected(tool,{...payload,deviceId:hc2},hc2),true);
+  for (const other of [...targets,'hc2-lin-'+'3'.repeat(32)]) {
+    assert.equal(selected(tool,{...payload,deviceId:hc2},other)===true,false);
+    assert.equal(selected(tool,{...payload,deviceId:other},hc2)===true,false);
+  }
+  for(const extra of [{deviceId:'hc2-lin-invalid'},{grant:'bad'},{cwd:'.'},{shell:'cmd'}])
+    assert.equal(selected(tool,{...payload,deviceId:hc2,...extra},hc2)===true,false);
+}
+for (const extra of [{command:'sh'},{timeout_ms:0},{timeout_ms:1.5},{timeout_ms:30001}])
+  assert.equal(selected('start_process',{...exercise,deviceId:hc2,...extra},hc2)===true,false);
+assert.equal(selected('read_file',{deviceId:hc2,path:'../other'},hc2)===true,false);
+assert.equal(selected('kill_process',{deviceId:hc2,pid:1},hc2)===true,false);
 for(const [tool,payload] of [['start_process',start],['interact_with_process',{pid:2,input:'ok'}],
                             ['read_process_output',{pid:2}],['force_terminate',{pid:2}]]) {
   for(const requested of targets) for(const effective of targets) {

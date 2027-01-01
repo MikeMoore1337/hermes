@@ -45,8 +45,8 @@ WINDOWS_ORIGINAL_TERMINAL_GATE = (
     "\n  if (isWindowsPersonalTerminalExcluded(tool, deviceId)) {\n"
     "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED' };\n"
     "  }"
-    "\n  if (((typeof deviceId === 'string' && deviceId.startsWith('hc4-win-')) ||\n"
-    "       (typeof hermesRequestedDeviceId === 'string' && hermesRequestedDeviceId.startsWith('hc4-win-'))) &&\n"
+    "\n  if (((typeof deviceId === 'string' && /^(?:hc4-win-|hc2-lin-)/.test(deviceId)) ||\n"
+    "       (typeof hermesRequestedDeviceId === 'string' && /^(?:hc4-win-|hc2-lin-)/.test(hermesRequestedDeviceId))) &&\n"
     "      (hermesRequestedDeviceId !== deviceId || !isPermittedRemoteTool(tool, { ...args, deviceId }))) {\n"
     "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_HOST_PROFILE_DENIED' };\n"
     "  }"
@@ -165,6 +165,26 @@ export function isPermittedRemoteTool(name: string, args: Record<string, unknown
   if (!ALLOWED.has(name) || isWindowsPersonalTerminalExcluded(name, args.deviceId)) return false;
   // The host profile is explicit and narrower than the shared catalog.
   // Never accept a client-supplied grant, elevation, alternate cwd or shell.
+  if (typeof args.deviceId === 'string' && args.deviceId.startsWith('hc2-lin-')) {
+    if (!/^hc2-lin-[0-9a-f]{32}$/.test(args.deviceId)) return false;
+    const only = (...keys: string[]) =>
+      Object.keys(args).every(k => k === 'deviceId' || keys.includes(k));
+    if (name === 'get_file_info' || name === 'read_file')
+      return only('path') && args.path === 'hc2-probe.txt';
+    if (name === 'start_search')
+      return only('path', 'pattern', 'searchType') && args.path === '.' &&
+        (args.searchType === 'files' || args.searchType === 'content') &&
+        typeof args.pattern === 'string' && args.pattern.length > 0 && args.pattern.length <= 128;
+    if (name === 'edit_block')
+      return only('file_path', 'old_string', 'new_string', 'expected_replacements') &&
+        args.file_path === 'hc2-probe.txt' &&
+        (args.expected_replacements === undefined || args.expected_replacements === 1) &&
+        typeof args.old_string === 'string' && typeof args.new_string === 'string' &&
+        args.old_string.length <= 4096 && args.new_string.length <= 4096;
+    return name === 'start_process' && only('command', 'timeout_ms') &&
+      args.command === 'hermes-test' && Number.isSafeInteger(args.timeout_ms) &&
+      (args.timeout_ms as number) >= 1000 && (args.timeout_ms as number) <= 30000;
+  }
   if (typeof args.deviceId === 'string' && args.deviceId.startsWith('hc4-win-')) {
     if (!/^hc4-win-[0-9a-f]{32}$/.test(args.deviceId)) return false;
     const only = (...keys: string[]) =>

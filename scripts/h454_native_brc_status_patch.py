@@ -26,6 +26,10 @@ ROUTE = """  // H454: owner-paired status introspection for native agent revocat
     const row = store.getDeviceByToken(auth.slice(7));
     const owner = store.getUserByName(cfg.adminUser);
     const profiles = [
+      {name:'HC-2 Hermes VPS host',platform:'linux',
+       id:/^hc2-lin-[a-f0-9]{32}$/},
+      {name:'HC-4 Windows host',platform:'win32',
+       id:/^hc4-win-[a-f0-9]{32}$/},
       {name:'H454 Windows SCM read-only',platform:'win32',
        id:/^h454-win-scm-[a-f0-9]{32}$/},
       {name:'H454 Windows native read-only',platform:'win32',

@@ -37,3 +37,16 @@ def build_rearmable(source: bytes) -> bytes:
                   windowSCM = ownerWindow();
                   deadline = performance.now() + 300000;
                 });""")
+
+
+def build_hosts(source: bytes) -> bytes:
+    """Derive a separate candidate without altering the pinned recovery proxy."""
+    import hashlib
+    base = build_rearmable(source)
+    previous = AFTER.replace(b"win-native|", b"win-native|win-scm|")
+    if (hashlib.sha256(base).hexdigest() !=
+            "f8257dbe8d72c18652ad1d08652532989bd91ec669cfb648a95634be1ea74d3b"
+            or base.count(previous) != 1):
+        raise ValueError("unexpected_host_proxy_input")
+    pattern = previous.replace(b"/^h454-", b"/^(?:hc2-lin|hc4-win|h454-").replace(b")-", b"))-")
+    return base.replace(previous, pattern, 1)
