@@ -78,6 +78,11 @@ def _deny() -> None:
 def _kernel_evidence(status: str, cgroup: str, invocation: str,
                      *, uid: int, gid: int) -> bool:
     """Kernel-side evidence; fake systemctl text alone cannot authorize."""
+    return _unit_evidence(status, cgroup, invocation, uid=uid, gid=gid, unit=UNIT)
+
+
+def _unit_evidence(status: str, cgroup: str, invocation: str, *,
+                   uid: int, gid: int, unit: str) -> bool:
     try:
         if (type(status) is not str or type(cgroup) is not str
             or type(invocation) is not str
@@ -105,7 +110,7 @@ def _kernel_evidence(status: str, cgroup: str, invocation: str,
         if len(records) != 1 or len(records[0]) != 2 or records[0][0] != "0":
             return False
         path = records[0][1]
-        return path.startswith("/") and path.endswith("/" + UNIT) and (
+        return path.startswith("/") and path.endswith("/" + unit) and (
             ".." not in path and "\x00" not in path)
     except Exception:
         return False

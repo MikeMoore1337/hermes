@@ -124,6 +124,41 @@ class WindowsHostAppContainerTests(HostFixture):
         self.assertEqual(out.strip(), "Привет из Hermes")
         self.assertEqual(err.strip(), "diagnostic")
 
+    def test_hc4_wire_and_real_job(self):
+        from tests.host_wire import Socket, wire, result, call, link
+        from tests.test_hc4_windows_host_session import grant
+        from device_fabric.host_protocol import OwnerPipe
+        from device_fabric import host_worker as worker
+
+        class TerminalFrames(Socket):
+            def recv(self, *, timeout):
+                if not self.frames:
+                    response = result(self.sent[-1])
+                    if response["status"] == "finished":
+                        raise TimeoutError()
+                    time.sleep(.15)
+                    self.frames.append(call(host.READ, {"pid": response["pid"]}))
+                return super().recv(timeout=timeout)
+
+        self.stage = "host_acl"
+        state = self.config.state_directory
+        worker.PersonalReplay(state, create=True)
+        acl = tuple(worker.windows_acl_digest(p) for p in (self.root, self.scratch, state))
+        command = "echo HC4WIRE & exit /b 7"
+        info = self.root.lstat()
+        pin = host.WindowsHostPin(self.root, info.st_dev, info.st_ino, self.sid.value, self.scratch,
+                                  self.desktop, frozenset({("cmd", command)}))
+        self.stage = "host_wire"
+        start = call(host.START, {"shell": "cmd", "command": command, "timeout_ms": 4000})
+        with wire([start], socket_type=TerminalFrames) as (ws, connect), patch.object(
+                OwnerPipe, "request", side_effect=lambda *a: grant(self.config, a[-1])):
+            outcome = worker.run_windows(link(self.config), connect=connect, pin=pin,
+                                         acl_pins=acl, service_verified=service_sid_verified)
+        self.stage = "host_result"
+        self.assertEqual(outcome, "idle_timeout")
+        self.assertEqual(result(ws.sent[-1])["exit_code"], 7)
+        self.assertIn("HC4WIRE", "".join(result(f)["stdout"] for f in ws.sent[2:]))
+
     def test_hc4_real_job_stop_and_junction_refusal(self):
         import _winapi
         job = self.start_job("cmd", "set /p answer=waiting")

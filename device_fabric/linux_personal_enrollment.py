@@ -20,10 +20,14 @@ NAMES = {'hermes-vps': 'H454 Hermes VPS personal Commander',
 
 
 def start(target: str, *, post: Callable[[str, bytes], tuple[int, bytes]]) -> Pending:
+    return _start(target, post=post, names=NAMES)
+
+
+def _start(target, *, post, names):
     try:
-        if type(target) is not str or target not in NAMES or not callable(post):
+        if type(target) is not str or target not in names or not callable(post):
             raise ValueError()
-        request = json.dumps({'client_name': NAMES[target]}, separators=(',', ':')).encode('ascii')
+        request = json.dumps({'client_name': names[target]}, separators=(',', ':')).encode('ascii')
         code, raw = post('/device/start', request)
         data = _json(raw)
         if (code != 200 or set(data) != {'device_code', 'user_code', 'verification_uri',
@@ -42,8 +46,13 @@ def start(target: str, *, post: Callable[[str, bytes], tuple[int, bytes]]) -> Pe
 def poll(pending: Pending, *, post: Callable[[str, bytes], tuple[int, bytes]],
          expected_ws_url: str, sleep: Callable[[float], object] = time.sleep,
          monotonic: Callable[[], float] = time.monotonic) -> Paired:
+    return _poll(pending, post=post, expected_ws_url=expected_ws_url, sleep=sleep, monotonic=monotonic,
+                 names=NAMES, identities=IDENTITIES, platforms={key: "linux" for key in NAMES})
+
+
+def _poll(pending, *, post, expected_ws_url, sleep, monotonic, names, identities, platforms):
     try:
-        if (type(pending) is not Pending or pending.target not in NAMES or
+        if (type(pending) is not Pending or pending.target not in names or
             type(pending.device_code) is not str or DEVICE_CODE.fullmatch(pending.device_code) is None or
             type(pending.user_code) is not str or USER_CODE.fullmatch(pending.user_code) is None or
             type(pending.interval) is not int or not 1 <= pending.interval <= MAX_INTERVAL or
@@ -54,8 +63,8 @@ def poll(pending: Pending, *, post: Callable[[str, bytes], tuple[int, bytes]],
         for _ in range(MAX_POLLS):
             if deadline - monotonic() <= 0:
                 break
-            request = json.dumps({'device_code': pending.device_code, 'name': NAMES[pending.target],
-                                  'platform': 'linux'}, separators=(',', ':')).encode('ascii')
+            request = json.dumps({'device_code': pending.device_code, 'name': names[pending.target],
+                                  'platform': platforms[pending.target]}, separators=(',', ':')).encode('ascii')
             code, raw = post('/device/poll', request)
             data = _json(raw)
             if code == 400 and data.get('error') == 'authorization_pending':
@@ -68,7 +77,7 @@ def poll(pending: Pending, *, post: Callable[[str, bytes], tuple[int, bytes]],
                 sleep(delay)
                 continue
             if (code != 200 or set(data) != {'device_token', 'device_id', 'token_type', 'ws_url'} or
-                type(data['device_id']) is not str or IDENTITIES[pending.target].fullmatch(data['device_id']) is None or
+                type(data['device_id']) is not str or identities[pending.target].fullmatch(data['device_id']) is None or
                 type(data['device_token']) is not str or TOKEN.fullmatch(data['device_token']) is None or
                 data['token_type'] != 'bearer' or data['ws_url'] != expected_ws_url):
                 raise ValueError()

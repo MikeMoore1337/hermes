@@ -198,7 +198,9 @@ def main() -> int:
         # Reuse the restricted CI service *after* shutting the reader down.
         # The HC-4 tests provision independent ephemeral package SIDs and roots.
         stage = "hc4"
-        from tests.hc4_windows_runner import check_disposable_service
+        from tests.hc4_windows_runner import check_disposable_service, WindowsHostAppContainerTests
+        if not callable(getattr(WindowsHostAppContainerTests, 'test_hc4_wire_and_real_job', None)):
+            raise ValueError("missing_host_wire_fixture")
         failure = check_disposable_service(root)
         if failure:
             (root / "receipt" / "fixture-stage.txt").write_text(

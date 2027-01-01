@@ -54,7 +54,18 @@ try {
   assert.equal((await probe()).status, 502);
   assert.equal((await probe('/device/start')).status, 404);
   assert.equal(forwarded, 7);
-  if (process.argv[3]) {
+  if (process.argv[3] === '--hosts') {
+    active = true;
+    for (const prefix of ['hc2-lin-', 'hc4-win-', 'h454-win-scm-']) {
+      identity = prefix + '1'.repeat(32);
+      assert.equal((await probe()).status, 200);
+      identity += '0';
+      assert.equal((await probe()).status, 502);
+    }
+    identity = 'hc4-lin-' + '1'.repeat(32);
+    assert.equal((await probe()).status, 502);
+    console.log('HC2_HC4_PROXY_STATUS=PASS');
+  } else if (process.argv[3]) {
     const read = name => readFileSync(process.argv[3] + '/' + name);
     active = true;
     const proxy = createProxy({key:read('trusted.key'), cert:read('trusted.crt'),

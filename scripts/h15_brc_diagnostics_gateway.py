@@ -37,6 +37,27 @@ def patch_app(source):
       : createMcpServer(hub,""")
 
 
+def patch_host_profiles(source):
+    """Add the two host identities only after verifying the complete #455 input.
+
+    Keep the historical #454 patches reproducible. Change registration and
+    revocation together, before writing any file or enabling the new routes.
+    """
+    if "hc2-lin-" in source or "hc4-win-" in source:
+        raise AuditError("host_profiles_already_present")
+    profiles = """      { name: 'HC-2 Hermes VPS host', platform: 'linux',
+        id: /^hc2-lin-[0-9a-f]{32}$/ },
+      { name: 'HC-4 Windows host', platform: 'win32',
+        id: /^hc4-win-[0-9a-f]{32}$/ },"""
+    for marker in ("    const nativeProfile = [", "    const profiles = ["):
+        source = replace_once(source, marker, marker + "\n" + profiles)
+    reserved = "    const nativeReserved = !!nativeProfile"
+    return replace_once(source, reserved, reserved + """
+      || /^(?:hc2-|hc4-)/.test(row.device_id ?? '')
+      || (typeof device_id === 'string' && /^(?:hc2-|hc4-)/.test(device_id))
+      || name?.startsWith('HC-2 ') || name?.startsWith('HC-4 ')""")
+
+
 def patch_oauth(source):
     source = "import { DIAGNOSTICS, validGrant } from '../hermes-diagnostics.js';\n" + source
     source = replace_once(source, "renderConsent(res, pendingId, client, params.scopes",
@@ -89,6 +110,8 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA):
         if sha256(text.encode()).hexdigest() != INPUTS[name]:
             raise AuditError("diagnostics_input_drift")
         changes[root / PREFIX / name] = patch(text)
+    app = root / PREFIX / "app.ts"
+    changes[app] = patch_host_profiles(changes[app])
     with target.open("x", encoding="utf-8", newline="\n") as out:
         out.write(template)
     for path, content in changes.items():

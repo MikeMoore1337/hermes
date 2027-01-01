@@ -22,6 +22,8 @@ const profiles=[
  {name:'H454 Hermes VPS native read-only',platform:'linux',id:'h454-linux-hermes-'+'b'.repeat(32)},
  {name:'H454 YFC VPS native read-only',platform:'linux',id:'h454-linux-yfc-'+'c'.repeat(32)},
  {name:'H454 Hermes VPS personal Commander',platform:'linux',id:'h454-linux-personal-hermes-'+'e'.repeat(32)},
+  {name:'HC-2 Hermes VPS host',platform:'linux',id:'hc2-lin-'+'2'.repeat(32)},
+  {name:'HC-4 Windows host',platform:'win32',id:'hc4-win-'+'4'.repeat(32)},
  {name:'H454 YFC VPS personal Commander',platform:'linux',id:'h454-linux-personal-yfc-'+'f'.repeat(32)},
 ];
 async function inspect(port,token,extra=''){
