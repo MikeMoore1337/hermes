@@ -75,6 +75,15 @@ class _TokenUser(ctypes.Structure):
 
 
 def service_sid_verified() -> bool:
+    return _restricted_account(SERVICE_ACCOUNT)
+
+
+def hc4_sid_verified() -> bool:
+    """Never use the native reader identity for a command session."""
+    return _restricted_account(r"NT SERVICE\HermesCommanderHC4")
+
+
+def _restricted_account(account: str) -> bool:
     """Check the ACTUAL kernel process token SID, not an environment flag."""
     if os.name != "nt":
         return False
@@ -132,7 +141,7 @@ def service_sid_verified() -> bool:
         domain_chars = wintypes.DWORD(0)
         sid_type = wintypes.DWORD(0)
         advapi.LookupAccountNameW(
-            None, SERVICE_ACCOUNT, None, ctypes.byref(sid_bytes),
+            None, account, None, ctypes.byref(sid_bytes),
             None, ctypes.byref(domain_chars), ctypes.byref(sid_type),
         )
         if not 1 <= sid_bytes.value <= 256 or domain_chars.value > 256:
@@ -140,7 +149,7 @@ def service_sid_verified() -> bool:
         expected_sid = ctypes.create_string_buffer(sid_bytes.value)
         domain = ctypes.create_unicode_buffer(max(1, domain_chars.value))
         if not advapi.LookupAccountNameW(
-            None, SERVICE_ACCOUNT, expected_sid, ctypes.byref(sid_bytes),
+            None, account, expected_sid, ctypes.byref(sid_bytes),
             domain, ctypes.byref(domain_chars), ctypes.byref(sid_type),
         ):
             return False
