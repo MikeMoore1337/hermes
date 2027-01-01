@@ -80,6 +80,10 @@ class LinuxWireTests(unittest.TestCase):
         self.addCleanup(client.close)
         self.addCleanup(self.server.close)
         self.link = link(self.config, client)
+        self.configure_unit()
+
+    def configure_unit(self):
+        """Only the disposable systemd suite supplies a real service context."""
         mock = patch.object(worker, "_linux_unit", return_value=True)
         self.isolated = mock.start()
         self.addCleanup(mock.stop)
