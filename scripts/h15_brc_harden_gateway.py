@@ -45,8 +45,9 @@ WINDOWS_ORIGINAL_TERMINAL_GATE = (
     "\n  if (isWindowsPersonalTerminalExcluded(tool, deviceId)) {\n"
     "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED' };\n"
     "  }"
-    "\n  if (typeof deviceId === 'string' && deviceId.startsWith('hc4-win-') && "
-    "(hermesRequestedDeviceId !== deviceId || !isPermittedRemoteTool(tool, { ...args, deviceId }))) {\n"
+    "\n  if (((typeof deviceId === 'string' && deviceId.startsWith('hc4-win-')) ||\n"
+    "       (typeof hermesRequestedDeviceId === 'string' && hermesRequestedDeviceId.startsWith('hc4-win-'))) &&\n"
+    "      (hermesRequestedDeviceId !== deviceId || !isPermittedRemoteTool(tool, { ...args, deviceId }))) {\n"
     "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_HOST_PROFILE_DENIED' };\n"
     "  }"
 )

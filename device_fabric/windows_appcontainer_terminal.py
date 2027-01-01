@@ -6,6 +6,7 @@ MCP tool. A session must never receive a relay bearer or inherit host handles.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import ctypes
 from ctypes import wintypes
 import os
@@ -149,6 +150,7 @@ class AppContainerTerminal:
         # HC-4 opts in to separate stderr and a final live authorisation
         # check. The legacy reader and personal broker keep their original ABI.
         self._error = None
+        self._job_lock = threading.Lock()
         self._k = None
         self._process = self._input = self._output = self._job = None
         self.pid = 0
@@ -308,6 +310,7 @@ class AppContainerTerminal:
                 if not actual_sid or not a.EqualSid(appcontainer_sid, actual_sid):
                     raise ValueError()
                 if host_check is not None:
+                    stage = "verify_elevation"
                     elevated = wintypes.DWORD()
                     if (not a.GetTokenInformation(token, 20, ctypes.byref(elevated),
                                                   ctypes.sizeof(elevated), ctypes.byref(returned))
@@ -413,6 +416,12 @@ class AppContainerTerminal:
             raise TerminalDenied("appcontainer_terminal_denied")
         return code.value
 
+    def request_job_stop(self) -> None:
+        """Deadline path. Never wait for broker I/O, callbacks or the ledger."""
+        with self._job_lock:
+            if self._job and self._k:
+                self._k.TerminateJobObject(self._job, 1)
+
     def terminate_confirmed(self) -> bool:
         """Request termination once and observe this job, never a recycled PID."""
         if self._closed or not self._k or not self._job or not self._process:
@@ -436,9 +445,11 @@ class AppContainerTerminal:
         self._closed = True
         if self._k:
             # Closing this dedicated job terminates the shell and descendants.
-            if self._job:
-                self._k.CloseHandle(self._job)
-                self._job = None
+            # Legacy PSEC allocates its own job and has no deadline thread.
+            with getattr(self, "_job_lock", nullcontext()):
+                if self._job:
+                    self._k.CloseHandle(self._job)
+                    self._job = None
             if self._process:
                 self._k.TerminateProcess(self._process, 1)
                 self._k.WaitForSingleObject(self._process, 5000)

@@ -4,22 +4,28 @@ from ctypes import wintypes
 import os
 import subprocess
 import time
-from unittest import skipUnless
+from pathlib import Path
+import re
+import unittest
 from unittest.mock import patch
 import uuid
 
 from device_fabric import windows_host_session as host
 from device_fabric import windows_native_read_pipe as pipe
+from device_fabric.windows_native_service_desktop import ServiceReaderDesktop
+from scripts.h454_native_win32_worker import service_sid_verified
 from tests.test_hc4_windows_host_session import HostFixture
 
 
-@skipUnless(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("GITHUB_REPOSITORY", "").lower() == "mikemoore1337/hermes",
-            "temporary AppContainer requires the repository's hosted Windows runner")
 class WindowsHostAppContainerTests(HostFixture):
+    stage = "initial"
+
     def setUp(self):
+        self.assertIsNotNone(self.parent)
+        self.assertTrue(service_sid_verified())
+        self.assertTrue(host.restricted_service_token())
         super().setUp()
+        self.stage = "profile"
         name = "HermesHC4Fixture" + uuid.uuid4().hex
         env = ctypes.WinDLL("userenv", use_last_error=True)
         env.DeleteAppContainerProfile.argtypes = [ctypes.c_wchar_p]
@@ -41,6 +47,7 @@ class WindowsHostAppContainerTests(HostFixture):
             kernel = ctypes.WinDLL("kernel32")
             kernel.LocalFree.argtypes = [ctypes.c_void_p]
             kernel.LocalFree(sid)
+        self.stage = "acl"
         tool = host._system_directory() / "icacls.exe"
         for folder, args in (
             (self.root, ["/grant", principal + ":(OI)(CI)RX"]),
@@ -50,9 +57,14 @@ class WindowsHostAppContainerTests(HostFixture):
             result = subprocess.run([str(tool), str(folder), *args],
                                     capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0)
-        self.stage = None
+        self.stage = "desktop"
+        desktop = ServiceReaderDesktop(self.sid.value)
+        self.addCleanup(desktop.close)
+        self.desktop = desktop.path
+        self.stage = "prepared"
 
     def start_job(self, shell, command):
+        self.stage = "broker_" + shell
         broker = self.broker([(shell, command)], self.sid.value)
         factory = host.AppContainerTerminal
 
@@ -61,7 +73,7 @@ class WindowsHostAppContainerTests(HostFixture):
             try:
                 return factory(*args, **kwargs)
             except TerminalDenied as error:
-                self.stage = (error.stage, error.winerror)
+                self.stage = f"{error.stage}_{error.winerror}"
                 raise
 
         with patch.object(host, "AppContainerTerminal", observe):
@@ -69,6 +81,7 @@ class WindowsHostAppContainerTests(HostFixture):
                 self.send(broker, host.START, {"shell": shell, "command": command})
             except host.SessionDenied:
                 self.fail(f"AppContainer launch refused at {self.stage!r}")
+        self.stage = "running_" + shell
         return broker
 
     def collect(self, broker):
@@ -86,6 +99,7 @@ class WindowsHostAppContainerTests(HostFixture):
     def test_hc4_real_cmd_streams_cwd_and_exit(self):
         job = self.start_job("cmd", "cd & echo Привет & echo diagnostic 1>&2 & exit /b 7")
         out, err, code = self.collect(job)
+        self.stage = f"cmd_exit_{code}"
         self.assertEqual(code, 7)
         self.assertIn(self.root.name, out)
         self.assertIn("Привет", out)
@@ -99,6 +113,7 @@ class WindowsHostAppContainerTests(HostFixture):
         job = self.start_job("powershell", command)
         self.send(job, host.INPUT, {"input": "Привет из Hermes"})
         out, err, code = self.collect(job)
+        self.stage = f"powershell_exit_{code}"
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), "Привет из Hermes")
         self.assertEqual(err.strip(), "diagnostic")
@@ -117,3 +132,25 @@ class WindowsHostAppContainerTests(HostFixture):
             with self.assertRaises(host.SessionDenied):
                 self.send(broker, host.START, {"shell": "cmd", "command": cmd})
             launcher.assert_not_called()
+
+
+def check_disposable_service(root: Path) -> str:
+    """Executed only by the restricted H371 GitHub SCM fixture, never by SCM code."""
+    if (not service_sid_verified() or root.parent != Path(os.environ["ProgramData"])
+            or not re.fullmatch(r"HermesH371Fixture-[0-9]+-[0-9]+", root.name)
+            or not (root / "receipt" / "synthetic-envelope.bin").is_file()):
+        return "unexpected_fixture"
+    failures = []
+    for name in unittest.defaultTestLoader.getTestCaseNames(WindowsHostAppContainerTests):
+        test = WindowsHostAppContainerTests(name)
+        test.parent = root / "receipt"
+        result = test.run()
+        if not result.wasSuccessful() or result.skipped:
+            # No process output, paths, raw exceptions or access tokens.
+            reason = "unknown"
+            for _, trace in result.errors + result.failures:
+                tail = trace.strip().splitlines()[-1].split(":")[0]
+                if re.fullmatch(r"[a-zA-Z_.]+", tail):
+                    reason = tail
+            failures.append(f"{name}_{test.stage}_{reason}")
+    return " ".join(failures)

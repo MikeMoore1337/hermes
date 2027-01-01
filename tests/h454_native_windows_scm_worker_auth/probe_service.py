@@ -195,6 +195,15 @@ def main() -> int:
             finally:
                 pipe._free_sid(sid)
                 userenv.DeleteAppContainerProfile(pipe.PROFILE)
+        # Reuse the restricted CI service *after* shutting the reader down.
+        # The HC-4 tests provision independent ephemeral package SIDs and roots.
+        stage = "hc4"
+        from tests.hc4_windows_runner import check_disposable_service
+        failure = check_disposable_service(root)
+        if failure:
+            (root / "receipt" / "fixture-stage.txt").write_text(
+                "HC4_FIXTURE=" + failure, encoding="ascii")
+            return 20
         return 0
     except TerminalDenied as error:
         (root / "receipt" / "fixture-stage.txt").write_text(

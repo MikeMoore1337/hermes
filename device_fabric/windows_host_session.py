@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import ctypes
+from ctypes import wintypes
 from dataclasses import dataclass
 import json
 import os
@@ -20,7 +21,7 @@ import time
 from typing import Callable
 
 from device_fabric.native_effect_admission import LocalAdmissionConfig, NativeEffectAdmission
-from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, MAX_WRITE
+from device_fabric.windows_appcontainer_terminal import AppContainerTerminal, MAX_WRITE, _apis
 from device_fabric.windows_personal_project_scan import REPARSE, scan
 from device_fabric.windows_personal_terminal_sessions import MAX_OUTPUT
 
@@ -46,6 +47,34 @@ class WindowsHostPin:
     private_temp: Path
     desktop: str | None
     commands: frozenset[tuple[str, str]]
+
+
+def restricted_service_token() -> bool:
+    """Check the broker independently of configured service identity and ACLs."""
+    if os.name != "nt":
+        return False
+    token = wintypes.HANDLE()
+    kernel = None
+    try:
+        kernel, api = _apis()
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        api.IsTokenRestricted.argtypes = [wintypes.HANDLE]
+        if (not api.OpenProcessToken(kernel.GetCurrentProcess(), 8, ctypes.byref(token))
+                or not api.IsTokenRestricted(token)):
+            return False
+        # Session zero, not elevated, not an AppContainer itself.
+        for kind in (12, 20, 29):
+            value, size = wintypes.DWORD(), wintypes.DWORD()
+            if (not api.GetTokenInformation(token, kind, ctypes.byref(value),
+                                             ctypes.sizeof(value), ctypes.byref(size))
+                    or size.value != ctypes.sizeof(value) or value.value != 0):
+                return False
+        return True
+    except Exception:
+        return False
+    finally:
+        if token and kernel:
+            kernel.CloseHandle(token)
 
 
 def _system_directory() -> Path:
@@ -84,6 +113,7 @@ class WindowsHostSession:
                 or not re.fullmatch(r"hc4-win-[0-9a-f]{32}", config.device_id)
                 or type(channel) is not object or not callable(verified) or not callable(revoked)
                 or type(pin.package_sid) is not int or pin.package_sid <= 0
+                or type(pin.desktop) is not str or not pin.desktop
                 or type(pin.commands) is not frozenset or not 1 <= len(pin.commands) <= 16
                 or pin.root == pin.root.parent):
             raise SessionDenied()
@@ -116,7 +146,8 @@ class WindowsHostSession:
 
     def _inactive(self) -> bool:
         try:
-            if self._revoked() is not False or self._verified() is not True:
+            if (not restricted_service_token() or self._revoked() is not False
+                    or self._verified() is not True):
                 return True
             root = self._pin.root
             info = root.lstat()
@@ -154,10 +185,21 @@ class WindowsHostSession:
                            self._sequence, tool, args], ensure_ascii=True,
                           sort_keys=True, separators=(",", ":")).encode("ascii")
 
+    def _expire(self) -> None:
+        # A caller may still hold _lock inside a blocked OS verification
+        # or SQLite call. Stop the job first, then serialize final cleanup.
+        self._stop.set()
+        terminal = self._terminal
+        try:
+            if terminal is not None:
+                terminal.request_job_stop()
+        finally:
+            self.close()
+
     def _watch(self) -> None:
         while not self._stop.wait(0.1):
             if self._inactive():
-                self.close()
+                self._expire()
                 return
 
     def _start(self, args: dict, expires: int) -> None:
@@ -174,7 +216,7 @@ class WindowsHostSession:
             private_temp=str(self._pin.private_temp), desktop=self._pin.desktop,
             host_check=self._before_resume)
         # Keep a time-only stop separate from the revocation callback.
-        self._timer = threading.Timer(max(0, self._deadline - time.monotonic()), self.close)
+        self._timer = threading.Timer(max(0, self._deadline - time.monotonic()), self._expire)
         self._timer.daemon = True
         self._timer.start()
         threading.Thread(target=self._watch, daemon=True).start()

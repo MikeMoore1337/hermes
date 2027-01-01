@@ -30,6 +30,7 @@ class Job:
         self.command = (application, arguments)
         self.out, self.err, self.input = [], [], []
         self.closed = threading.Event()
+        self.kill_requested = threading.Event()
         self.code = None
         self.confirmed = True
 
@@ -45,6 +46,9 @@ class Job:
     def read_stderr(self):
         return self.err.pop(0) if self.err else b""
 
+    def request_job_stop(self):
+        self.kill_requested.set()
+
     def terminate_confirmed(self):
         return self.confirmed
 
@@ -53,8 +57,11 @@ class Job:
 
 
 class HostFixture(unittest.TestCase):
+    desktop = "synthetic"
+    parent = None
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="hc4-")
+        tmp = tempfile.TemporaryDirectory(prefix="hc4-", dir=self.parent)
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
         self.root, self.scratch, state = base / "test directory", base / "temp", base / "state"
@@ -68,7 +75,7 @@ class HostFixture(unittest.TestCase):
     def broker(self, commands, sid=1):
         info = self.root.lstat()
         pin = host.WindowsHostPin(self.root, info.st_dev, info.st_ino, sid,
-                                  self.scratch, None, frozenset(commands))
+                                  self.scratch, self.desktop, frozenset(commands))
         session = host.WindowsHostSession(pin, self.config, channel=self.channel,
                                           verified=lambda: self.verified,
                                           revoked=lambda: self.revoked)
@@ -83,7 +90,8 @@ class HostFixture(unittest.TestCase):
 class WindowsSessionTests(HostFixture):
     def setUp(self):
         super().setUp()
-        for name, value in (("AppContainerTerminal", Job), ("_system_directory", lambda: self.scratch)):
+        for name, value in (("AppContainerTerminal", Job), ("_system_directory", lambda: self.scratch),
+                            ("restricted_service_token", lambda: True)):
             mock = patch.object(host, name, value)
             mock.start()
             self.addCleanup(mock.stop)
@@ -116,6 +124,12 @@ class WindowsSessionTests(HostFixture):
         with self.assertRaises(host.SessionDenied):
             victim.relay_call(self.channel, host.START, dict(self.ps, grant=injected))
         self.assertIsNone(victim._terminal)
+
+    def test_denies_non_service_broker_even_when_config_reports_verified(self):
+        with patch.object(host, "restricted_service_token", return_value=False):
+            with self.assertRaises(host.SessionDenied):
+                self.send(self.worker, host.START, self.ps)
+        self.assertIsNone(self.worker._terminal)
 
     def test_powershell_utf8_split_pipe_input_and_nonzero_exit(self):
         result = self.send(self.worker, host.START, self.ps)
@@ -213,6 +227,14 @@ class WindowsSessionTests(HostFixture):
         with self.assertRaises(host.SessionDenied):
             self.query(host.READ)
         self.assertTrue(job.closed.is_set())
+
+    def test_deadline_kills_job_while_foreground_dispatch_holds_broker_lock(self):
+        with patch.object(host, "MAX_SECONDS", 0.4):
+            self.send(self.worker, host.START, self.ps)
+            job = self.worker._terminal
+            with self.worker._lock:
+                self.assertTrue(job.kill_requested.wait(2))
+            self.assertTrue(job.closed.wait(2))
 
     def test_expired_session_terminates_without_a_client_poll(self):
         with patch.object(host, "MAX_SECONDS", 0.4):

@@ -151,6 +151,26 @@ for (const tool of ['start_process','interact_with_process']) {
 for (const tool of ['get_file_info','read_file','force_terminate'])
   assert.equal(p.isPermittedRemoteTool(tool,windows),true);
 """
+        # Exercise the actual post-resolution guard with deviceId removed
+        # from the outbound payload, as happens on the BRC transport.
+        code += """
+const {isWindowsPersonalTerminalExcluded,isPermittedRemoteTool}=p;
+function selected(tool,rawArgs,deviceId) {
+  const args={...rawArgs}, hermesRequestedDeviceId=args.deviceId;
+  if (!isPermittedRemoteTool(tool,args)) return false;
+  delete args.deviceId;
+""" + WINDOWS_ORIGINAL_TERMINAL_GATE + """
+  return true;
+}
+const targets=[host.deviceId,'hc4-win-'+'b'.repeat(32),linux.deviceId,windows.deviceId,undefined];
+for(const [tool,payload] of [['start_process',start],['interact_with_process',{pid:2,input:'ok'}],
+                            ['read_process_output',{pid:2}],['force_terminate',{pid:2}]]) {
+  for(const requested of targets) for(const effective of targets) {
+    if(!requested?.startsWith('hc4-win-') && !effective?.startsWith('hc4-win-')) continue;
+    assert.equal(selected(tool,{...payload,deviceId:requested},effective)===true,requested===effective);
+  }
+}
+"""
         result = subprocess.run([node, '-e', code, str(module)], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
 
