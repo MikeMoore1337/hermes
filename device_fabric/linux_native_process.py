@@ -302,7 +302,11 @@ class LinuxNativeOneShotProcess:
             # /proc/self/fd binds cwd to the reviewed original root FD,
             # not a raceable path string or a Docker workspace clone.
             root_fd = self._files._root_fd
-            deadline = time.monotonic() + timeout_seconds
+            # Do not let a valid-at-start request outlive its owner grant.
+            started = time.monotonic()
+            deadline = started + min(timeout_seconds, effect.expires_at - time.time())
+            if deadline <= started:
+                raise NativeProcessDenied("native_process_denied")
             parent_gate, child_gate = socket.socketpair()
             proc = subprocess.Popen(
                 [sys.executable, "-I", "-B", str(launcher),
