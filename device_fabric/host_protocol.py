@@ -8,6 +8,7 @@ import re
 import socket
 import time
 
+from device_fabric.native_brc_enrollment import Paired, Pending
 from device_fabric.native_effect_grants import MAX_ENVELOPE_BYTES
 
 PROFILES = {
@@ -20,6 +21,21 @@ OPERATIONS = {
     "hc2": frozenset({"read_file", "get_file_info", "start_search", "edit_block", "start_process"}),
     "hc4": frozenset({"start_process", "read_process_output", "interact_with_process", "force_terminate"}),
 }
+
+
+def start(target: str, *, post) -> Pending:
+    """The owner binds the ID. A local host never selects its own identity."""
+    from device_fabric.linux_personal_enrollment import _start
+    return _start(target, post=post, names={k: p[1] for k, p in PROFILES.items()})
+
+
+def poll(pending: Pending, *, post, expected_ws_url: str,
+         sleep=time.sleep, monotonic=time.monotonic) -> Paired:
+    from device_fabric.linux_personal_enrollment import _poll
+    return _poll(pending, post=post, expected_ws_url=expected_ws_url, sleep=sleep,
+                 monotonic=monotonic, identities={k: p[0] for k, p in PROFILES.items()},
+                 names={k: p[1] for k, p in PROFILES.items()},
+                 platforms={k: p[2] for k, p in PROFILES.items()})
 
 
 def tools(target: str) -> list[dict]:

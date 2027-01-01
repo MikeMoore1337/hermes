@@ -125,6 +125,20 @@ class BridgeTests(unittest.TestCase):
 
 
 class PinnedSourceTests(unittest.TestCase):
+    def test_both_host_identities_require_paired_and_revocable_routes(self):
+        from scripts.h15_brc_diagnostics_gateway import patch_host_profiles, AuditError
+        from scripts.h454_native_pair_relay_patch import BLOCK
+        from scripts.h454_native_brc_status_patch import ROUTE
+        patched = patch_host_profiles(BLOCK + ROUTE)
+        for label in ("HC-2 Hermes VPS host", "HC-4 Windows host", "hc2-lin-", "hc4-win-"):
+            self.assertEqual(patched.count(label), 2)
+        self.assertIn("row.device_id ?? ''", patched)
+        self.assertIn("typeof device_id === 'string' && /^(?:hc2-|hc4-)/", patched)
+        for bad in (patched, BLOCK, ROUTE, BLOCK + ROUTE + ROUTE,
+                    BLOCK.replace("!!nativeProfile", "false") + ROUTE):
+            with self.assertRaises(AuditError):
+                patch_host_profiles(bad)
+
     def test_patch_refuses_foreign_sha_and_drift_before_writing(self):
         from scripts import h15_brc_diagnostics_gateway as gateway
         with tempfile.TemporaryDirectory() as tmp:

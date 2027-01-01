@@ -17,18 +17,12 @@ import sqlite3
 import sys
 import time
 
-from device_fabric.native_brc_enrollment import NAME as READ_NAMES, IDENTITY as READ_IDS, OLD_WINDOWS
-from device_fabric.host_protocol import PROFILES
+from device_fabric.native_brc_enrollment import NAME, IDENTITY, OLD_WINDOWS
 from scripts.h15_brc_owner_private_pair import (
     CODE, DB, OWNER, PairDenied, host_db_preflight, prompt_tty,
 )
 
-# Local copies. Never extend the read-only agent's accepted device registry.
-NAME = {**READ_NAMES, **{key: profile[1] for key, profile in PROFILES.items()}}
-IDENTITY = {**READ_IDS, **{key: profile[0] for key, profile in PROFILES.items()}}
 PREFIX = {
-    "hc2": "hc2-lin-",
-    "hc4": "hc4-win-",
     "windows": "h454-win-native-",
     "hermes-vps": "h454-linux-hermes-",
     "yfc-vps": "h454-linux-yfc-",

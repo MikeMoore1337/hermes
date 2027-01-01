@@ -32,7 +32,10 @@ class HostEnrollmentTests(unittest.TestCase):
         for target, prefix in [("hc2", "hc2-lin-"), ("hc4", "hc4-win-")]:
             device = prefix + "7" * 32
             issued = {**pairing.grant("windows"), "device_id": device}
-            pending = enrollment.start(target, post=lambda *_: (200, pairing.enc(pairing.pending())))
+            post = lambda *_: (200, pairing.enc(pairing.pending()))
+            with self.assertRaises(enrollment.EnrollmentDenied):
+                enrollment.start(target, post=post)
+            pending = protocol.start(target, post=post)
 
             def poll(path, body):
                 self.assertEqual(path, "/device/poll")
@@ -40,11 +43,11 @@ class HostEnrollmentTests(unittest.TestCase):
                     "platform": protocol.PROFILES[target][2], "device_code": pending.device_code})
                 return 200, pairing.enc(issued)
 
-            paired = enrollment.poll(pending, post=poll, expected_ws_url=issued["ws_url"])
+            paired = protocol.poll(pending, post=poll, expected_ws_url=issued["ws_url"])
             self.assertEqual(paired.device_id, device)
             for wrong in ("windows", "hermes-vps"):
                 with self.assertRaises(enrollment.EnrollmentDenied):
-                    enrollment.poll(pending, post=lambda *_: (200, pairing.enc(pairing.grant(wrong))),
+                    protocol.poll(pending, post=lambda *_: (200, pairing.enc(pairing.grant(wrong))),
                                     expected_ws_url=issued["ws_url"])
 
     def test_hosts_cannot_opt_in_to_personal_settings_or_unbound_clients(self):
@@ -128,6 +131,9 @@ class LinuxWireTests(unittest.TestCase):
                 self.link.owner.channel.close()
             task.result(timeout=3)
         self.assertFalse(approved)
+        actual = self.marker.parent.stat()
+        expected = hashlib.sha256(f"hc2:{actual.st_dev}:{actual.st_ino}".encode("ascii")).hexdigest()
+        self.assertEqual({reply["root_binding_sha256"] for reply in replies}, {expected})
         self.assertEqual(base64.b64decode(replies[1]["result"]["data"]), b"before")
         self.assertEqual((replies[2]["exit_code"], replies[3]["status"], replies[5]["exit_code"]),
                          (7, "replaced", 0))
@@ -212,6 +218,9 @@ class WindowsWireTests(windows.HostFixture):
         with patch.object(protocol.OwnerPipe, "request", side_effect=sign) as take:
             ws = self.serve([self.start])
             self.assertEqual(result(ws.sent[1])["status"], "accepted")
+            actual = self.root.stat()
+            digest = hashlib.sha256(f"hc4:{actual.st_dev}:{actual.st_ino}".encode("ascii")).hexdigest()
+            self.assertEqual(result(ws.sent[1])["root_binding_sha256"], digest)
             self.assertTrue(self.jobs[-1].closed.is_set())
             with self.assertRaises(transport.PersonalTransportDenied):
                 self.serve([call("start_process", self.start["args"]),

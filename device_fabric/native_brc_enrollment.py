@@ -97,15 +97,11 @@ def _json(raw: bytes) -> dict[str, Any]:
 def start(target: str, *, post: Callable[[str, bytes], tuple[int, bytes]]) -> Pending:
     """Start one relay-generated code (no device ID or token chosen by agent)."""
     try:
-        name = NAME.get(target)
-        if target in ('hc2', 'hc4'):
-            from device_fabric.host_protocol import PROFILES
-            name = PROFILES[target][1]
-        if not name or not callable(post):
+        if target not in NAME or not callable(post):
             raise EnrollmentDenied("native_enrollment_denied")
         status, body = post(
             "/device/start",
-            json.dumps({"client_name": name}, separators=(",", ":")).encode(),
+            json.dumps({"client_name": NAME[target]}, separators=(",", ":")).encode(),
         )
         result = _json(body)
         if (status != 200 or set(result) != {
@@ -159,15 +155,7 @@ def poll(
     the actual native service identity before allowing WSS connections.
     """
     try:
-        if type(pending) is not Pending:
-            raise ValueError()
-        if pending.target in ('hc2', 'hc4'):
-            from device_fabric.host_protocol import PROFILES
-            pattern, name, platform, _, _ = PROFILES[pending.target]
-        else:
-            name, platform = NAME[pending.target], PLATFORM[pending.target]
-            pattern = IDENTITY[pending.target]
-        if (type(pending.device_code) is not str or type(pending.user_code) is not str
+        if (type(pending) is not Pending or pending.target not in NAME
             or DEVICE_CODE.fullmatch(pending.device_code) is None
             or USER_CODE.fullmatch(pending.user_code) is None
             or not 1 <= pending.interval <= MAX_INTERVAL
@@ -183,8 +171,8 @@ def poll(
                 break
             request = json.dumps({
                 "device_code": pending.device_code,
-                "name": name,
-                "platform": platform,
+                "name": NAME[pending.target],
+                "platform": PLATFORM[pending.target],
                 # CRITICAL: omit device_id; only the trusted owner operator
                 # binds the new ID in device_codes before issuing bearer.
             }, separators=(",", ":")).encode("ascii")
@@ -203,7 +191,7 @@ def poll(
             if (status != 200 or set(data) != {
                 "device_token", "device_id", "token_type", "ws_url",
             } or type(data["device_id"]) is not str
-                or pattern.fullmatch(data["device_id"]) is None
+                or IDENTITY[pending.target].fullmatch(data["device_id"]) is None
                 or data["device_id"] == OLD_WINDOWS
                 or type(data["device_token"]) is not str
                 or TOKEN.fullmatch(data["device_token"]) is None

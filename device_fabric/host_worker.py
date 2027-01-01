@@ -80,15 +80,17 @@ class _Live:
         return envelope
 
 
-def _serve(target: str, live: _Live, connect: Callable, dispatch: Callable) -> str:
+def _serve(target: str, live: _Live, connect: Callable, dispatch: Callable, pin) -> str:
     link = live.link
     replay = PersonalReplay(link.admission.state_directory)
+    # The operator compares this with the separately observed host directory.
+    root_binding = hashlib.sha256(f"{target}:{pin.device}:{pin.inode}".encode("ascii")).hexdigest()
 
     def invoke(tool, args):
         # The relay already consumed deviceId. Reject attempts to inject it.
         if "deviceId" in args:
             raise ValueError()
-        result = dispatch(tool, args)
+        result = {**dispatch(tool, args), "root_binding_sha256": root_binding}
         return {"content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}]}
 
     return run_session(device_id=link.admission.device_id, bearer=link.bearer, tools=tools(target),
@@ -152,7 +154,7 @@ def run_linux(link: HostLink, *, connect: Callable, pin, policy, gid: int) -> st
                                         "args": {"project": "hermes", **params}}).encode("ascii"))
 
     try:
-        return _serve("hc2", live, connect, dispatch)
+        return _serve("hc2", live, connect, dispatch, pin)
     finally:
         profile.close()
 
@@ -206,7 +208,7 @@ def run_windows(link: HostLink, *, connect: Callable, pin, acl_pins: tuple[bytes
         return result
 
     try:
-        return _serve("hc4", live, connect, dispatch)
+        return _serve("hc4", live, connect, dispatch, pin)
     finally:
         if session is not None:
             session.close()

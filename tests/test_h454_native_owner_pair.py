@@ -48,7 +48,7 @@ class NewOwnerNativePairing(unittest.TestCase):
     def _create(self, target):
         self.db.execute("DELETE FROM device_codes")
         self.db.execute("INSERT INTO device_codes VALUES (?,?,?,?,?,?,?,?,?)", (
-            "synthetic-code-secret", CODE, operator.NAME[target], None, 0, 0,
+            "synthetic-code-secret", CODE, NAME[target], None, 0, 0,
             None, NOW + 180_000, NOW))
 
     def _snapshot(self):
@@ -60,7 +60,7 @@ class NewOwnerNativePairing(unittest.TestCase):
         }
 
     def test_new_win_and_both_linux_are_approved_without_any_existing_device_change(self):
-        for target in ("windows", "hermes-vps", "yfc-vps", "hc2", "hc4"):
+        for target in ("windows", "hermes-vps", "yfc-vps"):
             with self.subTest(target=target):
                 self._create(target)
                 before = self._snapshot()
@@ -80,6 +80,26 @@ class NewOwnerNativePairing(unittest.TestCase):
                     operator.approve(
                         self.db,target=target,user_code=CODE,
                         original=row,new_hex=NEW_HEX,now_ms=NOW+1)
+
+    def test_host_bindings_cannot_replace_or_reuse_personal_or_read_credentials(self):
+        from scripts import hc_host_owner_pair as host
+        for target in ("hc2", "hc4"):
+            self._create("windows")
+            with self.assertRaises(host.PairDenied):
+                host.pending(self.db, target, CODE, NOW)
+            self.db.execute("UPDATE device_codes SET client_name=?", (host.NAME[target],))
+            before = self._snapshot()
+            row = host.pending(self.db, target, CODE, NOW)
+            with self.assertRaises(host.PairDenied):
+                host.approve(self.db, target="hc4" if target == "hc2" else "hc2",
+                             user_code=CODE, original=row, new_hex=NEW_HEX, now_ms=NOW)
+            did = host.approve(self.db, target=target, user_code=CODE, original=row,
+                               new_hex=NEW_HEX, now_ms=NOW)
+            self.assertEqual(did, host.PREFIX[target] + NEW_HEX)
+            self.assertEqual(self._snapshot(), before)
+            with self.assertRaises(host.PairDenied):
+                host.approve(self.db, target=target, user_code=CODE, original=row,
+                             new_hex=NEW_HEX, now_ms=NOW)
 
     def test_old_native_or_occupied_new_identity_cannot_be_reused(self):
         row=operator.pending(self.db,self.target,CODE,NOW+1)
