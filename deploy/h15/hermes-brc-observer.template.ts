@@ -31,8 +31,17 @@ const NATIVE_READ_ONLY = [
   { name: 'H454 YFC VPS native read-only', platform: 'linux', id: /^h454-linux-yfc-[0-9a-f]{32}$/ },
   { name: 'H454 Windows SCM read-only', platform: 'win32', id: /^h454-win-scm-[0-9a-f]{32}$/ },
 ] as const;
-const MAX_DEVICES = SANDBOXES.length + NATIVE.length + PERSONAL.length;
+// Host grants share the registry, not the public read/sandbox/Personal schema.
+const HOST_PROFILES = [
+  { name: 'HC-2 Hermes VPS host', platform: 'linux', id: /^hc2-lin-[0-9a-f]{32}$/ },
+  { name: 'HC-4 Windows host', platform: 'win32', id: /^hc4-win-[0-9a-f]{32}$/ },
+] as const;
+const MAX_DEVICES = SANDBOXES.length + NATIVE.length + PERSONAL.length + HOST_PROFILES.length;
 const DEVICE_ID = /^[A-Za-z0-9_-]{8,128}$/;
+
+function reservedHost(id: string, name: string) {
+  return /^hc[24]-/.test(id) || /^HC-[24] /.test(name);
+}
 
 // The wire format caps an old or unknown signal at a day. Never turn
 // a missing/invalid live heartbeat into a fresh connection.
@@ -106,6 +115,7 @@ export function sanitizedLiveObservation(
   if (live.size !== connections.length) throw Error('duplicate_live_device');
   const names = new Set<string>();
   const ids = new Set<string>();
+  const hostIds = new Set<string>();
   const byName = new Map<string, typeof rows[number]>();
   const personalDevices:NonNullable<ReturnType<typeof personalDeviceObservation>>[] = [];
   const nativeDevices: {name:string,status:string,last_seen_age_seconds:number,configured_access:'read_only'}[] = [];
@@ -113,6 +123,18 @@ export function sanitizedLiveObservation(
     if (!DEVICE_ID.test(row.device_id) || names.has(row.name) || ids.has(row.device_id) ||
         row.user_id !== userId || (row.paused !== 0 && row.paused !== 1)) {
       throw Error('invalid_device_identity');
+    }
+    names.add(row.name); ids.add(row.device_id);
+    if (reservedHost(row.device_id, row.name)) {
+      const host = HOST_PROFILES.find(p => p.name === row.name && p.platform === row.platform &&
+        p.id.test(row.device_id));
+      if (!host) throw Error('invalid_host_identity');
+      const connected = live.get(row.device_id);
+      if (connected && (connected.name !== host.name || connected.platform !== host.platform))
+        throw Error('forged_host_hello');
+      signal(connected ? connected.lastSeen : row.last_seen ?? 0, now, row.paused === 1, !!connected);
+      hostIds.add(row.device_id);
+      continue;
     }
     if (personalProfile(row.device_id)) {
       const observed=personalDeviceObservation(row.device_id,hub,store,userId,now);
@@ -134,8 +156,10 @@ export function sanitizedLiveObservation(
         throw Error('unapproved_device');
       }
     }
-    names.add(row.name); ids.add(row.device_id); byName.set(row.name, row);
+    byName.set(row.name, row);
   }
+  if (connections.some(d => reservedHost(d.deviceId, d.name) && !hostIds.has(d.deviceId)))
+    throw Error('forged_host_hello');
   const legacy=SANDBOXES.every(name=>byName.has(name));
   if (!legacy && !personalDevices.length) throw Error('missing_sandbox');
 
