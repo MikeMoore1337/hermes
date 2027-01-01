@@ -16,7 +16,7 @@ from device_fabric import windows_personal_commander_config as config
 from device_fabric import windows_personal_commander_worker as worker
 from device_fabric.personal_session_settings import PersonalSessionSettings
 from device_fabric.windows_personal_appcontainer_pipe import PersonalAppContainerPipe
-from device_fabric.windows_personal_project_scan import scan
+from device_fabric.windows_personal_project_scan import ProjectScanDenied, scan
 from device_fabric.windows_personal_project_import import PublicProjectImport
 from device_fabric.windows_personal_vps_registration import from_owner_state as load_vps_registration
 from device_fabric.windows_personal_project_hot_registration import WindowsProjectRegistration, commit_config
@@ -29,6 +29,31 @@ SEARCH_HANDLERS_SHA256 = "e958c93c4437ef348c8ec838355e20864a003948e196cec53170f9
 
 class YfcRunnerDenied(ValueError):
     """Constant refusal without local paths, credentials or process output."""
+
+
+def _isolation_failure(roots: tuple[str, ...], projects: bool, process) -> str | None:
+    """No process is expected during the initial, pre-dispatcher check."""
+    try:
+        for root in roots:
+            path = Path(root)
+            if projects:
+                scan(path, excluded=(path / '.artifacts',))
+            else:
+                scan(path)
+    except ProjectScanDenied as failure:
+        # A malformed diagnostic must never turn a denial into success.
+        return failure.stage if type(failure.stage) is str else "scan_invalid"
+    except Exception:
+        return "scan_invalid"
+    if process is not None:
+        try:
+            if process._closed or process._environment is None or process._job is None:
+                return "dispatcher_confinement"
+            if process.poll() is not None:
+                return "dispatcher_exited"
+        except Exception:
+            return "dispatcher_state"
+    return None
 
 
 def _quote(path: Path) -> str:
@@ -119,18 +144,11 @@ def run(raw_config: bytes, *, ca: bytes, expected_manifest: bytes,
             current["dispatcher"] = process
             return process
         def isolation_verified() -> bool:
-            try:
-                for root in roots:
-                    path = Path(root)
-                    if candidate.profile == 'owner-projects':
-                        scan(path, excluded=(path / '.artifacts',))
-                    else:
-                        scan(path)
-                process = current["dispatcher"]
-                return process is None or (not process._closed and process._environment is not None
-                                            and process._job is not None and process.poll() is None)
-            except Exception:
-                return False
+            failure = _isolation_failure(roots, candidate.profile == 'owner-projects', current["dispatcher"])
+            if failure is None:
+                return True
+            checkpoint(failure)
+            return False
         checkpoint("brokers")
         broker = PersonalTerminalSessions(1, roots[0],
             factory=lambda _sid, _root, command: terminal(command, guarded=True))

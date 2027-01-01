@@ -44,10 +44,28 @@ class ProjectScanTests(unittest.TestCase):
         with self.assertRaises(ProjectScanDenied) as error:
             scan(self.root)
         self.assertEqual(str(error.exception), "personal_project_scan_denied")
+        self.assertEqual(error.exception.stage, "scan_link_count")
 
     def test_entry_budget_is_fail_closed(self):
-        with self.assertRaises(ProjectScanDenied):
+        with self.assertRaises(ProjectScanDenied) as error:
             scan(self.root, limit=1)
+        self.assertEqual(error.exception.stage, "scan_entry_limit")
+
+    def test_deadline_includes_final_stat_even_for_empty_directory(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        with patch("time.monotonic", side_effect=[0, 0, 45]), self.assertRaises(ProjectScanDenied) as error:
+            scan(empty)
+        self.assertEqual(error.exception.stage, "scan_deadline")
+
+    def test_filesystem_refusals_keep_one_public_error_and_no_filename(self):
+        for exc, category in ((FileNotFoundError, "scan_missing"), (PermissionError, "scan_permissions"),
+                              (OSError, "scan_io"), (RuntimeError, "scan_invalid")):
+            with self.subTest(category=category), patch("os.scandir", side_effect=exc("private-name")), \
+                    self.assertRaises(ProjectScanDenied) as error:
+                scan(self.root)
+            self.assertEqual(str(error.exception), "personal_project_scan_denied")
+            self.assertEqual(error.exception.stage, category)
 
     def test_only_the_exact_denied_artifacts_directory_may_be_skipped(self):
         artifacts = self.root / '.artifacts'

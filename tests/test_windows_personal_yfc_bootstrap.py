@@ -113,6 +113,41 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.failure.read_bytes(), b"untouched")
         self.assertEqual(other.read_bytes(), b"untouched")
 
+    def test_exit_21_writes_a_separate_bounded_stage_and_keeps_history(self):
+        isolated = self.private / "worker-last-isolation.json"
+        self.failure.write_bytes(b"earlier failure")
+        self.retry.write_bytes(b"earlier retry")
+        for stage in (*sorted(bootstrap.ISOLATION_STAGES), "session", "private-name", None):
+            def fake_entry(*args, init_globals, **kwargs):
+                init_globals["_h454_checkpoint"](stage)
+                raise SystemExit(21)
+            with self.subTest(stage=stage), patch.object(bootstrap.runpy, "run_path", side_effect=fake_entry):
+                self.assertEqual(self.call(self.digests), 21)
+                data = isolated.read_bytes()
+                self.assertLess(len(data), 256)
+                event = json.loads(data)
+                self.assertIn("at", event)
+                event.pop("at")
+                self.assertEqual(event, {"schema": "h454-personal-event-v1", "exit_code": 21, "retry": 0,
+                                         "stage": stage if stage in bootstrap.ISOLATION_STAGES else "unknown"})
+                self.assertNotIn(b"private-name", data)
+        self.assertEqual(self.failure.read_bytes(), b"earlier failure")
+        self.assertEqual(self.retry.read_bytes(), b"earlier retry")
+
+    def test_failed_or_unsafe_isolation_receipt_never_changes_exit_21(self):
+        isolated = self.private / "worker-last-isolation.json"
+        with patch.object(bootstrap.runpy, "run_path", side_effect=SystemExit(21)):
+            with patch.object(bootstrap.os, "replace", side_effect=OSError("private")):
+                self.assertEqual(self.call(self.digests), 21)
+            self.assertFalse(isolated.exists())
+            self.assertEqual(list(self.private.glob(".worker-event-*")), [])
+            other = self.base / "protected"
+            other.write_bytes(b"preserved")
+            os.link(other, isolated)
+            self.assertEqual(self.call(self.digests), 21)
+            self.assertTrue(os.path.samefile(other, isolated))
+            self.assertEqual(other.read_bytes(), b"preserved")
+
     def test_reparse_directory_cannot_receive_diagnostics(self):
         moved = self.base / "moved"
         self.private.rename(moved)
