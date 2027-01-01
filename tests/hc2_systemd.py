@@ -12,14 +12,14 @@ from device_fabric import host_worker
 from tests import test_host_worker as fixtures
 
 
-IDENTITY = 45291
+IDENTITY = os.geteuid()
 GROUP = Path("/sys/fs/cgroup/system.slice/hermes-hc2.service")
 
 
 def boundaries():
     """Measure the test unit's actual restrictions in addition to _linux_unit."""
     try:
-        if (os.geteuid() != IDENTITY or os.getegid() != IDENTITY
+        if (not 61184 <= IDENTITY <= 65519 or os.geteuid() != IDENTITY or os.getegid() != IDENTITY
                 or not os.statvfs(__file__).f_flag & os.ST_RDONLY
                 or os.access("/run/docker.sock", os.W_OK)
                 or os.access("/run/systemd/private", os.W_OK)):

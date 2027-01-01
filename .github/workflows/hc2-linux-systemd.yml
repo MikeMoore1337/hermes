@@ -34,13 +34,14 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(cat /proc/1/comm)" = systemd
           test "$(systemctl show -p LoadState --value hermes-hc2.service)" = not-found
-          if getent passwd 45291 || getent group 45291 || pgrep -u 45291 || pgrep -G 45291; then
+          if getent passwd hc2fixture || getent group hc2fixture; then
             echo 'Fixture identity already in use' >&2
             exit 1
           fi
           entry='import sys,runpy; sys.path.insert(0,"/opt/hc2-source"); runpy.run_module("tests.hc2_systemd",run_name="__main__")'
+          trap 'sudo -n journalctl --no-pager -u hermes-hc2.service -p err -n 8 -o cat' ERR
           sudo -n systemd-run --unit=hermes-hc2.service --wait --collect --pipe \
-            -p User=45291 -p Group=45291 -p UMask=0077 -p RuntimeMaxSec=90s \
+            -p DynamicUser=yes -p User=hc2fixture -p UMask=0077 -p RuntimeMaxSec=90s \
             -p NoNewPrivileges=yes -p 'CapabilityBoundingSet=' -p PrivateDevices=yes \
             -p PrivateNetwork=yes -p RestrictAddressFamilies=AF_UNIX -p RestrictNamespaces=yes \
             -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=tmpfs \
