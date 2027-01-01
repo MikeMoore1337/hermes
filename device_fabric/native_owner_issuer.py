@@ -221,7 +221,8 @@ class NativeOwnerGrantIssuer:
         if type(revoked) is not bool or revoked:
             raise OwnerIssuerDenied("native_owner_issuer_denied")
 
-    def issue(self, ticket: bytes, payload: bytes) -> bytes:
+    def issue(self, ticket: bytes, payload: bytes, *,
+              expected_scope: tuple[str, str, str, str] | None = None) -> bytes:
         """Verify, atomically consume and return a ONE-use signed envelope.
 
         On ambiguous SQLite outcome, signature error, revoked device or
@@ -233,6 +234,14 @@ class NativeOwnerGrantIssuer:
             ticket, authority_key=self._config.authority_verifier_key,
             expected_owner=self._config.owner_id, now=now)
         effect = decision.effect
+        # A table lookup is not authority for the action/path. Check the
+        # authenticated decision before consuming it or returning an envelope.
+        if expected_scope is not None and (
+            type(expected_scope) is not tuple or len(expected_scope) != 4
+            or any(type(value) is not str for value in expected_scope)
+            or expected_scope != (effect.device_id, effect.project, effect.action, effect.relative)
+        ):
+            raise OwnerIssuerDenied("native_owner_issuer_denied")
         if (effect.device_id != self._config.device_id
             or effect.project not in self._config.projects
             or type(payload) is not bytes or len(payload) > MAX_PAYLOAD_BYTES

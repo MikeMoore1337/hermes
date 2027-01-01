@@ -105,33 +105,51 @@ def _receive(sock, until: float, maximum: int) -> bytes:
     return read(size)
 
 
-def serve_decision(sock, *, device: str, lookup_ticket, issuer) -> None:
-    """One exchange in the separate protected owner broker, never the agent.
-
-    lookup_ticket may return only an independently approved owner ticket.
-    No approval or automatic signing based on a network call is implemented here.
-    """
+def _decision_request(raw: bytes, device: str) -> tuple[str, str, bytes]:
     from device_fabric.native_brc_enrollment import _unique
+    request = json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
+    if (type(request) is not dict
+            or set(request) != {"schema", "device", "project", "action", "relative", "payload"}
+            or request["schema"] != "hermes-host-decision-v1" or request["device"] != device
+            or request["project"] != "hermes" or type(request["payload"]) is not str):
+        raise ValueError()
+    action, relative = request["action"], request["relative"]
+    if not ((action == "process_run" and relative == "" and
+             any(p[0].fullmatch(device) for p in PROFILES.values()))
+            or (action == "file_edit" and relative == "hc2-probe.txt"
+                and PROFILES["hc2"][0].fullmatch(device))):
+        raise ValueError()
+    payload = base64.b64decode(request["payload"], validate=True)
+    if not payload or base64.b64encode(payload).decode("ascii") != request["payload"]:
+        raise ValueError()
+    return action, relative, payload
+
+
+def _issue_decision(sock, *, device: str, lookup_ticket, issuer) -> None:
+    """Only after validating the local endpoint or the remote device identity."""
     from device_fabric.native_owner_issuer import NativeOwnerGrantIssuer
+    if type(issuer) is not NativeOwnerGrantIssuer:
+        raise ValueError()
+    raw = _receive(sock, time.monotonic() + 60, 65536)
+    action, relative, payload = _decision_request(raw, device)
+    ticket = lookup_ticket(device, action, relative, payload)
+    grant = issuer.issue(ticket, payload, expected_scope=(device, "hermes", action, relative))
+    sock.settimeout(1)
+    sock.sendall(len(grant).to_bytes(4, "big") + grant)
+
+
+def serve_decision(sock, *, device: str, lookup_ticket, issuer) -> None:
+    """HC-2 only. The local broker matches independently approved tickets.
+
+    Remote HC-4 decisions must use the authenticated bridge instead.
+    """
     try:
-        raw = _receive(sock, time.monotonic() + 60, 65536)
-        request = json.loads(raw.decode("ascii"), object_pairs_hook=_unique)
-        if (type(issuer) is not NativeOwnerGrantIssuer or type(request) is not dict
-                or set(request) != {"schema", "device", "project", "action", "relative", "payload"}
-                or request["schema"] != "hermes-host-decision-v1" or request["device"] != device
-                or request["project"] != "hermes"):
+        if (type(sock) is not socket.socket or sock.family != getattr(socket, "AF_UNIX", None)
+                or sock.type != socket.SOCK_STREAM or sock.get_inheritable()
+                or not PROFILES["hc2"][0].fullmatch(device)):
             raise ValueError()
-        action, relative = request["action"], request["relative"]
-        if not ((action == "process_run" and relative == "" and
-                 any(p[0].fullmatch(device) for p in PROFILES.values()))
-                or (action == "file_edit" and relative == "hc2-probe.txt"
-                    and PROFILES["hc2"][0].fullmatch(device))):
-            raise ValueError()
-        payload = base64.b64decode(request["payload"], validate=True)
-        ticket = lookup_ticket(device, action, relative, payload)
-        grant = issuer.issue(ticket, payload)
-        sock.settimeout(1)
-        sock.sendall(len(grant).to_bytes(4, "big") + grant)
+        _issue_decision(sock, device=device, lookup_ticket=lookup_ticket, issuer=issuer)
     except Exception:
-        sock.close()
+        if isinstance(sock, socket.socket):
+            sock.close()
         raise ValueError("host_approval_denied") from None

@@ -14,6 +14,12 @@ on:
       - device_fabric/windows_native_read_pipe.py
       - device_fabric/windows_native_service_desktop.py
       - device_fabric/windows_appcontainer_terminal.py
+      - device_fabric/host_decision_bridge.py
+      - device_fabric/host_protocol.py
+      - device_fabric/host_worker.py
+      - device_fabric/windows_host_session.py
+      - tests/hc4_windows_runner.py
+      - tests/test_host_decision_bridge.py
       - scripts/h15_native_windows_outbound.py
       - device_fabric/windows_native_reenrollment.py
       - .github/workflows/h454-native-windows-service.yml
@@ -39,6 +45,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'H454_WIN32_SERVICE_SOURCE_DENIED' }
           python -B -m unittest -v tests.test_h371_native_windows_provision
           if ($LASTEXITCODE -ne 0) { throw 'H371_WIN32_PROVISION_CLIENT_DENIED' }
+          python -B -m unittest -v tests.test_host_decision_bridge.LinkTests
+          if ($LASTEXITCODE -ne 0) { throw 'HC4_WIN32_DECISION_LINK_DENIED' }
       - name: Set up free .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:

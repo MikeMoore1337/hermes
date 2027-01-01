@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/hc2-linux-systemd.yml
       - device_fabric/host_worker.py
+      - device_fabric/host_protocol.py
+      - device_fabric/native_owner_issuer.py
       - device_fabric/linux_host_profile.py
       - device_fabric/linux_native_process.py
       - device_fabric/linux_native_child.py
