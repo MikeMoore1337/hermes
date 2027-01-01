@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1440 720" role="img" aria-labelledby="title description">
+  <title id="title">Hermes</title>
+  <desc id="description">Узел H связывает направления мониторинга и управления. Схема условная, без статусов служб.</desc>
+  <defs>
+<linearGradient id="base" x2="1" y2="1"><stop offset="0" stop-color="#060E22"/><stop offset="0.5" stop-color="#0E1B35"/><stop offset="1" stop-color="#0A1029"/></linearGradient>
+<radialGradient id="cyan"><stop offset="0" stop-color="#007D94" stop-opacity="0.65"/><stop offset="1" stop-color="#007D94" stop-opacity="0"/></radialGradient>
+<radialGradient id="iris"><stop offset="0" stop-color="#6048EC" stop-opacity="0.5"/><stop offset="1" stop-color="#6048EC" stop-opacity="0"/></radialGradient>
+<linearGradient id="path" x2="1" y2="1"><stop offset="0" stop-color="#46EBDB"/><stop offset="0.5" stop-color="#5B9CF5"/><stop offset="1" stop-color="#BFA7FF"/></linearGradient>
+<linearGradient id="rim" x2="1" y2="1"><stop offset="0" stop-color="#4EFCE3"/><stop offset="0.5" stop-color="#CAF8FF"/><stop offset="1" stop-color="#948BFF"/></linearGradient>
+<linearGradient id="cell" x2="1" y2="1"><stop offset="0" stop-color="#124760"/><stop offset="0.5" stop-color="#102140"/><stop offset="1" stop-color="#291F51"/></linearGradient>
+<linearGradient id="dark" x2="1" y2="1"><stop offset="0" stop-color="#0C253B"/><stop offset="1" stop-color="#131432"/></linearGradient>
+<pattern id="dots" width="30" height="30" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.5" fill="#A2D8F4" opacity=".17"/></pattern>
+  </defs>
+  <g font-family="Arial, Helvetica, Liberation Sans, sans-serif" transform="translate(0 116)">
+<rect x="0" y="-116" width="1440" height="720" rx="0" fill="url(#base)" opacity="1"/>
+<ellipse cx="934" cy="70" rx="480" ry="415" fill="url(#cyan)"/>
+<ellipse cx="1290" cy="430" rx="480" ry="421" fill="url(#iris)"/>
+<rect x="0" y="-116" width="1440" height="720" rx="0" fill="url(#dots)" opacity="1"/>
+<path d="M1087 50L1260.21 150L1260.21 350L1087 450L913.79 350L913.79 150Z" fill="none" stroke="#9cdcff" stroke-width="1.4" opacity="0.21"/>
+<path d="M1087 15L1290.52 132.5L1290.52 367.5L1087 485L883.48 367.5L883.48 132.5Z" fill="none" stroke="#9cdcff" stroke-width="1.4" opacity="0.21"/>
+<path d="M1087 -28L1327.76 111L1327.76 389L1087 528L846.24 389L846.24 111Z" fill="none" stroke="#9cdcff" stroke-width="1.4" opacity="0.21"/>
+<path d="M1087 -89L1380.58 80.5L1380.58 419.5L1087 589L793.42 419.5L793.42 80.5Z" fill="none" stroke="#9cdcff" stroke-width="1.4" opacity="0.21"/>
+<path d="M1213.44 177L1265.4 147h260" fill="none" stroke="#7EEDEF" stroke-width="2.4" opacity="0.78"/><circle cx="1265.4" cy="147" r="13" fill="#15243E" stroke="#6AF6E3" stroke-width="3" opacity="1"/><circle cx="1265.4" cy="147" r="5" fill="#DEFBFF" stroke="none" stroke-width="1" opacity="1"/>
+<path d="M1213.44 323L1265.4 353h260" fill="none" stroke="#ADA6FF" stroke-width="2.4" opacity="0.78"/><circle cx="1265.4" cy="353" r="13" fill="#15243E" stroke="#C3A6FF" stroke-width="3" opacity="1"/><circle cx="1265.4" cy="353" r="5" fill="#DEFBFF" stroke="none" stroke-width="1" opacity="1"/>
+<path d="M1087 396L1087 456h260" fill="none" stroke="#7EEDEF" stroke-width="2.4" opacity="0.78"/><circle cx="1087" cy="456" r="13" fill="#15243E" stroke="#6AF6E3" stroke-width="3" opacity="1"/><circle cx="1087" cy="456" r="5" fill="#DEFBFF" stroke="none" stroke-width="1" opacity="1"/>
+<path d="M960.56 323L908.6 353h-230" fill="none" stroke="#ADA6FF" stroke-width="2.4" opacity="0.78"/><circle cx="908.6" cy="353" r="13" fill="#15243E" stroke="#C3A6FF" stroke-width="3" opacity="1"/><circle cx="908.6" cy="353" r="5" fill="#DEFBFF" stroke="none" stroke-width="1" opacity="1"/>
+<path d="M960.56 177L908.6 147h-230" fill="none" stroke="#7EEDEF" stroke-width="2.4" opacity="0.78"/><circle cx="908.6" cy="147" r="13" fill="#15243E" stroke="#6AF6E3" stroke-width="3" opacity="1"/><circle cx="908.6" cy="147" r="5" fill="#DEFBFF" stroke="none" stroke-width="1" opacity="1"/>
+<path d="M1087 104L1087 44h260" fill="none" stroke="#ADA6FF" stroke-width="2.4" opacity="0.78"/><circle cx="1087" cy="44" r="13" fill="#15243E" stroke="#C3A6FF" stroke-width="3" opacity="1"/><circle cx="1087" cy="44" r="5" fill="#DEFBFF" stroke="none" stroke-width="1" opacity="1"/>
+<path d="M1087 49L1261.07 149.5L1261.07 350.5L1087 451L912.93 350.5L912.93 149.5Z" fill="none" stroke="url(#path)" stroke-width="2" opacity="0.58"/>
+<path d="M1087 65L1247.21 157.5L1247.21 342.5L1087 435L926.79 342.5L926.79 157.5Z" fill="none" stroke="url(#path)" stroke-width="2" opacity="0.85"/>
+<path d="M1087 92L1223.83 171L1223.83 329L1087 408L950.17 329L950.17 171Z" fill="url(#cell)" stroke="url(#rim)" stroke-width="4" opacity="1"/>
+<path d="M1087 118L1201.32 184L1201.32 316L1087 382L972.68 316L972.68 184Z" fill="url(#dark)" stroke="url(#path)" stroke-width="2" opacity="0.75"/>
+<g stroke-linecap="round">
+<g transform="translate(883 138) scale(1.275)" >
+<defs>
+<linearGradient id="wingMetal" x1="0" y1="0" x2=".78" y2="1"><stop stop-color="#F6FDFF"/><stop offset=".17" stop-color="#C9EEFF"/><stop offset=".51" stop-color="#84C8F2"/><stop offset=".78" stop-color="#4495D0"/><stop offset="1" stop-color="#205B8C"/></linearGradient>
+<linearGradient id="wingFacet" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#D9F6FF"/><stop offset=".5" stop-color="#6CB8E4"/><stop offset="1" stop-color="#1D4D74"/></linearGradient>
+<linearGradient id="wingEdge" x1="0" y1="0" x2=".92" y2="1"><stop stop-color="#173450"/><stop offset=".6" stop-color="#376F9B"/><stop offset="1" stop-color="#092740"/></linearGradient>
+<linearGradient id="cap" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#FBFFFF"/><stop offset=".35" stop-color="#DAF4FF"/><stop offset="1" stop-color="#7FC5EE"/></linearGradient>
+<linearGradient id="leftFace" x1="0" y1="0" x2="1" y2=".78"><stop stop-color="#EDFBFF"/><stop offset=".16" stop-color="#B5E5FE"/><stop offset=".61" stop-color="#61ACDA"/><stop offset="1" stop-color="#1A507A"/></linearGradient>
+<linearGradient id="rightFace" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#DDF5FF"/><stop offset=".35" stop-color="#82C8F3"/><stop offset=".65" stop-color="#3C82B7"/><stop offset="1" stop-color="#0B3C66"/></linearGradient>
+<linearGradient id="innerFace" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#4C9FCD"/><stop offset=".48" stop-color="#9CD4F6"/><stop offset="1" stop-color="#E7FAFF"/></linearGradient>
+<linearGradient id="crossTop" x1="0" y1="0" x2=".28" y2="1"><stop stop-color="#F0FBFF"/><stop offset=".51" stop-color="#BCE8FF"/><stop offset="1" stop-color="#72BCEA"/></linearGradient>
+<linearGradient id="crossFront" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#39799F"/><stop offset=".4" stop-color="#679FCA"/><stop offset="1" stop-color="#153F67"/></linearGradient>
+<linearGradient id="crossBottom" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#386A8A"/><stop offset="1" stop-color="#0D2B47"/></linearGradient>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#0B2841"/><stop offset=".45" stop-color="#081C2F"/><stop offset="1" stop-color="#03101D"/></linearGradient>
+<linearGradient id="type" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFFFFF"/><stop offset=".28" stop-color="#DDF5FF"/><stop offset=".57" stop-color="#7BBFEE"/><stop offset="1" stop-color="#498EC2"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#2C8CBF" stop-opacity=".22"/><stop offset="1" stop-color="#2C8CBF" stop-opacity="0"/></radialGradient>
+</defs><g><g stroke-linejoin="round">
+<!-- Four separated feathers preserve the owner-approved Aero silhouette. -->
+<path d="M10 15 L116 55 L116 79 L35 49 Z" fill="#04233F" opacity=".85" transform="translate(1 3)"/>
+<path d="M10 15 L116 55 L116 76 L36 47 Z" fill="url(#wingMetal)" stroke="#B5E9FF" stroke-width=".7"/>
+<path d="M10 15 L116 55 L116 59 L13 19 Z" fill="#EEFCFF" opacity=".83"/>
+<path d="M35 47 L116 76 L116 82 L36 53 Z" fill="url(#wingEdge)"/>
+<path d="M37 55 L116 83 L116 97 L53 76 Z" fill="url(#wingFacet)" stroke="#8FD2F8" stroke-width=".6"/>
+<path d="M37 55 L116 83 L116 85 L41 58 Z" fill="#DAF6FF" opacity=".92"/>
+<path d="M53 77 L116 98 L116 104 L57 84 Z" fill="#0A2D4B"/>
+<path d="M57 83 L116 106 L116 119 L70 102 Z" fill="url(#wingMetal)" stroke="#75BBE3" stroke-width=".5"/>
+<path d="M57 83 L116 106 L116 108 L60 87 Z" fill="#DCFAFF" opacity=".73"/>
+<path d="M70 103 L116 121 L116 127 L75 109 Z" fill="#103B60"/>
+<path d="M82 115 L116 127 L116 140 L96 129 Z" fill="url(#wingFacet)" stroke="#6AB9EA" stroke-width=".45"/>
+<path d="M82 115 L116 127 L116 129 L85 119 Z" fill="#DDF6FF" opacity=".76"/>
+</g><g transform="translate(320 0) scale(-1 1)"><g stroke-linejoin="round">
+<!-- Four separated feathers preserve the owner-approved Aero silhouette. -->
+<path d="M10 15 L116 55 L116 79 L35 49 Z" fill="#04233F" opacity=".85" transform="translate(1 3)"/>
+<path d="M10 15 L116 55 L116 76 L36 47 Z" fill="url(#wingMetal)" stroke="#B5E9FF" stroke-width=".7"/>
+<path d="M10 15 L116 55 L116 59 L13 19 Z" fill="#EEFCFF" opacity=".83"/>
+<path d="M35 47 L116 76 L116 82 L36 53 Z" fill="url(#wingEdge)"/>
+<path d="M37 55 L116 83 L116 97 L53 76 Z" fill="url(#wingFacet)" stroke="#8FD2F8" stroke-width=".6"/>
+<path d="M37 55 L116 83 L116 85 L41 58 Z" fill="#DAF6FF" opacity=".92"/>
+<path d="M53 77 L116 98 L116 104 L57 84 Z" fill="#0A2D4B"/>
+<path d="M57 83 L116 106 L116 119 L70 102 Z" fill="url(#wingMetal)" stroke="#75BBE3" stroke-width=".5"/>
+<path d="M57 83 L116 106 L116 108 L60 87 Z" fill="#DCFAFF" opacity=".73"/>
+<path d="M70 103 L116 121 L116 127 L75 109 Z" fill="#103B60"/>
+<path d="M82 115 L116 127 L116 140 L96 129 Z" fill="url(#wingFacet)" stroke="#6AB9EA" stroke-width=".45"/>
+<path d="M82 115 L116 127 L116 129 L85 119 Z" fill="#DDF6FF" opacity=".76"/>
+</g></g><g stroke-linejoin="round">
+<path d="M111 45 L139 45 L139 86 L181 86 L181 45 L209 45 L209 160 L181 144 L181 112 L139 112 L139 144 L111 160 Z" fill="#082A47" stroke="#3E95C6" stroke-width="2"/>
+<path d="M111 158 L135 175 L135 144 Z" fill="#0C385C" opacity=".68"/>
+<path d="M209 158 L185 175 L185 144 Z" fill="#0C385C" opacity=".68"/>
+<path d="M111 44 L140 44 L140 143 L111 160 Z" fill="url(#leftFace)" stroke="#A1DFFD" stroke-width=".72"/>
+<path d="M111 44 L127 59 L127 146 L111 160 Z" fill="url(#leftFace)"/>
+<path d="M127 59 L140 44 L140 143 L127 146 Z" fill="url(#rightFace)"/>
+<path d="M111 44 L140 44 L127 61 Z" fill="url(#cap)"/>
+<path d="M111 44 L113 153 L117 151 L117 50 Z" fill="#F8FFFF" opacity=".42"/>
+<path d="M127 61 L133 69 L133 137 L127 146 Z" fill="#4FA6D7" opacity=".45"/>
+<path d="M111 160 L127 146 L140 143 L114 159 Z" fill="#B4E5FF" opacity=".55"/>
+<g transform="translate(320 0) scale(-1 1)">
+<path d="M111 44 L140 44 L140 143 L111 160 Z" fill="url(#leftFace)" stroke="#A1DFFD" stroke-width=".72"/>
+<path d="M111 44 L127 59 L127 146 L111 160 Z" fill="url(#leftFace)"/>
+<path d="M127 59 L140 44 L140 143 L127 146 Z" fill="url(#rightFace)"/>
+<path d="M111 44 L140 44 L127 61 Z" fill="url(#cap)"/>
+<path d="M111 44 L113 153 L117 151 L117 50 Z" fill="#F8FFFF" opacity=".42"/>
+<path d="M127 61 L133 69 L133 137 L127 146 Z" fill="#4FA6D7" opacity=".45"/>
+<path d="M111 160 L127 146 L140 143 L114 159 Z" fill="#B4E5FF" opacity=".55"/>
+</g>
+<path d="M137 84 L183 84 L187 96 L183 112 L137 112 L133 96 Z" fill="url(#crossTop)" stroke="#A6DFF8" stroke-width=".75"/>
+<path d="M139 86 L181 86 L187 97 L133 97 Z" fill="url(#crossTop)"/>
+<path d="M133 97 L187 97 L183 110 L137 110 Z" fill="url(#crossFront)"/>
+<path d="M139 100 L181 100 L181 105 L139 105 Z" fill="url(#crossBottom)" opacity=".67"/>
+<path d="M133 97 L139 105 L139 141 L133 145 Z" fill="url(#innerFace)"/>
+<path d="M187 97 L181 105 L181 141 L187 145 Z" fill="url(#innerFace)"/>
+<path d="M134 96 L186 96" stroke="#E3F8FF" stroke-width="1.4" opacity=".9"/>
+<path d="M139 111 H181" stroke="#1B5B87" stroke-width="1.4"/>
+</g></g>
+</g>
+</g>
+<g transform="translate(85 86)" stroke-linejoin="round">
+<path d="M0 25H16L25 7L42 43L53 25H72" fill="none" stroke="#63F1E0" stroke-width="5" opacity="1"/>
+</g>
+<text x="187" y="121" font-size="25" fill="#91F8E8" font-weight="700" letter-spacing="4" >MCP  /  OPS  /  QA</text>
+<text x="73" y="315" font-size="176" fill="#F5F9FF" font-weight="700" letter-spacing="-7" >Hermes</text>
+<text x="86" y="402" font-size="43" fill="#9ADDEB" font-weight="400" letter-spacing="-0.5" >Мониторинг и управление</text>
+  </g>
+</svg>
