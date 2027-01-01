@@ -95,8 +95,18 @@ def _invocation(shell: str, command: str) -> tuple[str, tuple[str, ...], str]:
         # The launcher uses /d /q /u /s /c with cmd's native quoting rules.
         return str(system / "cmd.exe"), (command,), "utf-16-le"
     if shell == "powershell":
-        prefix = ("$utf8 = New-Object System.Text.UTF8Encoding($false);"
-                  "[Console]::InputEncoding=$utf8;[Console]::OutputEncoding=$utf8;")
+        # SCM jobs have redirected handles but no console code page to set.
+        # Bind the actual pipes, without a BOM or delayed writes.
+        prefix = (
+            "$ErrorActionPreference='Stop';"
+            "$OutputEncoding=[System.Text.UTF8Encoding]::new($false,$true);"
+            "[Console]::SetIn([System.IO.StreamReader]::new("
+            "[Console]::OpenStandardInput(),$OutputEncoding,$false));"
+            "$hcOut=[System.IO.StreamWriter]::new([Console]::OpenStandardOutput(),$OutputEncoding);"
+            "$hcErr=[System.IO.StreamWriter]::new([Console]::OpenStandardError(),$OutputEncoding);"
+            "$hcOut.AutoFlush=$true;$hcErr.AutoFlush=$true;"
+            "[Console]::SetOut($hcOut);[Console]::SetError($hcErr);"
+        )
         return (str(system / "WindowsPowerShell" / "v1.0" / "powershell.exe"),
                 ("-NoLogo", "-NoProfile", "-NonInteractive", "-Command", prefix + command),
                 "utf-8")

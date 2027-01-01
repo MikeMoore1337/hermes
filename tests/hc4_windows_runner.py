@@ -113,7 +113,13 @@ class WindowsHostAppContainerTests(HostFixture):
         job = self.start_job("powershell", command)
         self.send(job, host.INPUT, {"input": "Привет из Hermes"})
         out, err, code = self.collect(job)
-        self.stage = f"powershell_exit_{code}"
+        # Only sanitized characteristics may leave the service fixture.
+        flags = [label for label in ("handle", "denied", "exception", "language",
+                                      "method", "parameter", "access", "syntax", "console")
+                 if label in err.lower()]
+        self.stage = (f"powershell_exit_{code}_out{len(out)}_err{len(err)}"
+                      f"_text{int(out.strip() == 'Привет из Hermes')}"
+                      f"_diag{int(err.strip() == 'diagnostic')}_" + "_".join(flags))
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), "Привет из Hermes")
         self.assertEqual(err.strip(), "diagnostic")

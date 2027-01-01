@@ -137,6 +137,11 @@ class WindowsSessionTests(HostFixture):
         job = self.worker._terminal
         self.assertTrue(job.command[0].endswith("powershell.exe"))
         self.assertIn("-NoProfile", job.command[1])
+        prefix = job.command[1][-1]
+        for stream in ("Input", "Output", "Error"):
+            self.assertIn("OpenStandard" + stream + "()", prefix)
+        self.assertNotIn("::InputEncoding=", prefix)
+        self.assertNotIn("::OutputEncoding=", prefix)
         self.send(self.worker, host.INPUT, {"input": "строка"})
         self.assertEqual(job.input, ["строка\r\n".encode()])
         binary = "тест".encode()
