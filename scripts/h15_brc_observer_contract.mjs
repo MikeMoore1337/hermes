@@ -183,6 +183,54 @@ for (const count of [10,11]) {
   assert.deepEqual(fork.workspaces,sample(2,count).workspaces);
 }
 rows=enrolled;
+// HC-2 / HC-4 are separate execution grants. Adding either to a full
+// registry must leave the entire read/sandbox/Personal snapshot unchanged.
+const hostRows = [
+  ['HC-2 Hermes VPS host','linux','hc2-lin-'+'2'.repeat(32)],
+  ['HC-4 Windows host','win32','hc4-win-'+'4'.repeat(32)],
+].map(([name,platform,device_id])=>({...native,name,platform,device_id,paused:0}));
+const [hc2,hc4]=hostRows;
+const project=(source=profileHub)=>sanitizedLiveObservation(source,fullStore,'owner',now);
+for (const base of [enrolled,enrolled.filter(r=>r.name!==names[2])]) {
+  rows=base;
+  const baseline=project();
+  for (const hosts of [[hc2],[hc4],hostRows,[{...hc2,paused:1},hc4]]) {
+    rows=[...hosts,...base];
+    assert.deepEqual(project(),baseline);
+    const disconnected=profileHub.list().filter(d=>!hosts.some(h=>h.device_id===d.deviceId));
+    assert.deepEqual(project({...profileHub,list:()=>disconnected}),baseline);
+  }
+}
+rows=hostRows;
+assert.throws(()=>project(),/missing_sandbox/);
+rows=[...enrolled,...hostRows,{...hc2,device_id:'extra-device'}];
+assert.throws(()=>project(),/unexpected_devices/);
+rows=[...enrolled,hc2,hc2];
+assert.throws(()=>project(),/duplicate_live_device/);
+for (const bad of [{...hc4,user_id:'foreign'},{...hc4,paused:2},
+                   {...hc2,device_id:'hc2-lin-'+'5'.repeat(32)}]) {
+  rows=[...enrolled,hc2,bad];
+  assert.throws(()=>project(),/invalid_device_identity/);
+}
+for (const bad of [{...hc2,platform:'win32'},{...hc4,device_id:hc2.device_id},
+                   {...hc4,device_id:hc4.device_id.slice(0,-1)},
+                   {...hc2,name:'Unknown'},{...hc4,device_id:'invented-device'}]) {
+  rows=[...enrolled,bad];
+  assert.throws(()=>project(),/invalid_host_identity/);
+}
+rows=enrolled.map(r=>r.name===names[0]?{...r,device_id:hc2.device_id}:r);
+assert.throws(()=>project(),/invalid_host_identity/);
+rows=[...enrolled,{...hc2,device_id:'unknown-device',name:'Unknown'}];
+assert.throws(()=>project(),/unapproved_device/);
+rows=[...enrolled,hc4];
+for(const change of [{name:hc2.name},{platform:'linux'},{deviceId:hc2.device_id}]) {
+  const list=()=>profileHub.list().map(d=>d.deviceId===hc4.device_id?{...d,...change}:d);
+  assert.throws(()=>project({...profileHub,list}),/forged_host_hello/);
+}
+rows=[...enrolled,{...hc4,paused:1,last_seen:now+60001}];
+assert.throws(()=>project(),/invalid_last_seen/);
+rows=enrolled;
+console.log('HC_HOST_OBSERVER_COMPATIBILITY=PASS');
 // Raw heartbeat precision must survive the transition to integer wire ages.
 // The same check applies to all three live profile classes.
 for (const ms of [299000,300000,300001,300999,301000]) {
@@ -221,7 +269,7 @@ assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /inva
 rows = enrolled.map(row => row===nativeReadRows[0] ? {...row,user_id:'another-user'} : row);
 assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /invalid_device_identity/);
 rows = [...enrolled,{...native,device_id:'extra-device'}];
-assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /unexpected_devices/);
+assert.throws(()=>sanitizedLiveObservation(viewHub,fullStore,'owner',now), /invalid_device_identity/);
 
 rows=[personalGrant];
 personalGrant.paused=1;
