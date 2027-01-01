@@ -366,8 +366,10 @@ The task still runs at owner logon. No scheduler-wide restart rule applies.
 
 After the updated pinned bootstrap runs, the existing owner-protected
 `%LOCALAPPDATA%\HermesCommanderPersonalPsec\worker-private` directory can hold
-two small local snapshots. `worker-last-failure.json` records the last exit
+three small local snapshots. `worker-last-failure.json` records the last exit
 with code 2. `worker-last-retry.json` records the last scheduled in-process retry.
+`worker-last-isolation.json` records the last exit with code 21, without
+overwriting either of the other snapshots. Older releases do not record exit 21.
 Each file is replaced atomically. Fields are `schema`, UTC `at`, allowlisted
 `stage`, `exit_code` (null on retry) and `retry` (zero on exit). No exception
 text, token, identity, project path, tool arguments or command output is saved.
@@ -376,6 +378,16 @@ signal. A pre-bootstrap pin failure, unsafe directory, failed write or abrupt
 process termination can leave old or missing evidence. Never infer the cause
 of an earlier exit from a later snapshot.
 
+- For exit 21, compare the UTC timestamp with the task's last start. A matching
+  `scan_missing` means a path was absent during a check. It cannot establish why.
+  `scan_permissions` and `scan_io` identify access or I/O errors.
+  `scan_entry_limit` and `scan_deadline` identify exhausted scan budgets.
+  `scan_root`, `scan_directory`, `scan_file`, `scan_reparse` and `scan_link_count`
+  identify failed metadata checks. `scan_invalid` is an unclassified scan refusal.
+  `dispatcher_confinement`, `dispatcher_state` and `dispatcher_exited` describe
+  the dispatcher check. An unavailable category is recorded as `unknown`.
+  Do not resume a failed session or restart the task on the strength of a later
+  successful scan. Revalidate independently before an authorized recovery.
 - `manifest`, `verifier`, `bundle`, `dependency` and `search_pins` require
   checking the approved release and pins. `configuration`, `ca`, `unseal`,
   `grant`, `replay`, `job` and `isolation_probe` identify the last check reached.

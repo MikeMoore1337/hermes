@@ -2,8 +2,9 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from device_fabric.native_brc_enrollment import Paired
 from device_fabric import windows_personal_commander_config as config
@@ -14,6 +15,29 @@ DEVICE = "h454-win-personal-" + "a" * 32
 TOKEN = "brc_dev_" + "b" * 64
 CA = b"-----BEGIN CERTIFICATE-----\nSYNTHETIC\n-----END CERTIFICATE-----\n"
 DIGEST = "c" * 64
+
+
+class IsolationFailureTests(unittest.TestCase):
+    def test_prelaunch_and_live_dispatcher_are_distinguished(self):
+        with tempfile.TemporaryDirectory() as temp:
+            roots = (str(Path(temp).resolve()),)
+            process = SimpleNamespace(_closed=False, _environment=object(), _job=object(), poll=Mock(return_value=None))
+            self.assertIsNone(runner._isolation_failure(roots, True, None))
+            self.assertIsNone(runner._isolation_failure(roots, True, process))
+            process.poll.side_effect = ValueError("private-path")
+            self.assertEqual(runner._isolation_failure(roots, True, process), "dispatcher_state")
+            process._job = None
+            self.assertEqual(runner._isolation_failure(roots, True, process), "dispatcher_confinement")
+
+    def test_second_root_refusal_does_not_poll_or_rescan(self):
+        for reason in ("scan_missing", None):
+            with self.subTest(reason=reason):
+                process = Mock()
+                with patch.object(runner, "scan", side_effect=[None, runner.ProjectScanDenied(reason)]) as check:
+                    result = runner._isolation_failure(("first", "second", "third"), True, process)
+                self.assertEqual(result, reason or "scan_invalid")
+                self.assertEqual(check.call_count, 2)
+                process.poll.assert_not_called()
 
 
 if os.name == "nt":
@@ -52,6 +76,8 @@ if os.name == "nt":
 
         def test_wires_verified_yfc_profile_to_owned_terminal_and_broker(self):
             calls = []
+            stages = []
+            self.args["checkpoint"] = stages.append
             private=self.base / runner.APP_NAME / 'worker-private'
             private.mkdir()
             exists=lambda _id:False
@@ -72,6 +98,7 @@ if os.name == "nt":
                 self.assertTrue(kwargs["isolation_verified"]())
                 child.close()
                 self.assertFalse(kwargs["isolation_verified"]())
+                self.assertEqual(stages[-1], "dispatcher_confinement")
                 self.assertIsNotNone(kwargs["import_broker"])
                 self.assertIsNone(kwargs["vps_broker"])
                 self.assertIs(kwargs['session_settings_factory'](),settings)
