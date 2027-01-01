@@ -299,6 +299,10 @@ class TerminationObservationTests(unittest.TestCase):
 
 if os.name == 'nt':
     class WindowsJobTerminationTests(unittest.TestCase):
+        def test_hc4_rejects_regular_runner_context(self):
+            from device_fabric.windows_host_session import restricted_service_token
+            self.assertFalse(restricted_service_token())
+
         def test_owned_job_and_child_termination_are_observed(self):
             from ctypes import wintypes
             from device_fabric.windows_appcontainer_terminal import _Accounting, _apis

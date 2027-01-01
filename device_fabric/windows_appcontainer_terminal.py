@@ -6,12 +6,14 @@ MCP tool. A session must never receive a relay bearer or inherit host handles.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import ctypes
 from ctypes import wintypes
 import os
 import subprocess
 import threading
 import time
+from typing import Callable
 
 from device_fabric.windows_personal_job import _Extended
 
@@ -143,7 +145,12 @@ class AppContainerTerminal:
                  arguments: tuple[str, ...] = (),
                  private_temp: str | None = None,
                  desktop: str | None = None,
-                 native_volumes: str | None = None):
+                 native_volumes: str | None = None,
+                 host_check: Callable[[], bool] | None = None):
+        # HC-4 opts in to separate stderr and a final live authorisation
+        # check. The legacy reader and personal broker keep their original ABI.
+        self._error = None
+        self._job_lock = threading.Lock()
         self._k = None
         self._process = self._input = self._output = self._job = None
         self.pid = 0
@@ -155,6 +162,8 @@ class AppContainerTerminal:
         initialized = False
         stage = "arguments"
         try:
+            if host_check is not None and (not callable(host_check) or application is None):
+                raise ValueError()
             if (type(appcontainer_sid) is not int or appcontainer_sid <= 0
                 or type(working_directory) is not str or not os.path.isabs(working_directory)
                 or len(working_directory) > 2048 or "\x00" in working_directory
@@ -182,6 +191,11 @@ class AppContainerTerminal:
             self._job = job
             limits = _Extended()
             limits.basic.flags = 0x2000  # kill all job members on last handle close
+            if host_check is not None:
+                # ACTIVE_PROCESS | JOB_MEMORY, in addition to KILL_ON_JOB_CLOSE.
+                limits.basic.flags |= 0x8 | 0x200
+                limits.basic.active_limit = 8
+                limits.job_memory = 512 * 1024 * 1024
             stage = "job_limits"
             if not k.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
                 raise ValueError()
@@ -194,6 +208,17 @@ class AppContainerTerminal:
             if not k.CreatePipe(ctypes.byref(read_out), ctypes.byref(write_out), ctypes.byref(security), 0):
                 raise ValueError()
             handles.extend((read_out, write_out))
+            write_err = write_out
+            inherit = [read_in, write_out]
+            if host_check is not None:
+                read_err, write_err = wintypes.HANDLE(), wintypes.HANDLE()
+                if not k.CreatePipe(ctypes.byref(read_err), ctypes.byref(write_err),
+                                    ctypes.byref(security), 0):
+                    raise ValueError()
+                handles.extend((read_err, write_err))
+                if not k.SetHandleInformation(read_err, 1, 0):
+                    raise ValueError()
+                inherit.append(write_err)
             stage = "pipe_inheritance"
             if not k.SetHandleInformation(write_in, 1, 0) or not k.SetHandleInformation(read_out, 1, 0):
                 raise ValueError()
@@ -207,7 +232,7 @@ class AppContainerTerminal:
                 raise ValueError()
             initialized = True
             cap = _Capabilities(appcontainer_sid, None, 0, 0)
-            inherited = (wintypes.HANDLE * 2)(read_in, write_out)
+            inherited = (wintypes.HANDLE * len(inherit))(*inherit)
             stage = "security_capabilities"
             if (not k.UpdateProcThreadAttribute(attributes, 0, 0x00020009, ctypes.byref(cap),
                     ctypes.sizeof(cap), None, None)
@@ -218,7 +243,7 @@ class AppContainerTerminal:
             startup.startup.cb = ctypes.sizeof(startup)
             startup.startup.flags = 0x101  # hidden, use only the supplied stdio handles
             startup.startup.desktop = desktop
-            startup.startup.stdin, startup.startup.stdout, startup.startup.stderr = read_in, write_out, write_out
+            startup.startup.stdin, startup.startup.stdout, startup.startup.stderr = read_in, write_out, write_err
             startup.attributes = ctypes.cast(attributes, ctypes.c_void_p)
             system_root = os.environ.get("SYSTEMROOT", "")
             if not os.path.isabs(system_root):
@@ -230,7 +255,12 @@ class AppContainerTerminal:
                 # Trusted local caller supplies an exact executable. Remote
                 # file arguments never become command-line arguments.
                 executable = application
-                command_text = subprocess.list2cmdline([application, *arguments])
+                if host_check is not None and os.path.normcase(application) == os.path.normcase(shell):
+                    if len(arguments) != 1:
+                        raise ValueError()
+                    command_text = '"' + shell + '" /d /q /u /s /c "' + arguments[0] + '"'
+                else:
+                    command_text = subprocess.list2cmdline([application, *arguments])
             else:
                 executable = shell
                 command_text = (subprocess.list2cmdline([shell, "/d", "/q"]) if command is None else
@@ -279,8 +309,19 @@ class AppContainerTerminal:
                 actual_sid = ctypes.cast(raw, ctypes.POINTER(ctypes.c_void_p)).contents.value
                 if not actual_sid or not a.EqualSid(appcontainer_sid, actual_sid):
                     raise ValueError()
+                if host_check is not None:
+                    stage = "verify_elevation"
+                    elevated = wintypes.DWORD()
+                    if (not a.GetTokenInformation(token, 20, ctypes.byref(elevated),
+                                                  ctypes.sizeof(elevated), ctypes.byref(returned))
+                            or elevated.value != 0):
+                        raise ValueError()
             finally:
                 k.CloseHandle(token)
+            if host_check is not None:
+                stage = "host_grant"
+                if host_check() is not True:
+                    raise ValueError()
             stage = "resume_thread"
             if k.ResumeThread(info.thread) == 0xFFFFFFFF:
                 raise ValueError()
@@ -290,6 +331,9 @@ class AppContainerTerminal:
             self._input, self._output = write_in, read_out
             handles.remove(write_in)
             handles.remove(read_out)
+            if host_check is not None:
+                self._error = read_err
+                handles.remove(read_err)
         except Exception:
             error = ctypes.get_last_error() if os.name == "nt" else None
             self.close()
@@ -332,10 +376,16 @@ class AppContainerTerminal:
                     raise TerminalDenied("appcontainer_terminal_denied")
 
     def read(self) -> bytes:
-        if self._closed:
+        return self._read_pipe(self._output)
+
+    def read_stderr(self) -> bytes:
+        return self._read_pipe(getattr(self, "_error", None))
+
+    def _read_pipe(self, handle) -> bytes:
+        if self._closed or not handle:
             raise TerminalDenied("appcontainer_terminal_denied")
         available = wintypes.DWORD()
-        if not self._k.PeekNamedPipe(self._output, None, 0, None, ctypes.byref(available), None):
+        if not self._k.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
             if ctypes.get_last_error() in (109, 232) or self.poll() is not None:
                 return b""
             raise TerminalDenied("appcontainer_terminal_denied")
@@ -343,7 +393,7 @@ class AppContainerTerminal:
         if not count:
             return b""
         buf, actual = ctypes.create_string_buffer(count), wintypes.DWORD()
-        if not self._k.ReadFile(self._output, buf, count, ctypes.byref(actual), None):
+        if not self._k.ReadFile(handle, buf, count, ctypes.byref(actual), None):
             raise TerminalDenied("appcontainer_terminal_denied")
         return buf.raw[:actual.value]
 
@@ -365,6 +415,12 @@ class AppContainerTerminal:
         if not self._k.GetExitCodeProcess(self._process, ctypes.byref(code)):
             raise TerminalDenied("appcontainer_terminal_denied")
         return code.value
+
+    def request_job_stop(self) -> None:
+        """Deadline path. Never wait for broker I/O, callbacks or the ledger."""
+        with self._job_lock:
+            if self._job and self._k:
+                self._k.TerminateJobObject(self._job, 1)
 
     def terminate_confirmed(self) -> bool:
         """Request termination once and observe this job, never a recycled PID."""
@@ -389,13 +445,15 @@ class AppContainerTerminal:
         self._closed = True
         if self._k:
             # Closing this dedicated job terminates the shell and descendants.
-            if self._job:
-                self._k.CloseHandle(self._job)
-                self._job = None
+            # Legacy PSEC allocates its own job and has no deadline thread.
+            with getattr(self, "_job_lock", nullcontext()):
+                if self._job:
+                    self._k.CloseHandle(self._job)
+                    self._job = None
             if self._process:
                 self._k.TerminateProcess(self._process, 1)
                 self._k.WaitForSingleObject(self._process, 5000)
-            for handle in (self._input, self._output, self._process):
+            for handle in (self._input, self._output, getattr(self, "_error", None), self._process):
                 if handle:
                     self._k.CloseHandle(handle)
-            self._input = self._output = self._process = None
+            self._input = self._output = self._error = self._process = None
