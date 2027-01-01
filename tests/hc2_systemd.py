@@ -1,25 +1,34 @@
 """Disposable Linux CI only. No installation, network service or device credentials."""
 from dataclasses import replace
 import errno
+import grp
 import os
 from pathlib import Path
+import pwd
 import socket
 import subprocess
 import sys
 import unittest
 
 from device_fabric import host_worker
+from device_fabric.linux_native_files import LinuxNativeFiles
 from tests import test_host_worker as fixtures
 
 
-IDENTITY = os.geteuid()
+try:
+    IDENTITY = pwd.getpwnam("hc2fixture")
+    UID = IDENTITY.pw_uid
+    GID = grp.getgrnam("hc2fixture").gr_gid
+except KeyError:
+    raise SystemExit("HC2_UNIT_REQUIRED") from None
 GROUP = Path("/sys/fs/cgroup/system.slice/hermes-hc2.service")
 
 
 def boundaries():
     """Measure the test unit's actual restrictions in addition to _linux_unit."""
     try:
-        if (not 61184 <= IDENTITY <= 65519 or os.geteuid() != IDENTITY or os.getegid() != IDENTITY
+        if (UID <= 0 or GID <= 0 or IDENTITY.pw_gid != GID or IDENTITY.pw_shell != "/usr/sbin/nologin"
+                or os.geteuid() != UID or os.getegid() != GID or set(os.getgroups()) - {GID}
                 or not os.statvfs(__file__).f_flag & os.ST_RDONLY
                 or os.access("/run/docker.sock", os.W_OK)
                 or os.access("/run/systemd/private", os.W_OK)):
@@ -43,8 +52,8 @@ def boundaries():
 class ServiceTests(fixtures.LinuxWireTests):
     def configure_unit(self):
         # Never install the ordinary unit-test replacement for _linux_unit.
-        self.assertTrue(host_worker._linux_unit(IDENTITY, IDENTITY))
-        self.assertFalse(host_worker._linux_unit(IDENTITY + 1, IDENTITY))
+        self.assertTrue(host_worker._linux_unit(UID, GID))
+        self.assertFalse(host_worker._linux_unit(UID + 1, GID))
         self.assertTrue(boundaries())
         self.policy = replace(self.policy, isolation_verified=boundaries)
 
@@ -61,6 +70,9 @@ class ServiceTests(fixtures.LinuxWireTests):
                        check=True, timeout=5, stdin=subprocess.DEVNULL)
 
     def test_signed_owner_decisions_and_real_file_and_test_over_frames(self):
+        # Disambiguate a kernel/backend refusal from a transport denial.
+        with LinuxNativeFiles(root=self.marker.parent, project="hermes") as files:
+            files.read_file(self.marker.name, max_bytes=4096)
         self.observe("before")
         with self.marker.open("rb") as old:
             super().test_signed_owner_decisions_and_real_file_and_test_over_frames()
@@ -75,12 +87,12 @@ class ServiceTests(fixtures.LinuxWireTests):
             self.fail("unexpected connection")
 
         with self.assertRaisesRegex(ValueError, "host_unit_denied"):
-            host_worker.run_linux(self.link, pin=self.pin, gid=IDENTITY + 1,
+            host_worker.run_linux(self.link, pin=self.pin, gid=GID + 1,
                                   policy=self.policy, connect=unexpected)
 
 
 if __name__ == "__main__":
-    if not sys.flags.isolated or not __debug__ or not host_worker._linux_unit(IDENTITY, IDENTITY):
+    if not sys.flags.isolated or not __debug__ or not host_worker._linux_unit(UID, GID):
         raise SystemExit("HC2_UNIT_REQUIRED")
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ServiceTests)
     result = unittest.TextTestRunner(verbosity=2).run(suite)

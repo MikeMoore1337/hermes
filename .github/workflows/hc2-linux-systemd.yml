@@ -38,10 +38,16 @@ jobs:
             echo 'Fixture identity already in use' >&2
             exit 1
           fi
+          # Match the existing native unit. DynamicUser implies a set-ID
+          # syscall filter incompatible with the required openat2 on some hosts.
+          sudo -n useradd --system --user-group --no-create-home --no-log-init \
+            --home-dir /nonexistent --shell /usr/sbin/nologin hc2fixture
+          trap 'sudo -n userdel hc2fixture' EXIT
+          test "$(id -Gn hc2fixture)" = hc2fixture
           entry='import sys,runpy; sys.path.insert(0,"/opt/hc2-source"); runpy.run_module("tests.hc2_systemd",run_name="__main__")'
           trap 'sudo -n journalctl --no-pager -u hermes-hc2.service -p err -n 8 -o cat' ERR
           sudo -n systemd-run --unit=hermes-hc2.service --wait --collect --pipe \
-            -p DynamicUser=yes -p User=hc2fixture -p UMask=0077 -p RuntimeMaxSec=90s \
+            -p User=hc2fixture -p Group=hc2fixture -p UMask=0077 -p RuntimeMaxSec=90s \
             -p NoNewPrivileges=yes -p 'CapabilityBoundingSet=' -p PrivateDevices=yes \
             -p PrivateNetwork=yes -p RestrictAddressFamilies=AF_UNIX -p RestrictNamespaces=yes \
             -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=tmpfs \
