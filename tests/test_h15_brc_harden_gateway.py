@@ -59,6 +59,8 @@ class GatewayPolicyTests(unittest.TestCase):
         self.assertIn("HERMES_REMOTE_TOOL_DENIED", invoke)
         self.assertIn(GRANT_PATCH, invoke)
         self.assertIn(GRANT_PATCH + WINDOWS_ORIGINAL_TERMINAL_GATE, invoke)
+        self.assertIn("const hermesRequestedDeviceId = args.deviceId", invoke)
+        self.assertIn("hermesRequestedDeviceId !== deviceId || !isPermittedRemoteTool(tool, { ...args, deviceId })", invoke)
         self.assertNotIn(GRANT_MARKER, invoke)
         self.assertIn("HERMES_DEVICE_GRANT_REVOKED", invoke)
         self.assertIn("grant.user_id !== ctx.userId", invoke)
@@ -128,6 +130,18 @@ for(const args of [{},{deviceId:'h15-win-'+'a'.repeat(12)},{deviceId:'h454-win-n
   for(const name of ['import_public_project','connect_original_vps_project','connect_original_windows_project'])
     assert.equal(p.isPermittedRemoteTool(name,args),false);
 const windows={deviceId:'h454-win-personal-'+'a'.repeat(32)};
+const host={deviceId:'hc4-win-'+'a'.repeat(32)};
+const start={...host,shell:'powershell',command:'echo hello',timeout_ms:2000};
+assert.equal(p.isPermittedRemoteTool('start_process',start),true);
+assert.equal(p.isPermittedRemoteTool('start_process',{...start,shell:'cmd'}),true);
+for(const extra of [{shell:'runas'},{elevated:true},{cwd:'other'},{deviceId:'hc4-win-invalid'},
+                    {grant:'untrusted'},{timeout_ms:-1},{command:''}])
+  assert.equal(p.isPermittedRemoteTool('start_process',{...start,...extra}),false);
+assert.equal(p.isPermittedRemoteTool('interact_with_process',{...host,pid:1,input:'ok'}),true);
+for(const tool of ['read_process_output','force_terminate'])
+  assert.equal(p.isPermittedRemoteTool(tool,{...host,pid:1}),true);
+for(const tool of ['read_file','kill_process','write_file','list_processes','list_sessions'])
+  assert.equal(p.isPermittedRemoteTool(tool,{...host,pid:1}),false);
 const linux={deviceId:'h454-linux-personal-hermes-'+'a'.repeat(32)};
 for (const tool of ['start_process','interact_with_process']) {
   assert.equal(p.isPermittedRemoteTool(tool,windows),false);

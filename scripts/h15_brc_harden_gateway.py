@@ -45,6 +45,10 @@ WINDOWS_ORIGINAL_TERMINAL_GATE = (
     "\n  if (isWindowsPersonalTerminalExcluded(tool, deviceId)) {\n"
     "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED' };\n"
     "  }"
+    "\n  if (typeof deviceId === 'string' && deviceId.startsWith('hc4-win-') && "
+    "(hermesRequestedDeviceId !== deviceId || !isPermittedRemoteTool(tool, { ...args, deviceId }))) {\n"
+    "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_HOST_PROFILE_DENIED' };\n"
+    "  }"
 )
 
 # Errors from an agent are untrusted. Persist/return only stable codes, not
@@ -158,6 +162,28 @@ export function isWindowsPersonalTerminalExcluded(name: string, deviceId: unknow
 
 export function isPermittedRemoteTool(name: string, args: Record<string, unknown>): boolean {
   if (!ALLOWED.has(name) || isWindowsPersonalTerminalExcluded(name, args.deviceId)) return false;
+  // The host profile is explicit and narrower than the shared catalog.
+  // Never accept a client-supplied grant, elevation, alternate cwd or shell.
+  if (typeof args.deviceId === 'string' && args.deviceId.startsWith('hc4-win-')) {
+    if (!/^hc4-win-[0-9a-f]{32}$/.test(args.deviceId)) return false;
+    const only = (...keys: string[]) =>
+      Object.keys(args).every(k => k === 'deviceId' || keys.includes(k));
+    if (args.timeout_ms !== undefined &&
+        (!Number.isSafeInteger(args.timeout_ms) || (args.timeout_ms as number) < 0 ||
+          (args.timeout_ms as number) > 30000)) return false;
+    if (name === 'start_process') {
+      return only('command', 'shell', 'timeout_ms') &&
+        (args.shell === 'cmd' || args.shell === 'powershell') &&
+        typeof args.command === 'string' && args.command.length > 0 && args.command.length <= 4096;
+    }
+    if (!Number.isSafeInteger(args.pid) || (args.pid as number) < 1 ||
+        (args.pid as number) > 2147483647) return false;
+    if (name === 'interact_with_process')
+      return only('input', 'pid', 'timeout_ms') &&
+        typeof args.input === 'string' && args.input.length <= 4094;
+    return (name === 'read_process_output' && only('pid', 'timeout_ms')) ||
+           (name === 'force_terminate' && only('pid'));
+  }
   if (name === 'read_file' && args.isUrl === true) return false;
   if (name === 'get_more_search_results' &&
       ((args.offset !== undefined && !Number.isSafeInteger(args.offset)) ||
@@ -213,7 +239,8 @@ def apply(root: Path, *, sha: str = UPSTREAM_SHA) -> dict[str, object]:
     )
     invoke = invoke.replace(
         INVOKE_MARKER,
-        INVOKE_MARKER + "\n  if (isWindowsPersonalTerminalExcluded(tool, args.deviceId)) {\n"
+        INVOKE_MARKER + "\n  const hermesRequestedDeviceId = args.deviceId;"
+        "\n  if (isWindowsPersonalTerminalExcluded(tool, args.deviceId)) {\n"
         "    return { ok: false, status: 403, message: 'HERMES_WINDOWS_ORIGINAL_TERMINAL_EXCLUDED' };\n  }"
         "\n  if (!isPermittedRemoteTool(tool, args)) {\n"
         "    return { ok: false, status: 403, message: 'HERMES_REMOTE_TOOL_DENIED' };\n  }",

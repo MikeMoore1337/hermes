@@ -298,6 +298,10 @@ class TerminationObservationTests(unittest.TestCase):
 
 
 if os.name == 'nt':
+    # Exercise the new, separate session on the same disposable Windows
+    # workflow that checks legacy broker compatibility and job ownership.
+    from tests.hc4_windows_runner import WindowsHostAppContainerTests
+
     class WindowsJobTerminationTests(unittest.TestCase):
         def test_owned_job_and_child_termination_are_observed(self):
             from ctypes import wintypes
