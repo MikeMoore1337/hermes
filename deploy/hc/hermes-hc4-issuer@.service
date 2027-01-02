@@ -1,0 +1,29 @@
+[Unit]
+Description=Hermes hc4 one authenticated approval channel
+[Service]
+Type=exec
+User=hermes-issuer
+Group=hermes-issuer
+ExecStart=/usr/bin/python3 -I -B -S -c "import sys; sys.path.insert(0,'/opt/hermes-hc/source'); from scripts.hc_owner_broker import main; sys.exit(main())"
+LoadCredential=profile:/etc/hermes-host/hc4-issuer/profile
+LoadCredential=authority:/etc/hermes-host/hc4-issuer/authority
+LoadCredential=issuer:/etc/hermes-host/hc4-issuer/issuer
+LoadCredential=tickets:/etc/hermes-host/hc4-issuer/tickets
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+ReadWritePaths=/var/lib/hermes-issuer
+MemoryMax=128M
+TasksMax=8
+LimitCORE=0
+Restart=no
+LoadCredential=ca:/etc/hermes-host/hc4-issuer/ca
+LoadCredential=cert:/etc/hermes-host/hc4-issuer/cert
+LoadCredential=key:/etc/hermes-host/hc4-issuer/key

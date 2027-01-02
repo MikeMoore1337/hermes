@@ -1,0 +1,6 @@
+[Socket]
+ListenStream=127.0.0.1:38194
+Accept=yes
+MaxConnections=2
+[Install]
+WantedBy=sockets.target
