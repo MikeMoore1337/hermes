@@ -8,6 +8,7 @@ from pathlib import Path
 import socket
 import ssl
 import stat
+import struct
 import threading
 import time
 
@@ -16,16 +17,40 @@ from device_fabric.host_service import DecisionBroker, ServiceDenied, _peer
 from device_fabric.native_owner_issuer import LocalOwnerIssuerConfig
 
 
+def _private_credential(path, info, *, directory):
+    uid = os.geteuid()
+    mode = stat.S_IMODE(info.st_mode)
+    if uid <= 0 or info.st_uid not in (0, uid):
+        return False
+    if mode & 0o077 == 0:
+        return True
+    # systemd 255 grants the service a named user ACL. Group mode bits
+    # represent the ACL mask, not permissions of the owning group.
+    access = 5 if directory else 4
+    if (info.st_uid != 0 or info.st_gid != 0 or mode != ((access << 6) | (access << 3))
+            or not os.statvfs(path).f_flag & os.ST_RDONLY):
+        return False
+    undefined = 0xffffffff
+    entries = ((1, access, undefined), (2, access, uid), (4, 0, undefined),
+               (16, access, undefined), (32, 0, undefined))
+    expected = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+    try:
+        return os.getxattr(path, "system.posix_acl_access", follow_symlinks=False) == expected
+    except OSError:
+        return False
+
+
 def credential(name, limit=8192):
     root = Path(os.environ["CREDENTIALS_DIRECTORY"])
-    path = root / name
-    if (not root.is_absolute() or root.resolve(strict=True) != root
-            or not root.is_relative_to("/run/credentials")
-            or root.stat().st_mode & 0o077 or path.is_symlink()):
+    if (not name or Path(name).name != name or name in (".", "..")
+            or root.parent != Path("/run/credentials") or root.resolve(strict=True) != root
+            or not root.is_dir() or not _private_credential(root, root.stat(), directory=True)):
         raise ServiceDenied()
-    info = path.stat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
-            or info.st_uid not in (0, os.geteuid()) or not 0 < info.st_size <= limit):
+    path = root / name
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or not _private_credential(path, info, directory=False)
+            or not 0 < info.st_size <= limit):
         raise ServiceDenied()
     return path
 
