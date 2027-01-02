@@ -1,0 +1,36 @@
+[Unit]
+Description=Hermes HC-4 single owner-confirmed enrollment delivery
+After=network.target
+[Service]
+Type=exec
+DynamicUser=yes
+User=hermes-hc4-delivery
+StateDirectory=hermes-hc4-delivery
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B -S -c "import sys; sys.path.insert(0,'/opt/hermes-hc/source'); from scripts.hc4_owner_delivery import run; run()"
+LoadCredential=delivery:/run/hermes-hc4-handoff/delivery
+LoadCredential=bearer:/run/hermes-hc4-handoff/bearer
+LoadCredential=issuer:/etc/hermes-host/hc4-issuer/issuer
+LoadCredential=ca:/etc/hermes-host/hc4-issuer/ca
+LoadCredential=cert:/etc/hermes-host/hc4-issuer/cert
+LoadCredential=key:/etc/hermes-host/hc4-issuer/key
+StandardOutput=null
+StandardError=null
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+RuntimeMaxSec=310
+MemoryMax=96M
+TasksMax=4
+LimitCORE=0
+Restart=no

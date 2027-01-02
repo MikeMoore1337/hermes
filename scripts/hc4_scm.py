@@ -11,13 +11,23 @@ from scripts.hc4_service_session import _identity
 NAME = "HermesCommanderHC4"
 
 
+def _mode(argc, argv):
+    if argc not in (1, 2) or not argv or argv[0] != NAME:
+        raise ValueError()
+    if argc == 1:
+        return "run"
+    if argv[1] != "provision":
+        raise ValueError()
+    return "provision"
+
+
 def dispatch(acquire):
     if not _identity():
         return 1
     api = ctypes.WinDLL("advapi32", use_last_error=True)
     pointer = ctypes.c_void_p
     handler = ctypes.WINFUNCTYPE(w.DWORD, w.DWORD, w.DWORD, pointer, pointer)
-    main = ctypes.WINFUNCTYPE(None, w.DWORD, pointer)
+    main = ctypes.WINFUNCTYPE(None, w.DWORD, ctypes.POINTER(w.LPWSTR))
 
     class Entry(ctypes.Structure):
         _fields_ = [("name", w.LPWSTR), ("function", main)]
@@ -56,7 +66,13 @@ def dispatch(acquire):
         if not handle:
             return
         try:
-            if argc != 1 or not report(2) or not _identity() or not report(4):
+            mode = _mode(argc, argv)
+            if not report(2) or not _identity() or not report(4):
+                return
+            if mode == "provision":
+                from scripts.hc4_provision import provision
+                provision(stop)
+                outcome[0] = 0
                 return
             windows_service(stop, acquire)
             if stop.is_set():

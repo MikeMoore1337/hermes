@@ -107,7 +107,7 @@ def acquire():
         stack.callback(desktop.close)
         pin = WindowsHostPin(ROOT, cfg["dev"], cfg["ino"], sid.value, paths[1],
                              desktop.path, COMMANDS)
-        relay = tls.PrivateRelay("windows", cfg["release"], tls.WINDOWS_LOOPBACK,
+        relay = tls.PrivateRelay("hc4", cfg["release"], tls.HC4_LOOPBACK,
                                  _file(BASE / "relay.crt"))
         admission = LocalAdmissionConfig(paths[2], device, frozenset({"hermes"}),
                                          _file(BASE / "verifier"))

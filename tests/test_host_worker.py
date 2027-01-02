@@ -28,6 +28,24 @@ EDIT = {"file_path": PROBE, "old_string": "before", "new_string": "after"}
 
 
 class HostEnrollmentTests(unittest.TestCase):
+    def test_hc4_dedicated_loopback_no_personal_fallback(self):
+        tls = worker.tls
+        scm = tls.PrivateRelay("hc4", "a" * 40, tls.HC4_LOOPBACK, b"fixture")
+        personal = replace(scm, target="windows", relay_ipv4=tls.WINDOWS_LOOPBACK)
+        with patch.object(tls.socket, "create_connection", side_effect=ConnectionRefusedError) as dial:
+            for config, port in ((scm, 38195), (personal, 38184)):
+                with self.assertRaises(ConnectionRefusedError):
+                    tls._raw_socket(config, 8)
+                dial.assert_called_once_with(("127.0.0.1", port), timeout=8)
+                dial.reset_mock()
+            for invalid in (replace(scm, target="windows"), replace(scm, target="hermes-vps"),
+                            replace(scm, relay_ipv4=tls.WINDOWS_LOOPBACK),
+                            replace(scm, relay_ipv4="172.21.1.1"),
+                            replace(scm, relay_ipv4=tls.UNIX_ENDPOINT)):
+                with self.assertRaises(tls.PrivateTLSDenied):
+                    tls._raw_socket(invalid, 8)
+            dial.assert_not_called()
+
     def test_owner_bound_id_and_platform_no_legacy_credentials(self):
         for target, prefix in [("hc2", "hc2-lin-"), ("hc4", "hc4-win-")]:
             device = prefix + "7" * 32
@@ -189,6 +207,14 @@ class LinuxWireTests(unittest.TestCase):
 
 
 class WindowsWireTests(windows.HostFixture):
+    def test_hc4_rejects_legacy_personal_route_before_status_or_connect(self):
+        host = link(self.config)
+        for relay in (replace(host.relay, target="windows", relay_ipv4=worker.tls.WINDOWS_LOOPBACK),
+                      replace(host.relay, target="windows"),
+                      replace(host.relay, relay_ipv4=worker.tls.WINDOWS_LOOPBACK)):
+            with self.assertRaises(ValueError):
+                worker._Live(replace(host, relay=relay), "hc4")
+
     def setUp(self):
         super().setUp()
         worker.PersonalReplay(self.config.state_directory, create=True)

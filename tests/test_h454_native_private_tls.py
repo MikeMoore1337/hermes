@@ -310,6 +310,17 @@ class LocalCertificateE2E(unittest.TestCase):
             self.assertTrue(direct.current_bearer(pinned,target='windows',device_id=device,bearer=TOKEN))
             self.assertFalse(direct.current_bearer(wrong,target='windows',device_id=device,bearer=TOKEN))
 
+    def test_hc4_status_uses_separate_pinned_tls(self):
+        from device_fabric.linux_personal_status import _query_status
+
+        device = "hc4-win-" + "a" * 32
+        pinned = direct.PrivateRelay("hc4", RELEASE, direct.HC4_LOOPBACK, self.ca.read_bytes())
+        wrong = direct.PrivateRelay("hc4", RELEASE, direct.HC4_LOOPBACK, self.other_ca.read_bytes())
+        with (patch.object(direct, "HC4_LOOPBACK_PORT", self.server.server_address[1]),
+              patch.dict(globals(), {"IDENTITY": device})):
+            self.assertIs(_query_status(pinned, device, TOKEN, 2), True)
+            self.assertIs(_query_status(wrong, device, TOKEN, 2), False)
+
     def test_yfc_status_over_unix_socket_checks_real_tls_before_bearer(self):
         device='h454-linux-yfc-'+'a'*32
         requests=[]

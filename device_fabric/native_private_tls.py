@@ -33,6 +33,8 @@ UNIX_SOCKET = UNIX_DIRECTORY + '/relay.sock'
 UNIX_ENDPOINT = 'unix:' + UNIX_SOCKET
 WINDOWS_LOOPBACK = 'windows-loopback:38184'
 WINDOWS_LOOPBACK_PORT = 38184
+HC4_LOOPBACK = 'hc4-loopback:38195'
+HC4_LOOPBACK_PORT = 38195
 AUDIT_DIRECTORY = '/run/hermes-commander-audit'
 AUDIT_SOCKET = AUDIT_DIRECTORY + '/properties.sock'
 CA_MAX_BYTES = 8192
@@ -171,6 +173,12 @@ def _context(ca: bytes) -> ssl.SSLContext:
 
 
 def _raw_socket(config: PrivateRelay, timeout: float):
+    # The SCM host must not inherit the interactive Personal tunnel, even
+    # when its own listener is unavailable. Status and WSS share this route.
+    if config.target == 'hc4' or config.relay_ipv4 == HC4_LOOPBACK:
+        if config.target != 'hc4' or config.relay_ipv4 != HC4_LOOPBACK:
+            _deny()
+        return socket.create_connection(('127.0.0.1', HC4_LOOPBACK_PORT), timeout=timeout)
     if config.relay_ipv4 == WINDOWS_LOOPBACK:
         if config.target != 'windows':
             _deny()

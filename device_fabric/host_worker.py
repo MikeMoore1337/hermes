@@ -45,8 +45,8 @@ class _Live:
                 or not TOKEN.fullmatch(link.bearer) or type(link.owner) is not OwnerPipe
                 or (target == "hc2" and (relay.target != "hermes-vps"
                                          or not tls._private_ip(relay.relay_ipv4)))
-                or (target == "hc4" and (relay.target != "windows"
-                                         or relay.relay_ipv4 != tls.WINDOWS_LOOPBACK))):
+                or (target == "hc4" and (relay.target != "hc4"
+                                         or relay.relay_ipv4 != tls.HC4_LOOPBACK))):
             raise ValueError("host_link_denied")
         self.link = link
         self.lock = threading.Lock()
