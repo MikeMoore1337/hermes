@@ -1,0 +1,9 @@
+[Socket]
+ListenStream=/run/hermes-host-authority.sock
+SocketUser=root
+SocketGroup=hermes-issuer
+SocketMode=0660
+Service=hermes-host-authority.service
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

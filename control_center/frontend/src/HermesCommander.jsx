@@ -1,3 +1,4 @@
+import HostApprovals from "./HostApprovals.jsx";
 import React,{useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {Activity,ArrowUpRight,Check,CircleAlert,Clipboard,ExternalLink,FolderGit2,
   GitBranch,HardDrive,LockKeyhole,Monitor,RefreshCw,Search,Server,ShieldCheck,
@@ -7,7 +8,7 @@ import {commanderPresence,commanderProjects,operationLabels,parseBrcObservation,
 import "./commander.css";
 
 // This is an Orbit 3.0 module, not a second standalone application.
-// API requests are read-only and never access the desktop or MCP directly.
+// Snapshot requests stay read-only. Host decisions have their own owner-only API.
 const projects=[
   ...commanderProjects.map(p=>({
     ...p,name:p.repo==="hermes"?"Hermes Agent":p.name,
@@ -356,6 +357,7 @@ export default function HermesCommander(){
    </div>
   </header>
   <Summary view={view} forkView={forkView} loading={loading}/>
+  <HostApprovals/>
   <div className="oc-actions">
    <div><span id="brc-time">{live?"Снимок BRC · "+formatTime(live.observed_at):
     loading?"Получаем снимок BRC…":"Нет проверенного снимка"} · Только чтение</span></div>

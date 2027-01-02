@@ -67,7 +67,10 @@ class DecisionBroker:
 
     def _take(self, device, action, relative, payload):
         if self._authority is not None:
-            self.submit(self._authority(device, action, relative, payload))
+            reply = self._authority(device, action, relative, payload)
+            if reply == host_protocol.REFUSED:
+                return reply
+            self.submit(reply)
         with self._lock:
             if self._revoked() is not False:
                 self._pending.clear()

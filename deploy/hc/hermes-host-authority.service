@@ -1,0 +1,27 @@
+[Unit]
+Requires=hermes-host-authority.socket hermes-host-control.socket
+After=hermes-host-authority.socket hermes-host-control.socket
+[Service]
+Type=exec
+DynamicUser=yes
+User=hermes-authority
+StateDirectory=hermes-authority
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B -S -c "import sys; sys.path.insert(0,'/opt/hermes-hc/source'); from scripts.hc_authority import main; main()"
+LoadCredential=config:/etc/hermes-host/authority/config
+LoadCredential=probe:/etc/hermes-host/authority/probe
+LoadCredential=hc2:/etc/hermes-host/hc2-issuer/authority
+LoadCredential=hc4:/etc/hermes-host/hc4-issuer/authority
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+MemoryMax=128M
+TasksMax=12
+LimitCORE=0

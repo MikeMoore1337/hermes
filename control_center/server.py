@@ -11,6 +11,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -59,6 +60,7 @@ from control_center.auth import (
 )
 
 WEB = Path(__file__).with_name("web")
+HOST_APPROVAL_PATHS = ("/api/host-approvals", "/control-center/api/host-approvals")
 HOSTS = {"127.0.0.1:9133", "localhost:9133", "hermes.mikemoore.top"}
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -184,6 +186,8 @@ def make_handler(snapshot_path: Path = DEFAULT_OUTPUT, *,
                 return self.respond(400, "text/plain", b"Invalid host")
             parsed = urlsplit(self.path)
             path = parsed.path
+            if self.path in HOST_APPROVAL_PATHS:
+                return self._host_approvals()
             if path == "/healthz" and not parsed.query:
                 return self.respond(200, "text/plain", b"ok")
             if path == "/api/auth/session" and not parsed.query:
@@ -585,6 +589,67 @@ def make_handler(snapshot_path: Path = DEFAULT_OUTPUT, *,
                                     cache_control="private, no-cache")
             return self.respond(404, "text/plain", b"Not found")
 
+        def _host_approvals(self):
+            def error(status, code):
+                return self.respond(status, "application/json", json.dumps({"error": code}).encode())
+
+            if (config.mode != "github" or oauth.config.owner_id != config.owner_id
+                    or type(config.owner_id) is not int or config.owner_id <= 0):
+                return error(403, "owner_oauth_required")
+            session = self._cookie(SESSION_COOKIE)
+            if (len(self.headers.get_all("Cookie", [])) != 1
+                    or not oauth.authenticated(session)):
+                return error(401, "authentication_required")
+            if (len(self.headers.get_all("Host", [])) != 1
+                    or self.headers.get_all("Sec-Fetch-Site", ["same-origin"]) != ["same-origin"]):
+                return error(403, "owner_origin_denied")
+
+            from control_center import host_approvals
+            if self.command == "POST":
+                if (self.headers.get_all("Origin") != [ORIGIN]
+                        or self.headers.get_all("X-Hermes-Approval-Intent") != ["owner-interactive"]):
+                    return error(403, "owner_origin_denied")
+                if (self.headers.get_all("Content-Type") != ["application/json"]
+                        or "Transfer-Encoding" in self.headers or "Content-Encoding" in self.headers):
+                    return error(415, "json_required")
+                lengths = self.headers.get_all("Content-Length", [])
+                if (len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,2}", lengths[0])
+                        or int(lengths[0]) > 512):
+                    return error(413, "invalid_request_size")
+                try:
+                    data = self.rfile.read(int(lengths[0]))
+                    fields = json.loads(data.decode("utf-8"), object_pairs_hook=list)
+                    if (len(data) != int(lengths[0]) or len(fields) != 3
+                            or not all(type(pair) is tuple for pair in fields)):
+                        raise ValueError()
+                    body = dict(fields)
+                    if (body.keys() != {"id", "digest", "decision"}
+                            or not all(type(v) is str for v in body.values())
+                            or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", body["id"])
+                            or not re.fullmatch(r"[0-9a-f]{64}", body["digest"])
+                            or body["decision"] not in ("approve", "deny")):
+                        raise ValueError()
+                except (TypeError, ValueError):
+                    return error(400, "invalid_decision")
+                # Revalidate after reading the full body, immediately before dispatch.
+                if not oauth.authenticated(session, recent_login=True):
+                    return error(403, "recent_login_required")
+                try:
+                    result = host_approvals.decide(config.owner_id, body)
+                except ValueError:
+                    return error(409, "decision_unavailable")
+                except OSError:
+                    return error(503, "approvals_unavailable")
+            else:
+                try:
+                    result = dict(host_approvals.overview(config.owner_id))
+                except (ValueError, OSError):
+                    return error(503, "approvals_unavailable")
+                if not oauth.authenticated(session):
+                    return error(401, "authentication_required")
+                result["fresh"] = oauth.authenticated(session, recent_login=True)
+            return self.respond(200, "application/json", json.dumps(result).encode())
+
         def _editorial_post(self, path):
             # Never exposed in Basic-Auth proxy mode: GitHub OAuth + YFC Root
             # must BOTH be independently confirmed. No scheduled call route.
@@ -677,6 +742,8 @@ def make_handler(snapshot_path: Path = DEFAULT_OUTPUT, *,
         def do_POST(self):
             if not self._trusted():
                 return self.respond(400, "text/plain", b"Invalid host")
+            if self.path in HOST_APPROVAL_PATHS:
+                return self._host_approvals()
             if self.path in (
                 "/api/yfc/editorial/list",
                 "/api/yfc/editorial/detail",
