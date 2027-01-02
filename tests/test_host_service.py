@@ -173,3 +173,22 @@ class Broker(unittest.TestCase):
                         future.result(2)
                 finally:
                     stop.set()
+
+    def test_owner_refusal_then_independent_request(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from device_fabric.host_protocol import OwnerPipe, OwnerRefused, REFUSED
+        answers = iter([REFUSED, self.ticket()])
+        broker = service.DecisionBroker(self.config, revoked=lambda: False,
+                                        authority=lambda *args: next(answers))
+        client, server = socket.socketpair()
+        stop = threading.Event()
+        with ThreadPoolExecutor(1) as pool, client, server, patch.object(service, "_peer"):
+            future = pool.submit(broker.serve, server, stop=stop, worker_uid=120)
+            try:
+                pipe = OwnerPipe(client)
+                with self.assertRaises(OwnerRefused):
+                    pipe.request(*self.args)
+                self.assertTrue(pipe.request(*self.args))
+            finally:
+                stop.set()
+            future.result(2)

@@ -322,7 +322,7 @@ class OAuthService:
             self._sessions[_digest(token)] = (user_id, now + SESSION_TTL)
         return token + "." + signature
 
-    def authenticated(self, cookie: str | None) -> bool:
+    def authenticated(self, cookie: str | None, *, recent_login: bool = False) -> bool:
         if not isinstance(cookie, str) or not 50 <= len(cookie) <= 160:
             return False
         parts = cookie.split(".")
@@ -332,12 +332,15 @@ class OAuthService:
         if not re.fullmatch(r"[A-Za-z0-9_-]{40,70}", token):
             return False
         expected = _b64(hmac.new(self.config.session_secret, token.encode("ascii"), hashlib.sha256).digest())
-        if not hmac.compare_digest(signature, expected):
+        if not signature.isascii() or not hmac.compare_digest(signature, expected):
             return False
         with self._lock:
             now = self.clock()
             self._prune(now)
             saved = self._sessions.get(_digest(token))
+            # Expiry is fixed at OAuth completion. Session use never renews it.
+            if recent_login and (saved is None or not 0 <= now - (saved[1] - SESSION_TTL) <= 120):
+                return False
             return (saved is not None and type(self.config.owner_id) is int
                     and self.config.owner_id > 0 and saved[0] == self.config.owner_id and saved[1] > now)
 

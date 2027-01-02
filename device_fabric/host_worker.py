@@ -17,7 +17,7 @@ from typing import Callable
 import uuid
 
 from device_fabric import native_private_tls as tls
-from device_fabric.host_protocol import PROFILES, OwnerPipe, tools
+from device_fabric.host_protocol import PROFILES, OwnerPipe, OwnerRefused, tools
 from device_fabric.linux_personal_status import _query_status
 from device_fabric.native_brc_enrollment import TOKEN
 from device_fabric.native_effect_admission import LocalAdmissionConfig
@@ -90,7 +90,10 @@ def _serve(target: str, live: _Live, connect: Callable, dispatch: Callable, pin)
         # The relay already consumed deviceId. Reject attempts to inject it.
         if "deviceId" in args:
             raise ValueError()
-        result = {**dispatch(tool, args), "root_binding_sha256": root_binding}
+        try:
+            result = {**dispatch(tool, args), "root_binding_sha256": root_binding}
+        except OwnerRefused:
+            return {"isError": True, "content": [{"type": "text", "text": "host_owner_refused"}]}
         return {"content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}]}
 
     return run_session(device_id=link.admission.device_id, bearer=link.bearer, tools=tools(target),

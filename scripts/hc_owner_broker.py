@@ -78,7 +78,7 @@ def request_ticket(device, action, relative, payload):
                       separators=(",", ":")).encode("ascii")
     if len(body) > 65536:
         raise ServiceDenied()
-    until = time.monotonic() + 2
+    until = time.monotonic() + 20
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(1)
         conn.connect("/run/hermes-host-authority.sock")
@@ -101,9 +101,9 @@ def serve(channel, stop):
                                     device, frozenset({"hermes"}), credential("authority").read_bytes(),
                                     credential("issuer").read_bytes())
     broker = DecisionBroker(config, revoked=lambda: not approved(device),
-                            authority=request_ticket if target == "hc4" else None)
+                            authority=request_ticket if target == "hc4" or cfg.get("interactive") is True else None)
     tickets = json.loads(credential("tickets", 262144).read_bytes())
-    if type(tickets) is not list or len(tickets) > 64 or (target == "hc4" and tickets):
+    if type(tickets) is not list or len(tickets) > 64 or (broker._authority is not None and tickets):
         raise ServiceDenied()
     for signed in tickets:
         broker.submit(base64.b64decode(signed, validate=True))

@@ -11,6 +11,13 @@ import time
 from device_fabric.native_brc_enrollment import Paired, Pending
 from device_fabric.native_effect_grants import MAX_ENVELOPE_BYTES
 
+REFUSED = b"hc-owner-refused-v1"
+
+
+class OwnerRefused(ValueError):
+    """Authenticated refusal. No effect or grant was issued."""
+
+
 PROFILES = {
     "hc2": (re.compile(r"hc2-lin-[0-9a-f]{32}\Z"), "HC-2 Hermes VPS host",
             "linux", None, "hc2-hermes"),
@@ -78,11 +85,16 @@ class OwnerPipe:
                                separators=(",", ":")).encode("ascii")
             if len(frame) > 65536:
                 raise ValueError()
-            until = time.monotonic() + 5
+            until = time.monotonic() + 23
             sock.settimeout(5)
             sock.sendall(len(frame).to_bytes(4, "big") + frame)
 
-            return _receive(sock, until, MAX_ENVELOPE_BYTES)
+            reply = _receive(sock, until, MAX_ENVELOPE_BYTES)
+            if reply == REFUSED:
+                raise OwnerRefused()
+            return reply
+        except OwnerRefused:
+            raise
         except Exception:
             sock.close()
             raise ValueError("host_decision_denied") from None
@@ -133,7 +145,8 @@ def _issue_decision(sock, *, device: str, lookup_ticket, issuer) -> None:
     raw = _receive(sock, time.monotonic() + 60, 65536)
     action, relative, payload = _decision_request(raw, device)
     ticket = lookup_ticket(device, action, relative, payload)
-    grant = issuer.issue(ticket, payload, expected_scope=(device, "hermes", action, relative))
+    grant = (REFUSED if ticket == REFUSED else
+             issuer.issue(ticket, payload, expected_scope=(device, "hermes", action, relative)))
     sock.settimeout(1)
     sock.sendall(len(grant).to_bytes(4, "big") + grant)
 

@@ -63,7 +63,7 @@ def forward_windows_decision(local: socket.socket, stream: ssl.SSLSocket, *, pee
                 raise ValueError()
         peer.check(stream, server=False)
         raw = _receive(local, time.monotonic() + 60, 65536)
-        until = time.monotonic() + 4
+        until = time.monotonic() + 22
         _decision_request(raw, peer.device)
         stream.settimeout(1)
         stream.sendall(len(raw).to_bytes(4, "big") + raw)
