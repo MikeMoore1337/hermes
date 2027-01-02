@@ -86,10 +86,10 @@ def verified_reader_desktop() -> bool:
 class ServiceReaderDesktop:
     """One fixed service station and one temporary noninteractive desktop."""
 
-    def __init__(self, package_sid: int):
-        from scripts.h454_native_win32_worker import service_sid_verified
+    def __init__(self, package_sid: int, *, hc4=False):
+        from scripts.h454_native_win32_worker import service_sid_verified, hc4_sid_verified
 
-        if not service_sid_verified():
+        if type(hc4) is not bool or not (hc4_sid_verified() if hc4 else service_sid_verified()):
             raise DesktopDenied("service_token")
         self.kernel, self.advapi = _apis()
         self.user = ctypes.WinDLL("user32", use_last_error=True)
@@ -144,7 +144,7 @@ class ServiceReaderDesktop:
             finally:
                 self.kernel.LocalFree(changed)
             stage = "private_desktop"
-            name = "HermesNativeRead-" + uuid.uuid4().hex
+            name = ("HermesHC4-" if hc4 else "HermesNativeRead-") + uuid.uuid4().hex
             descriptor = self._descriptor(
                 f"O:{service_sid}D:P(A;;0xF01FF;;;{service_sid})(A;;RC;;;OW)"
                 f"(A;;0x201FF;;;{package})S:(ML;;NW;;;LW)")

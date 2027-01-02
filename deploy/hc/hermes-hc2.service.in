@@ -1,0 +1,34 @@
+[Unit]
+Description=Hermes HC-2 scoped host
+Requires=hermes-hc2-issuer.socket
+After=network-online.target hermes-hc2-issuer.socket
+[Service]
+Type=exec
+User=hermes-hc2
+Group=hermes-hc2
+ExecStart=/usr/bin/python3 -I -B -S -c "import sys; sys.path[:0]=['/opt/hermes-hc/source','/opt/hermes-hc/deps']; from scripts.hc2_service import main; sys.exit(main())"
+LoadCredential=profile:/etc/hermes-host/hc2/profile
+LoadCredential=bearer:/etc/hermes-host/hc2/bearer
+LoadCredential=verifier:/etc/hermes-host/hc2/verifier
+LoadCredential=ca:/etc/hermes-host/hc2/ca
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=@PRIVATE_RELAY_IPV4@/32
+ReadWritePaths=/opt/hermes-agent-owner/hc2-acceptance /var/lib/hermes-hc2/home /var/lib/hermes-hc2/live
+MemoryMax=256M
+TasksMax=24
+CPUQuota=75%
+LimitCORE=0
+Restart=no
+[Install]
+WantedBy=multi-user.target

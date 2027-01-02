@@ -1,0 +1,10 @@
+[Socket]
+ListenStream=/run/hermes-hc2-issuer.sock
+SocketUser=root
+SocketGroup=hermes-hc2
+SocketMode=0660
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target
