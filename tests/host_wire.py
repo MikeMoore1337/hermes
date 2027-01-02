@@ -19,7 +19,7 @@ def result(frame):
 
 
 def link(config, channel=None):
-    target, address = (("windows", worker.tls.WINDOWS_LOOPBACK)
+    target, address = (("hc4", worker.tls.HC4_LOOPBACK)
                        if config.device_id.startswith("hc4-") else ("hermes-vps", "172.20.0.3"))
     relay = worker.tls.PrivateRelay(target, "a" * 40, address, b"fixture")
     return worker.HostLink(relay, "fixture", TOKEN, config, OwnerPipe(channel))
