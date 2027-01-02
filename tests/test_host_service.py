@@ -70,7 +70,18 @@ class Lifecycle(unittest.TestCase):
             argv, _ = _request(payload)
             for data, code in ((b"before", 7), (b"after", 0)):
                 (root / "hc2-probe.txt").write_bytes(data)
+                (root / "hc2-probe.txt").chmod(0o600)
                 self.assertEqual(subprocess.run(argv, cwd=root, timeout=5).returncode, code)
+            for index in (-1, -2, -3, -4):
+                bad = argv.copy()
+                bad[index] = "0"
+                self.assertEqual(subprocess.run(bad, cwd=root, timeout=5).returncode, 125)
+            marker = root / "hc2-probe.txt"
+            marker.chmod(0o644)
+            self.assertEqual(subprocess.run(argv, cwd=root, timeout=5).returncode, 125)
+            marker.unlink()
+            marker.symlink_to("/dev/null")
+            self.assertEqual(subprocess.run(argv, cwd=root, timeout=5).returncode, 125)
 
 
 @unittest.skipUnless(sys.platform == "linux" and os.geteuid(), "unprivileged Linux issuer")
