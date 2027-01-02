@@ -1,5 +1,6 @@
 """HC-2 systemd entry. Only the fixed acceptance marker, no configurable shell."""
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,12 +24,12 @@ SOCKET = "/run/hermes-hc2-issuer.sock"
 
 def probe(uid, device, inode):
     program = str(Path("/usr/bin/python3").resolve(strict=True))
-    script = ("import os,sys,stat; s=os.stat('.');"
-              f"assert os.geteuid()=={uid}!=0 and (s.st_dev,s.st_ino)=={device,inode};"
-              "fd=os.open('hc2-probe.txt',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK);"
-              "f=os.fstat(fd);assert stat.S_ISREG(f.st_mode) and f.st_nlink==1;"
-              "v=os.read(fd,32);os.close(fd);sys.exit({b'before':7,b'after':0}[v])")
-    return program, encode_process_request([program, "-I", "-B", "-S", "-c", script], 5)
+    helper = Path(__file__).resolve(strict=True).with_name("hc2_marker_probe.py")
+    if helper.is_symlink() or not helper.is_file() or helper.stat().st_mode & 0o022:
+        raise ServiceDenied()
+    digest = hashlib.sha256(helper.read_bytes()).hexdigest()
+    argv = [program, "-I", "-B", "-S", str(helper), str(uid), str(device), str(inode), digest]
+    return program, encode_process_request(argv, 5)
 
 
 def run(stop):
